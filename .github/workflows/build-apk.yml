@@ -46,7 +46,7 @@ jobs:
       - name: Compute monotonic app version
         id: version
         run: |
-          BASE_CODE=100
+          BASE_CODE=200
           VERSION_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW_TAG="${GITHUB_REF_NAME#v}"
@@ -125,12 +125,45 @@ jobs:
           VIGIL_VERSION_NAME: ${{ steps.version.outputs.name }}
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Prepare APK artifact
+      - name: Align, sign (v2+v3), and verify APK artifact
+        id: apk_verify
         run: |
-          test -f app/build/outputs/apk/debug/app-debug.apk
+          RAW_APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$RAW_APK"
           mkdir -p dist
-          cp -f app/build/outputs/apk/debug/app-debug.apk dist/vigil-latest.apk
-          ls -lh dist/vigil-latest.apk
+
+          BUILD_TOOLS="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          ZIPALIGN="${BUILD_TOOLS}/zipalign"
+          APKSIGNER="${BUILD_TOOLS}/apksigner"
+          AAPT2="${BUILD_TOOLS}/aapt2"
+
+          "$ZIPALIGN" -f -p 4 "$RAW_APK" dist/vigil-aligned.apk
+          "$APKSIGNER" sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out dist/vigil-latest.apk \
+            dist/vigil-aligned.apk
+          rm -f dist/vigil-aligned.apk
+
+          "$ZIPALIGN" -c -p 4 dist/vigil-latest.apk
+          "$APKSIGNER" verify --verbose --print-certs dist/vigil-latest.apk
+          unzip -t dist/vigil-latest.apk | tail -n 5
+          "$AAPT2" dump badging dist/vigil-latest.apk | head -n 5
+
+          APK_BYTES="$(wc -c < dist/vigil-latest.apk | tr -d ' ')"
+          if [ "$APK_BYTES" -lt 1048576 ]; then
+            echo "::error::APK looks truncated (${APK_BYTES} bytes)!"
+            exit 1
+          fi
+          APK_SIZE="$(ls -lh dist/vigil-latest.apk | awk '{print $5}')"
+          APK_SHA256="$(sha256sum dist/vigil-latest.apk | awk '{print $1}')"
+          echo "size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Verified dist/vigil-latest.apk (${APK_SIZE}, SHA-256: ${APK_SHA256})"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -166,13 +199,16 @@ jobs:
           VERSION_NAME="${{ steps.version.outputs.name }}"
           SIGNING_SHA1="${{ steps.keystore.outputs.sha1 }}"
           SIGNING_SOURCE="${{ steps.keystore.outputs.source }}"
+          APK_SIZE="${{ steps.apk_verify.outputs.size }}"
+          APK_SHA256="${{ steps.apk_verify.outputs.sha256 }}"
           gh release create latest dist/vigil-latest.apk \
             --target "$GITHUB_SHA" \
             --title "Vigil v${VERSION_NAME} (Build ${VERSION_CODE}) · ${SHORT_SHA}" \
             --notes "Automated in-place update APK from commit \`${GITHUB_SHA}\` (${BUILD_TIME}).
 
           - **Version:** \`v${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
-          - **Signing SHA-1:** \`${SIGNING_SHA1}\` (source: \`${SIGNING_SOURCE}\`)
+          - **Size:** \`${APK_SIZE}\` · **SHA-256:** \`${APK_SHA256}\`
+          - **Signing SHA-1:** \`${SIGNING_SHA1}\` (v2+v3 verified, source: \`${SIGNING_SOURCE}\`)
           - **Latest change:** ${COMMIT_MSG}
 
           Install directly over the previous Vigil APK signed with the same key — tasks, lists, alarms, and settings are preserved." \
