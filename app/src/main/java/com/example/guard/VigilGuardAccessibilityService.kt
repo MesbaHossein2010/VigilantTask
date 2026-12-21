@@ -22,8 +22,8 @@ import com.example.focus.FocusLockActivity
  * 2) Instant, gesture-proof Focus Lock app blocking using a dual-layer defense:
  *    - Instant TYPE_ACCESSIBILITY_OVERLAY shield (immune to Android 10–16 BAL restrictions & gesture escapes)
  *    - Parallel FocusLockActivity relaunch + GLOBAL_ACTION_BACK escalation when needed
- * 3) Strict separation between real user apps/launchers and transient system/IME/helper windows so
- *    unblocked apps work cleanly with zero accidental kick-backs.
+ * 3) Anti-flashing guarantee: Once an allowed app is active or the user returns to Focus Lock,
+ *    grace windows and persistent overlay hiding eliminate back-and-forth window loops.
  *
  * Privacy guarantee: canRetrieveWindowContent is false; only foreground package/class names are inspected locally.
  */
@@ -163,8 +163,8 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         refreshPackageCachesIfNeeded(force = false)
         val snap = VigilGuardBridge.readSnapshot(this, now)
 
-        // User is inside Vigil itself -> ensure shield is hidden
-        if (pkg == packageName) {
+        // User is inside Vigil or FocusLock itself -> instantly hide any overlay and return
+        if (pkg == packageName || pkg == "com.example" || className.contains("FocusLockActivity", true)) {
             overlayManagerSafeHide()
             consecutiveBlockedHits = 0
             lastEscalatedPkg = null
@@ -255,20 +255,31 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         }
 
         // 2e) Block Selected Apps:
-        // Stay cleanly inside the single chosen allowed app; bounce right back on Home, Recents, or switching apps.
         val allowed = snap.activeAllowedPackage
+        val inGrace = snap.isInAllowedLaunchGrace(now)
+
         if (allowed != null && pkg == allowed) {
+            // User is actively inside their chosen allowed app! Hide any lingering overlay immediately and stand down.
             overlayManagerSafeHide()
             consecutiveBlockedHits = 0
             lastEscalatedPkg = null
             return
         }
 
-        val inGrace = snap.isInAllowedLaunchGrace(now)
+        // If user goes to Home screen or Recents overview while an allowed app was open:
         if (isHome || isRecents) {
-            // Brief grace absorbs launcher transition frames while an allowed app is starting up
+            // CRITICAL ANTI-FLASH FIX: If we are within the launch grace window OR coming from Recents right after using an allowed app,
+            // do NOT trap the user in a flashing loop! If they switched to Home/Recents intentionally, revoke the allowed pass and show shield cleanly ONCE.
             if (inGrace && !isRecents && !fromWatchdog) return
+
+            // If user opened Recents (overview) or swiped Home, revoke active allowed app and show shield cleanly without re-launching FocusLockActivity repeatedly.
             VigilGuardBridge.clearActiveAllowedApp(this)
+            
+            // If overlay is already showing for Home/Recents, don't spam start intents (stops the flashing loop entirely)
+            if (overlayManager.isShowing) {
+                return
+            }
+
             enforceFocusBlock(
                 pkg = pkg,
                 snap = snap,
@@ -278,15 +289,19 @@ class VigilGuardAccessibilityService : AccessibilityService() {
                 reasonMsg = "Pick another allowed app from Focus Lock, or finish your timer to unlock.",
                 isHardBlock = false,
                 fromWatchdog = fromWatchdog,
+                suppressActivityRestart = isRecents, // Don't bounce if viewing Recents
             )
             return
         }
 
         val isRealUserApp = pkg in cachedLaunchablePackages
         if (isRealUserApp) {
-            // Absorb brief trampoline/alias launch redirects inside the 1.8s window for unblocked apps
+            // If the user launched another unblocked app directly (not via Allowed Apps menu):
             if (inGrace) return
             VigilGuardBridge.clearActiveAllowedApp(this)
+            
+            if (overlayManager.isShowing) return
+
             val label = InstalledAppsHelper.getAppLabel(this, pkg)
             enforceFocusBlock(
                 pkg = pkg,
@@ -297,9 +312,9 @@ class VigilGuardAccessibilityService : AccessibilityService() {
                 reasonMsg = "Open \"$label\" from the Allowed Apps menu in Focus Lock instead of switching directly.",
                 isHardBlock = false,
                 fromWatchdog = fromWatchdog,
+                suppressActivityRestart = false,
             )
         }
-        // Any other obscure non-launchable system/service window is ignored so unblocked apps never break.
     }
 
     private fun enforceFocusBlock(
@@ -311,6 +326,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         reasonMsg: String,
         isHardBlock: Boolean,
         fromWatchdog: Boolean,
+        suppressActivityRestart: Boolean = false,
     ) {
         val remaining = (snap.focusEndMillis - now).coerceAtLeast(0L)
 
@@ -325,6 +341,8 @@ class VigilGuardAccessibilityService : AccessibilityService() {
                 isHardBlock = isHardBlock,
             )
         }
+
+        if (suppressActivityRestart) return
 
         // Layer 2: Throttle Activity relaunch + BACK escalation so Android/OEM doesn't rate-limit us
         if (now - lastRedirectMs < REDIRECT_THROTTLE_MS) return
@@ -419,10 +437,6 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         return recentsKeyword && (pkg == "com.android.systemui" || pkg == "android" || isHomeLauncherPackage(pkg))
     }
 
-    /**
-     * Checks strictly cellular/telephony calls — intentionally omits MODE_IN_COMMUNICATION
-     * because VoIP/music/social apps (Discord, WhatsApp, Spotify, etc.) set it and would otherwise bypass blocking.
-     */
     private fun isPhoneCallActive(): Boolean {
         val am = getSystemService(AudioManager::class.java) ?: return false
         return am.mode == AudioManager.MODE_RINGTONE || am.mode == AudioManager.MODE_IN_CALL
@@ -501,7 +515,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val WATCHDOG_INTERVAL_MS = 450L
-        private const val REDIRECT_THROTTLE_MS = 450L
+        private const val REDIRECT_THROTTLE_MS = 600L
 
         private val KNOWN_LAUNCHER_PACKAGES = setOf(
             "com.sec.android.app.launcher",
