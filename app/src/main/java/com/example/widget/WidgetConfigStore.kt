@@ -27,6 +27,18 @@ enum class WidgetSizeTier {
     }
 }
 
+enum class WidgetCornerShape(val label: String, val description: String) {
+    ROUNDED("Rounded", "Smooth curved corners"),
+    CHAMFER("Beveled Cut", "Crisp angled corner cuts"),
+    SCALLOP("Notched", "Inverted ticket-style cuts"),
+    SQUARE("Sharp", "Straight square corners");
+
+    companion object {
+        fun fromName(name: String?): WidgetCornerShape =
+            entries.firstOrNull { it.name == name } ?: ROUNDED
+    }
+}
+
 data class WidgetConfig(
     val appWidgetId: Int,
     val selectedListIds: Set<Long> = emptySet(), // empty = All lists
@@ -34,6 +46,8 @@ data class WidgetConfig(
     val customBgColor: Int = 0xFF141A24.toInt(),
     val customAccentColor: Int = 0xFFFF6B4A.toInt(),
     val opacityPercent: Int = 94, // 0..100
+    val cornerShape: WidgetCornerShape = WidgetCornerShape.ROUNDED,
+    val cornerRadiusDp: Int = 20, // 0..36 dp
     val showHeader: Boolean = true,
     val showNotes: Boolean = true,
     val showPreReminders: Boolean = true,
@@ -75,6 +89,8 @@ object WidgetConfigStore {
             .putInt("${p}bg", config.customBgColor)
             .putInt("${p}accent", config.customAccentColor)
             .putInt("${p}opacity", config.opacityPercent.coerceIn(0, 100))
+            .putString("${p}corner_shape", config.cornerShape.name)
+            .putInt("${p}corner_radius", config.cornerRadiusDp.coerceIn(0, 36))
             .putBoolean("${p}show_header", config.showHeader)
             .putBoolean("${p}show_notes", config.showNotes)
             .putBoolean("${p}show_pre", config.showPreReminders)
@@ -101,6 +117,8 @@ object WidgetConfigStore {
             customBgColor = sp.getInt("${p}bg", 0xFF141A24.toInt()),
             customAccentColor = sp.getInt("${p}accent", 0xFFFF6B4A.toInt()),
             opacityPercent = sp.getInt("${p}opacity", 94).coerceIn(0, 100),
+            cornerShape = WidgetCornerShape.fromName(sp.getString("${p}corner_shape", WidgetCornerShape.ROUNDED.name)),
+            cornerRadiusDp = sp.getInt("${p}corner_radius", 20).coerceIn(0, 36),
             showHeader = sp.getBoolean("${p}show_header", true),
             showNotes = sp.getBoolean("${p}show_notes", true),
             showPreReminders = sp.getBoolean("${p}show_pre", true),
@@ -117,6 +135,7 @@ object WidgetConfigStore {
         val editor = prefs(context).edit()
         listOf(
             "lists", "follow_theme", "bg", "accent", "opacity",
+            "corner_shape", "corner_radius",
             "show_header", "show_notes", "show_pre", "show_sound",
             "show_subtasks", "show_list_tag", "only_alarms", "title", "tier"
         ).forEach { editor.remove("$p$it") }

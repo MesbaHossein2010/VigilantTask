@@ -126,14 +126,25 @@ class TodayListWidgetProvider : AppWidgetProvider() {
 
             val views = RemoteViews(context.packageName, R.layout.widget_today_list)
 
-            // Render dynamic rounded background bitmap with exact app-synced or custom color + opacity
-            val bgBmp = WidgetPaletteResolver.createRoundedRectBitmap(
+            // Render crisp aspect-ratio-accurate background with custom corner shape + radius
+            val bgBmp = WidgetPaletteResolver.createWidgetBackgroundBitmap(
+                context = context,
                 fillColor = palette.bgWithAlpha,
                 strokeColor = palette.borderWithAlpha,
-                cornerRadiusPx = 42f,
-                strokeWidthPx = 2f,
+                shape = config.cornerShape,
+                cornerRadiusDp = config.cornerRadiusDp,
+                widthDp = minW,
+                heightDp = minH,
             )
             views.setImageViewBitmap(R.id.widget_bg_image, bgBmp)
+
+            // Apply shape-safe inner padding so header text & buttons never poke past cut corners
+            val density = context.resources.displayMetrics.density
+            val safePadPx = (WidgetPaletteResolver.computeSafeInnerPaddingDp(
+                config,
+                isCompact = tier == WidgetSizeTier.COMPACT,
+            ) * density).toInt()
+            views.setViewPadding(R.id.widget_content_container, safePadPx, safePadPx, safePadPx, safePadPx)
 
             val addBg = WidgetPaletteResolver.createCircleBitmap(palette.accent)
             views.setImageViewBitmap(R.id.widget_add_bg_img, addBg)
@@ -185,7 +196,7 @@ class TodayListWidgetProvider : AppWidgetProvider() {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
                 // Unique URI per tier + opacity + theme forces RemoteViewsFactory re-bind cleanly
                 data = Uri.parse(
-                    "vigil://widget/$widgetId/${tier.name}/${config.opacityPercent}/${palette.bgWithAlpha}/${config.selectedListIds.joinToString("-")}/${config.showNotes}/${config.showPreReminders}/${config.showSoundBadge}/${config.showOnlyAlarms}"
+                    "vigil://widget/$widgetId/${tier.name}/${config.opacityPercent}/${config.cornerShape.name}/${config.cornerRadiusDp}/${palette.bgWithAlpha}/${config.selectedListIds.joinToString("-")}/${config.showNotes}/${config.showPreReminders}/${config.showSoundBadge}/${config.showOnlyAlarms}"
                 )
             }
             @Suppress("DEPRECATION")

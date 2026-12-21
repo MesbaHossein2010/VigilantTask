@@ -3,16 +3,14 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,26 +24,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Snooze
-import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -53,37 +52,62 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.importdata.ImportedGoogleTaskDraft
 import com.example.data.local.AlarmSettings
-import com.example.data.local.DeliveryMode
-import com.example.data.local.DismissMode
 import com.example.data.local.TaskWithDetails
-import com.example.data.local.ThemeMode
-import com.example.data.local.TimeoutAction
-import com.example.data.local.VibrationPattern
-import com.example.data.local.VigilSoundCatalog
+import com.example.guard.VigilGuardBridge
 import com.example.ui.components.GoogleTasksImportSheet
+import com.example.ui.components.PermissionGuideDialog
+import com.example.ui.components.PermissionGuideSpec
 import com.example.ui.components.SoundPickerDialog
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import com.example.util.OemAutoStartHelper
-import com.example.util.TimeFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class)
+private enum class SettingsCategory(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+) {
+    PERMISSIONS(
+        title = "Permissions & Setup",
+        subtitle = "Alarm reliability, Auto-Start, Focus guard & step sensor",
+        icon = Icons.Rounded.Shield,
+    ),
+    ALARMS(
+        title = "Alarms & Notifications",
+        subtitle = "Sounds, ring duration, snooze & sticky alerts",
+        icon = Icons.Rounded.Alarm,
+    ),
+    APPEARANCE(
+        title = "Appearance & Widgets",
+        subtitle = "Theme colors, Dynamic Color & widget corner shapes",
+        icon = Icons.Rounded.Palette,
+    ),
+    DATA(
+        title = "Data & Import",
+        subtitle = "Google Tasks import & local JSON backup",
+        icon = Icons.Rounded.CloudDownload,
+    ),
+}
+
 @Composable
 fun SettingsScreen(
     settings: AlarmSettings,
@@ -101,16 +125,20 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val semantic = VigilThemeTokens.colors
 
+    var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+    var activeGuide by remember { mutableStateOf<PermissionGuideSpec?>(null) }
     var showDefaultAlarmSoundPicker by remember { mutableStateOf(false) }
     var showDefaultNotifSoundPicker by remember { mutableStateOf(false) }
-    var showAccessibilityDialog by remember { mutableStateOf(false) }
     var showGoogleTasksImport by remember { mutableStateOf(false) }
     var autoStartHint by remember { mutableStateOf<String?>(null) }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var accessibilityEnabled by remember {
-        mutableStateOf(com.example.guard.VigilGuardBridge.isAccessibilityServiceEnabled(context))
+    BackHandler(enabled = selectedCategory != null) {
+        selectedCategory = null
     }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var refreshTick by remember { mutableStateOf(0) }
+    var accessibilityEnabled by remember { mutableStateOf(VigilGuardBridge.isAccessibilityServiceEnabled(context)) }
     var activityGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
@@ -120,20 +148,23 @@ fun SettingsScreen(
                 ) == PackageManager.PERMISSION_GRANTED
         )
     }
+
     val activityPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         activityGranted = granted
     }
+
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                accessibilityEnabled = com.example.guard.VigilGuardBridge.isAccessibilityServiceEnabled(context)
+                accessibilityEnabled = VigilGuardBridge.isAccessibilityServiceEnabled(context)
                 activityGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
                     ContextCompat.checkSelfPermission(
                         context,
                         Manifest.permission.ACTIVITY_RECOGNITION,
                     ) == PackageManager.PERMISSION_GRANTED
+                refreshTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -168,493 +199,411 @@ fun SettingsScreen(
         }
     }
 
-    val hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context)
-    val canExact = VigilNotificationHelper.canScheduleExactAlarms(context)
-    val canFsi = VigilNotificationHelper.canUseFullScreenIntent(context)
-    val isBatteryUnrestricted = VigilNotificationHelper.isIgnoringBatteryOptimizations(context)
+    val hasNotifPerm = remember(refreshTick) { VigilNotificationHelper.hasNotificationPermission(context) }
+    val canExact = remember(refreshTick) { VigilNotificationHelper.canScheduleExactAlarms(context) }
+    val canFsi = remember(refreshTick) { VigilNotificationHelper.canUseFullScreenIntent(context) }
+    val isBatteryUnrestricted = remember(refreshTick) { VigilNotificationHelper.isIgnoringBatteryOptimizations(context) }
+
+    val coreChecks = listOfNotNull(
+        hasNotifPerm,
+        canExact,
+        canFsi,
+        isBatteryUnrestricted,
+        accessibilityEnabled,
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activityGranted else null,
+    )
+    val grantedCount = coreChecks.count { it }
+    val missingCount = coreChecks.size - grantedCount
+
+    val notificationGuide = PermissionGuideSpec(
+        title = "Notifications",
+        isGranted = hasNotifPerm,
+        icon = Icons.Rounded.NotificationsActive,
+        shortSummary = "Shows reminders, pinned alerts & Focus timer updates",
+        whyWeNeedIt = "Without Notifications enabled, Android silently hides pre-reminders, pinned Clear-All-resistant tasks, and your Focus countdown banner.",
+        howToEnableSteps = listOf(
+            "Tap \"Allow\" or \"Open Settings\" below.",
+            "Toggle \"Allow notifications\" ON.",
+            "Keep Vigil's alarm and pinned reminder channels enabled.",
+        ),
+        actionLabel = if (!hasNotifPerm) "Allow / Open Settings" else "Open Settings",
+        onOpenAction = {
+            if (!hasNotifPerm) onRequestNotificationPermission()
+            else runCatching { context.startActivity(VigilNotificationHelper.notificationSettingsIntent(context)) }
+        },
+    )
+
+    val exactAlarmGuide = PermissionGuideSpec(
+        title = "Exact Alarms",
+        isGranted = canExact,
+        icon = Icons.Rounded.Alarm,
+        shortSummary = "Rings at the exact minute instead of being delayed",
+        whyWeNeedIt = "Android batches normal reminders to save battery, which can make them ring 5–15 minutes late. Exact Alarms lets Vigil wake your phone at the precise minute you picked.",
+        howToEnableSteps = listOf(
+            "Tap \"Open Settings\" below.",
+            "Find Vigil in the Alarms & Reminders list (if shown).",
+            "Switch \"Allow setting alarms and reminders\" ON.",
+        ),
+        onOpenAction = {
+            runCatching { context.startActivity(VigilNotificationHelper.exactAlarmSettingsIntent(context)) }
+        },
+    )
+
+    val fullScreenGuide = PermissionGuideSpec(
+        title = "Full-Screen Alerts",
+        isGranted = canFsi,
+        icon = Icons.Rounded.Fullscreen,
+        shortSummary = "Wakes your lock screen for urgent alarms",
+        whyWeNeedIt = "Allows Full-Screen Alarm tasks to turn on your display and show the Snooze / Dismiss alarm screen right over your lock screen instead of a small quiet banner.",
+        howToEnableSteps = listOf(
+            "Tap \"Open Settings\" below.",
+            "Turn ON \"Allow full-screen notifications\" for Vigil.",
+        ),
+        onOpenAction = {
+            runCatching { context.startActivity(VigilNotificationHelper.fullScreenIntentSettingsIntent(context)) }
+        },
+    )
+
+    val batteryGuide = PermissionGuideSpec(
+        title = "Unrestricted Battery",
+        isGranted = isBatteryUnrestricted,
+        icon = Icons.Rounded.BatteryChargingFull,
+        shortSummary = "Stops Android from putting Vigil to sleep",
+        whyWeNeedIt = "Battery Saver can kill background timers, pre-reminders, and home screen widget refreshes when your screen is off.",
+        howToEnableSteps = listOf(
+            "Tap \"Open Settings\" below.",
+            "Find Vigil (or select \"All apps\" at the top).",
+            "Choose \"Don't optimize\" or \"Unrestricted\".",
+        ),
+        onOpenAction = {
+            runCatching { context.startActivity(VigilNotificationHelper.batteryOptimizationSettingsIntent()) }
+        },
+    )
+
+    val autoStartGuide = PermissionGuideSpec(
+        title = "Background Auto-Start",
+        isGranted = false,
+        icon = Icons.Rounded.PowerSettingsNew,
+        shortSummary = "Keeps alarms alive on ${OemAutoStartHelper.deviceBrandLabel()} phones",
+        whyWeNeedIt = "Many phone brands add an extra background blocker on top of Android. Without Auto-Start, alarms and reminders can stop firing after clearing recent apps or rebooting.",
+        howToEnableSteps = listOf(
+            "Tap \"Open Settings\" below to jump to ${OemAutoStartHelper.deviceBrandLabel()}'s startup manager.",
+            "Find Vigil in the list and turn \"Auto-start\" / \"Auto-launch\" ON.",
+            "If shown, also allow \"Run in background\" or add Vigil to \"Never sleeping apps\".",
+        ),
+        note = OemAutoStartHelper.manufacturerTip(),
+        onOpenAction = {
+            val result = OemAutoStartHelper.openAutoStartSettings(context)
+            autoStartHint = "Opened ${result.destinationLabel}. Enable Auto-Start / Unrestricted background activity for Vigil."
+        },
+    )
+
+    val accessibilityGuide = PermissionGuideSpec(
+        title = "Accessibility Guard",
+        isGranted = accessibilityEnabled,
+        icon = Icons.Rounded.AccessibilityNew,
+        shortSummary = "Locks ringing alarms & blocks apps during Focus Lock",
+        whyWeNeedIt = "Optional power feature that keeps ringing alarms (including Test Alarm Lock) from being swiped away and blocks distracting apps during Focus sessions. Incoming & outgoing phone calls are always allowed.",
+        howToEnableSteps = listOf(
+            "Tap \"Open Settings\" below.",
+            "Open \"Installed apps\" or \"Downloaded apps\".",
+            "Tap \"Vigil Alarm & Focus Guard\" and toggle it ON.",
+            "If Android shows \"Restricted setting\", open App Info → ⋮ menu → \"Allow restricted settings\" first.",
+        ),
+        note = "Privacy: Only checks the foreground app package name locally. Never reads screen text, passwords, or messages.",
+        onOpenAction = {
+            runCatching { context.startActivity(VigilGuardBridge.accessibilitySettingsIntent()) }
+        },
+    )
+
+    val activityGuide = PermissionGuideSpec(
+        title = "Physical Activity (Steps)",
+        isGranted = activityGranted,
+        icon = Icons.Rounded.DirectionsWalk,
+        shortSummary = "Uses your phone's step chip for Walk Steps unlock",
+        whyWeNeedIt = "Allows the Focus Lock Walk Steps challenge to fuse your phone's low-power hardware step detector with Vigil's adaptive Butterworth pedometer for maximum accuracy.",
+        howToEnableSteps = listOf(
+            "Tap \"Allow Permission\" below.",
+            "Choose \"Allow\" when Android asks for Physical activity access.",
+        ),
+        actionLabel = "Allow Permission",
+        note = "Even without this permission, Vigil's software Butterworth pedometer still works using the accelerometer.",
+        onOpenAction = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+            }
+        },
+    )
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item {
-            Column {
-                Text(
-                    text = "CUSTOMIZATION",
-                    style = MonoTimeStyle,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+        val current = selectedCategory
+        if (current == null) {
+            // Categorized Settings Hub
+            item {
+                Column {
+                    Text("CUSTOMIZATION", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
+                    Text("Settings", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onBackground)
+                }
             }
-        }
 
-        // System Readiness & Diagnostics
-        item {
-            SettingsCard(title = "Alarm Readiness", icon = Icons.Rounded.Shield, accent = semantic.success) {
-                DiagnosticRow(
-                    label = "Notifications",
-                    isGranted = hasNotifPerm,
-                    description = "Required for pre-reminders & pinned alerts",
-                    onFix = {
-                        if (!hasNotifPerm) onRequestNotificationPermission()
-                        else runCatching { context.startActivity(VigilNotificationHelper.notificationSettingsIntent(context)) }
-                    },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DiagnosticRow(
-                    label = "Exact Alarms",
-                    isGranted = canExact,
-                    description = "Fires tasks at the exact minute, bypassing Doze",
-                    onFix = { runCatching { context.startActivity(VigilNotificationHelper.exactAlarmSettingsIntent(context)) } },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DiagnosticRow(
-                    label = "Full-Screen Alerts",
-                    isGranted = canFsi,
-                    description = "Allows high-priority alarms to wake your screen",
-                    onFix = { runCatching { context.startActivity(VigilNotificationHelper.fullScreenIntentSettingsIntent(context)) } },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DiagnosticRow(
-                    label = "Unrestricted Battery",
-                    isGranted = isBatteryUnrestricted,
-                    description = "Prevents Android from throttling pre-reminders or widgets in background",
-                    onFix = { runCatching { context.startActivity(VigilNotificationHelper.batteryOptimizationSettingsIntent()) } },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (missingCount > 0) {
+                item {
+                    Surface(
+                        onClick = { selectedCategory = SettingsCategory.PERMISSIONS },
+                        color = semantic.medium.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_setup_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = semantic.medium)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Finish setup · $missingCount item${if (missingCount == 1) "" else "s"} need attention",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = "Tap to see what each permission is for and how to turn it on.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Open Permissions")
+                        }
+                    }
+                }
+            }
+
+            SettingsCategory.entries.forEach { category ->
+                item(key = category.name) {
+                    val badgeText = when (category) {
+                        SettingsCategory.PERMISSIONS -> if (missingCount == 0) "All ready" else "$grantedCount/${coreChecks.size} ready"
+                        else -> null
+                    }
+                    val badgeColor = when {
+                        category == SettingsCategory.PERMISSIONS && missingCount == 0 -> semantic.success
+                        category == SettingsCategory.PERMISSIONS -> semantic.medium
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    val accent = when (category) {
+                        SettingsCategory.PERMISSIONS -> semantic.success
+                        SettingsCategory.ALARMS -> semantic.critical
+                        SettingsCategory.APPEARANCE -> MaterialTheme.colorScheme.primary
+                        SettingsCategory.DATA -> MaterialTheme.colorScheme.secondary
+                    }
+                    SettingsCategoryHubCard(
+                        category = category,
+                        accent = accent,
+                        badgeText = badgeText,
+                        badgeColor = badgeColor,
+                        onClick = { selectedCategory = category },
+                    )
+                }
+            }
+
+            // App Version / Build footer
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "Vigil v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                        style = MonoTimeStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Signed for in-place updates · data & alarms preserved",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else {
+            // Focused Category Detail Header with Back button
+            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    IconButton(
+                        onClick = { selectedCategory = null },
+                        modifier = Modifier.testTag("settings_back_to_hub"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Settings")
+                    }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Background Auto-Start (${OemAutoStartHelper.deviceBrandLabel()})",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Text(
-                            text = autoStartHint ?: OemAutoStartHelper.manufacturerTip(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text("SETTINGS", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
+                        Text(current.title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
                     }
-                    TextButton(
-                        onClick = {
-                            val result = OemAutoStartHelper.openAutoStartSettings(context)
-                            autoStartHint = "Opened ${result.destinationLabel}. Enable Auto-Start / Unrestricted background activity for Vigil."
-                        },
-                    ) {
-                        Text("Open")
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DiagnosticRow(
-                    label = "Accessibility Guard",
-                    isGranted = accessibilityEnabled,
-                    description = "Makes ringing alarms non-exitable & blocks distracting apps during Focus Lock",
-                    onFix = { showAccessibilityDialog = true },
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DiagnosticRow(
-                        label = "Physical Activity (Steps)",
-                        isGranted = activityGranted,
-                        description = "Enables accurate hardware step sensor for Focus Walk Steps unlock challenges",
-                        onFix = {
-                            activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                        },
-                    )
-                }
-                Text(
-                    text = "Tip: Test Alarm always runs full real alarm lockdown (Back/Home/Recents guard + Screen Pinning) so you can verify your lock setup before relying on a real alarm.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onTestAlarm, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                        Text("Test Alarm Lock", maxLines = 1)
-                    }
-                    OutlinedButton(onClick = onTestPersistent, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                        Text("Test Pin", maxLines = 1)
-                    }
-                }
-                OutlinedButton(
-                    onClick = { runCatching { context.startActivity(VigilNotificationHelper.appDetailsSettingsIntent(context)) } },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Open App Info (Background & Battery)")
                 }
             }
-        }
 
-        // Appearance
-        item {
-            SettingsCard(title = "Appearance", icon = Icons.Rounded.Palette, accent = MaterialTheme.colorScheme.primary) {
-                Text("Theme mode", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.themeMode == mode,
-                            onClick = { onUpdateSettings { it.copy(themeMode = mode) } },
-                            label = { Text(mode.label) },
-                        )
-                    }
-                }
-                SwitchRow(
-                    title = "Material You Dynamic Color",
-                    subtitle = "Blend system wallpaper tones on Android 12+",
-                    checked = settings.dynamicColor,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(dynamicColor = checked) } },
-                )
-            }
-        }
-
-        // Full-Screen Alarm Behavior
-        item {
-            SettingsCard(title = "Alarm Audio & Duration", icon = Icons.Rounded.Alarm, accent = semantic.critical) {
-                SoundSelectRow(
-                    label = "Default alarm sound",
-                    soundLabel = VigilSoundCatalog.byKey(settings.defaultAlarmSoundKey).label,
-                    onClick = { showDefaultAlarmSoundPicker = true },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("Ring duration before timeout", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(30, 60, 120, 300, 600, 0).forEach { sec ->
-                        FilterChip(
-                            selected = settings.alarmTimeoutSeconds == sec,
-                            onClick = { onUpdateSettings { it.copy(alarmTimeoutSeconds = sec) } },
-                            label = { Text(TimeFormatters.formatDurationSeconds(sec)) },
-                        )
-                    }
-                }
-
-                Text("When alarm times out", style = MaterialTheme.typography.titleSmall)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TimeoutAction.entries.forEach { action ->
-                        val selected = settings.timeoutAction == action
-                        Surface(
-                            onClick = { onUpdateSettings { it.copy(timeoutAction = action) } },
-                            color = if (selected) semantic.critical.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(12.dp),
-                            border = if (selected) BorderStroke(1.2.dp, semantic.critical) else null,
+            when (current) {
+                SettingsCategory.PERMISSIONS -> {
+                    item {
+                        SettingsCard(
+                            title = "Permissions & Readiness",
+                            icon = Icons.Rounded.Shield,
+                            accent = if (missingCount == 0) semantic.success else semantic.medium,
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                                Text(action.label, style = MaterialTheme.typography.titleSmall)
-                                Text(action.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-
-                Text("Volume fade-in", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0 to "Off", 10 to "10s", 15 to "15s", 30 to "30s", 60 to "60s").forEach { (sec, label) ->
-                        FilterChip(
-                            selected = settings.fadeInSeconds == sec,
-                            onClick = { onUpdateSettings { it.copy(fadeInSeconds = sec) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-
-                Text("Dismissal safeguard", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DismissMode.entries.forEach { dm ->
-                        FilterChip(
-                            selected = settings.dismissMode == dm,
-                            onClick = { onUpdateSettings { it.copy(dismissMode = dm) } },
-                            label = { Text(dm.label) },
-                        )
-                    }
-                }
-
-                SwitchRow(
-                    title = "Override silent / ring mode",
-                    subtitle = "Uses dedicated Alarm audio stream so alerts stay audible",
-                    checked = settings.overrideSilentMode,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(overrideSilentMode = c) } },
-                )
-                SwitchRow(
-                    title = "Keep screen awake while ringing",
-                    subtitle = "Prevents display timeout until you respond",
-                    checked = settings.keepScreenOn,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(keepScreenOn = c) } },
-                )
-                SwitchRow(
-                    title = "Strict alarm guard (no easy exit)",
-                    subtitle = "Re-alerts and brings the alarm right back if minimized without Snooze, Complete, or Dismiss",
-                    checked = settings.strictAlarmGuard,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(strictAlarmGuard = c) } },
-                )
-                SwitchRow(
-                    title = "Pin screen while ringing (optional)",
-                    subtitle = "Also uses Android Screen Pinning on top of Accessibility Guard to block home/recents swipes",
-                    checked = settings.pinScreenOnAlarm,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(pinScreenOnAlarm = c) } },
-                )
-                SwitchRow(
-                    title = "Vibration",
-                    subtitle = "Vibrate alongside warning audio",
-                    checked = settings.vibrationEnabled,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(vibrationEnabled = c) } },
-                )
-                if (settings.vibrationEnabled) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        VibrationPattern.entries.forEach { vp ->
-                            FilterChip(
-                                selected = settings.vibrationPattern == vp,
-                                onClick = { onUpdateSettings { it.copy(vibrationPattern = vp) } },
-                                label = { Text(vp.label) },
+                            Text(
+                                text = "Tap any item below to read why Vigil needs it and step-by-step instructions before opening Android Settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            GuidedPermissionRow(
+                                label = notificationGuide.title,
+                                isGranted = hasNotifPerm,
+                                description = notificationGuide.shortSummary,
+                                onShowGuide = { activeGuide = notificationGuide },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GuidedPermissionRow(
+                                label = exactAlarmGuide.title,
+                                isGranted = canExact,
+                                description = exactAlarmGuide.shortSummary,
+                                onShowGuide = { activeGuide = exactAlarmGuide },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GuidedPermissionRow(
+                                label = fullScreenGuide.title,
+                                isGranted = canFsi,
+                                description = fullScreenGuide.shortSummary,
+                                onShowGuide = { activeGuide = fullScreenGuide },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GuidedPermissionRow(
+                                label = batteryGuide.title,
+                                isGranted = isBatteryUnrestricted,
+                                description = batteryGuide.shortSummary,
+                                onShowGuide = { activeGuide = batteryGuide },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GuidedPermissionRow(
+                                label = "Background Auto-Start (${OemAutoStartHelper.deviceBrandLabel()})",
+                                isGranted = false,
+                                description = autoStartHint ?: autoStartGuide.shortSummary,
+                                buttonLabel = "Guide",
+                                onShowGuide = { activeGuide = autoStartGuide },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GuidedPermissionRow(
+                                label = accessibilityGuide.title,
+                                isGranted = accessibilityEnabled,
+                                description = accessibilityGuide.shortSummary,
+                                onShowGuide = { activeGuide = accessibilityGuide },
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                GuidedPermissionRow(
+                                    label = activityGuide.title,
+                                    isGranted = activityGranted,
+                                    description = activityGuide.shortSummary,
+                                    onShowGuide = { activeGuide = activityGuide },
+                                )
+                            }
                         }
                     }
-                }
-            }
-        }
 
-        // Snooze & Pre-Reminders
-        item {
-            SettingsCard(title = "Snooze & Pre-Reminders", icon = Icons.Rounded.Snooze, accent = semantic.medium) {
-                Text("Default snooze duration", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(3, 5, 10, 15, 20, 30).forEach { min ->
-                        FilterChip(
-                            selected = settings.defaultSnoozeMinutes == min,
-                            onClick = { onUpdateSettings { it.copy(defaultSnoozeMinutes = min) } },
-                            label = { Text("${min}m") },
-                        )
-                    }
-                }
-
-                Text("Quick snooze buttons on alarm screen", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(3, 5, 10, 15, 20, 30, 45, 60).forEach { min ->
-                        val active = settings.snoozePresets.contains(min)
-                        FilterChip(
-                            selected = active,
-                            onClick = {
-                                onUpdateSettings { s ->
-                                    val next = if (active && s.snoozePresets.size > 1) s.snoozePresets - min
-                                    else (s.snoozePresets + min).distinct().sorted()
-                                    s.copy(snoozePresets = next)
-                                }
-                            },
-                            label = { Text(TimeFormatters.formatSnoozeChip(min)) },
-                        )
-                    }
-                }
-
-                Text("Max auto-snooze repeats", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1, 2, 3, 5, 10).forEach { count ->
-                        FilterChip(
-                            selected = settings.maxAutoSnoozes == count,
-                            onClick = { onUpdateSettings { it.copy(maxAutoSnoozes = count) } },
-                            label = { Text("${count}×") },
-                        )
-                    }
-                }
-
-                Text("Default pre-reminders for new priority tasks", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(5, 10, 15, 30, 60, 120).forEach { min ->
-                        val active = settings.defaultPreReminders.contains(min)
-                        FilterChip(
-                            selected = active,
-                            onClick = {
-                                onUpdateSettings { s ->
-                                    val next = if (active) s.defaultPreReminders - min
-                                    else (s.defaultPreReminders + min).distinct().sortedDescending()
-                                    s.copy(defaultPreReminders = next)
-                                }
-                            },
-                            label = { Text(TimeFormatters.formatMinutesChip(min)) },
-                        )
-                    }
-                }
-
-                Text("Default alert mode for new tasks", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DeliveryMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.defaultDeliveryMode == mode,
-                            onClick = { onUpdateSettings { it.copy(defaultDeliveryMode = mode) } },
-                            label = { Text(mode.label.substringBefore(" ")) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Persistent Notifications
-        item {
-            SettingsCard(title = "Persistent Notifications", icon = Icons.Rounded.NotificationsActive, accent = semantic.low) {
-                SoundSelectRow(
-                    label = "Default notification sound",
-                    soundLabel = VigilSoundCatalog.byKey(settings.defaultNotifSoundKey).label,
-                    onClick = { showDefaultNotifSoundPicker = true },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SwitchRow(
-                    title = "Resist Clear All button",
-                    subtitle = "Pins reminders as ongoing alerts so clearing your shade won't lose them",
-                    checked = settings.stickyNotifications,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(stickyNotifications = c) } },
-                )
-                SwitchRow(
-                    title = "Re-post if accidentally swiped",
-                    subtitle = "Automatically brings back incomplete pinned reminders until Done or Rescheduled",
-                    checked = settings.repostOnSwipe,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(repostOnSwipe = c) } },
-                )
-                SwitchRow(
-                    title = "Confirm before deleting tasks",
-                    subtitle = "Show confirmation dialog before deleting tasks & canceling alarms",
-                    checked = settings.confirmDelete,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(confirmDelete = c) } },
-                )
-            }
-        }
-
-        // Home Screen Widgets Manager
-        item {
-            SettingsCard(title = "Home Screen Widgets", icon = Icons.Rounded.Palette, accent = MaterialTheme.colorScheme.secondary) {
-                Text(
-                    text = "Widgets automatically mirror Vigil's theme & colors (or pick custom colors + opacity per widget). Resize any widget to switch between Compact, Standard, and Expanded layouts with richer task details.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
-                val todayIds = widgetManager.getAppWidgetIds(
-                    android.content.ComponentName(context, com.example.widget.TodayListWidgetProvider::class.java)
-                )
-                val nextIds = widgetManager.getAppWidgetIds(
-                    android.content.ComponentName(context, com.example.widget.NextAlarmWidgetProvider::class.java)
-                )
-                val allIds = todayIds.map { it to "Tasks Widget" } + nextIds.map { it to "Next Alarm Widget" }
-
-                if (allIds.isNotEmpty()) {
-                    allIds.forEachIndexed { idx, (id, label) ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    item {
+                        SettingsCard(
+                            title = "Test Your Setup",
+                            icon = Icons.Rounded.CheckCircle,
+                            accent = MaterialTheme.colorScheme.primary,
                         ) {
-                            Text("$label #${idx + 1}", style = MaterialTheme.typography.titleSmall)
-                            TextButton(
-                                onClick = {
-                                    val i = android.content.Intent(context, com.example.widget.WidgetConfigureActivity::class.java).apply {
-                                        putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                                    }
-                                    context.startActivity(i)
+                            Text(
+                                text = "Test Alarm Lock runs full real alarm lockdown (Back/Home/Recents guard + Screen Pinning) so you can verify your setup safely. Incoming & outgoing phone calls remain allowed during Focus Lock.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = onTestAlarm, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                                    Text("Test Alarm Lock", maxLines = 1)
                                 }
+                                OutlinedButton(onClick = onTestPersistent, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                                    Text("Test Pin", maxLines = 1)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { runCatching { context.startActivity(VigilNotificationHelper.appDetailsSettingsIntent(context)) } },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
                             ) {
-                                Text("Customize")
+                                Text("Open App Info (Restricted Settings & Battery)")
                             }
                         }
                     }
                 }
-                OutlinedButton(
-                    onClick = { com.example.widget.WidgetUpdater.updateAllWidgets(context) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Refresh & Sync All Widgets")
-                }
-            }
-        }
 
-        // Google Tasks Import (Serverless OAuth + Takeout JSON)
-        item {
-            SettingsCard(
-                title = "Google Tasks Import",
-                icon = Icons.Rounded.CloudDownload,
-                accent = MaterialTheme.colorScheme.secondary,
-            ) {
-                Text(
-                    text = "Import directly from Google Tasks without a server using on-device OAuth or a Google Takeout Tasks.json export. Review every task and assign Vigil priorities, full-screen alarms, and pre-reminders before saving.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                androidx.compose.material3.Button(
-                    onClick = { showGoogleTasksImport = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Import & Prioritize Tasks")
-                }
-            }
-        }
-
-        // Local Backup & Restore (SAF zero-permission)
-        item {
-            SettingsCard(title = "Local Backup & Restore", icon = Icons.Rounded.Download, accent = MaterialTheme.colorScheme.primary) {
-                Text(
-                    text = "Tasks are stored privately on this device. Export a JSON snapshot anytime to back up or move your lists.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { exportLauncher.launch("vigil-tasks-backup.json") },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Export JSON")
+                SettingsCategory.ALARMS -> {
+                    item {
+                        AlarmAudioCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                            onPickAlarmSound = { showDefaultAlarmSoundPicker = true },
+                        )
                     }
-                    OutlinedButton(
-                        onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Import JSON")
+                    item {
+                        SnoozeAndPreRemindersCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                        )
+                    }
+                    item {
+                        PersistentNotificationsCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                            onPickNotifSound = { showDefaultNotifSoundPicker = true },
+                        )
+                    }
+                }
+
+                SettingsCategory.APPEARANCE -> {
+                    item {
+                        AppearanceCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                        )
+                    }
+                    item {
+                        WidgetsManagerCard()
+                    }
+                }
+
+                SettingsCategory.DATA -> {
+                    item {
+                        GoogleTasksImportCard(onOpenImport = { showGoogleTasksImport = true })
+                    }
+                    item {
+                        LocalBackupCard(
+                            onExport = { exportLauncher.launch("vigil-tasks-backup.json") },
+                            onImport = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                        )
                     }
                 }
             }
         }
+    }
 
-        // App Version / Build footer for verifying in-place updates
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = "Vigil v${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})",
-                    style = MonoTimeStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "Signed for in-place updates · data & alarms preserved",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+    activeGuide?.let { guide ->
+        PermissionGuideDialog(
+            spec = guide,
+            onDismiss = { activeGuide = null },
+        )
     }
 
     if (showDefaultAlarmSoundPicker) {
@@ -677,16 +626,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showAccessibilityDialog) {
-        com.example.ui.components.AccessibilityDisclosureDialog(
-            onOpenSettings = {
-                showAccessibilityDialog = false
-                runCatching { context.startActivity(com.example.guard.VigilGuardBridge.accessibilitySettingsIntent()) }
-            },
-            onDismiss = { showAccessibilityDialog = false },
-        )
-    }
-
     if (showGoogleTasksImport) {
         GoogleTasksImportSheet(
             existingTasks = existingTasks,
@@ -697,113 +636,79 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(
-    title: String,
-    icon: ImageVector,
+private fun SettingsCategoryHubCard(
+    category: SettingsCategory,
     accent: Color,
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-                }
-                Text(title, style = MaterialTheme.typography.titleLarge)
-            }
-            content()
-        }
-    }
-}
-
-@Composable
-private fun DiagnosticRow(
-    label: String,
-    isGranted: Boolean,
-    description: String,
-    onFix: () -> Unit,
-) {
-    val semantic = VigilThemeTokens.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = if (isGranted) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-            contentDescription = null,
-            tint = if (isGranted) semantic.success else semantic.medium,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.titleSmall)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (!isGranted) {
-            TextButton(onClick = onFix) { Text("Enable") }
-        } else {
-            Text("OK", style = MonoTimeStyle, color = semantic.success, modifier = Modifier.padding(horizontal = 8.dp))
-        }
-    }
-}
-
-@Composable
-private fun SoundSelectRow(
-    label: String,
-    soundLabel: String,
+    badgeText: String?,
+    badgeColor: Color,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_category_${category.name.lowercase()}"),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.titleSmall)
-                Text(soundLabel, style = MonoTimeStyle, color = MaterialTheme.colorScheme.primary)
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = category.icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp),
+                )
             }
-            Text("Change", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = category.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (badgeText != null) {
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(99.dp),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MonoTimeStyle,
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = category.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Open ${category.title}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

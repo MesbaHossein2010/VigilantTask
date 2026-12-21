@@ -13,11 +13,12 @@
         android:src="@drawable/widget_bg_rounded" />
 
     <LinearLayout
+        android:id="@+id/widget_next_content_container"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:padding="14dp">
 
         <ImageView
             android:id="@+id/widget_next_icon"

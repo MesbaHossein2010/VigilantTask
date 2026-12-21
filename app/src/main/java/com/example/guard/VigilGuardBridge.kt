@@ -23,6 +23,7 @@ object VigilGuardBridge {
     private const val KEY_FOCUS_BLOCK_SETTINGS = "focus_block_settings"
     private const val KEY_FOCUS_LABEL = "focus_label"
     private const val KEY_CAMERA_BYPASS_UNTIL = "camera_bypass_until"
+    private const val KEY_CALL_BYPASS_UNTIL = "call_bypass_until"
 
     private const val KEY_ALARM_ACTIVE = "alarm_active"
     private const val KEY_ALARM_STRICT = "alarm_strict"
@@ -47,6 +48,7 @@ object VigilGuardBridge {
             .putBoolean(KEY_FOCUS_ACTIVE, false)
             .putLong(KEY_FOCUS_END_MS, 0L)
             .putLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
+            .putLong(KEY_CALL_BYPASS_UNTIL, 0L)
             .apply()
     }
 
@@ -59,6 +61,18 @@ object VigilGuardBridge {
     fun clearCameraBypass(context: Context) {
         prefs(context).edit()
             .putLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
+            .apply()
+    }
+
+    fun allowTemporaryCallBypass(context: Context, durationMillis: Long = 180_000L) {
+        prefs(context).edit()
+            .putLong(KEY_CALL_BYPASS_UNTIL, System.currentTimeMillis() + durationMillis)
+            .apply()
+    }
+
+    fun clearCallBypass(context: Context) {
+        prefs(context).edit()
+            .putLong(KEY_CALL_BYPASS_UNTIL, 0L)
             .apply()
     }
 
@@ -83,6 +97,7 @@ object VigilGuardBridge {
         val blockSettingsDuringFocus: Boolean,
         val focusLabel: String,
         val cameraBypassActive: Boolean,
+        val callBypassActive: Boolean,
         val alarmActive: Boolean,
         val alarmStrict: Boolean,
     )
@@ -93,6 +108,7 @@ object VigilGuardBridge {
         val focusFlag = p.getBoolean(KEY_FOCUS_ACTIVE, false)
         val focusStillActive = focusFlag && focusEnd > nowMillis
         val bypassUntil = p.getLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
+        val callBypassUntil = p.getLong(KEY_CALL_BYPASS_UNTIL, 0L)
         return Snapshot(
             focusActive = focusStillActive,
             focusEndMillis = focusEnd,
@@ -101,6 +117,7 @@ object VigilGuardBridge {
             blockSettingsDuringFocus = p.getBoolean(KEY_FOCUS_BLOCK_SETTINGS, true),
             focusLabel = p.getString(KEY_FOCUS_LABEL, "Deep Focus") ?: "Deep Focus",
             cameraBypassActive = bypassUntil > nowMillis,
+            callBypassActive = callBypassUntil > nowMillis,
             alarmActive = p.getBoolean(KEY_ALARM_ACTIVE, false),
             alarmStrict = p.getBoolean(KEY_ALARM_STRICT, true) || p.getBoolean(KEY_GUARD_ALARM_ENABLED, true),
         )

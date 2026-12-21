@@ -50,6 +50,9 @@ class VigilGuardAccessibilityService : AccessibilityService() {
 
         // 2) Active Focus Lock guard
         if (!snap.focusActive) return
+        // Never interrupt an incoming ringing call or active phone call
+        if (isPhoneCallActive()) return
+        if (snap.callBypassActive && isLikelyDialerPackage(pkg)) return
         if (snap.cameraBypassActive && isLikelyCameraPackage(pkg)) return
         if (isAllowedFocusSystemWindow(pkg, className)) return
 
@@ -74,16 +77,43 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         // No persistent feedback needed
     }
 
+    private fun isPhoneCallActive(): Boolean {
+        val am = getSystemService(android.media.AudioManager::class.java) ?: return false
+        return am.mode == android.media.AudioManager.MODE_RINGTONE ||
+            am.mode == android.media.AudioManager.MODE_IN_CALL ||
+            am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+    }
+
     private fun isAlwaysAllowedPackage(pkg: String): Boolean {
-        return pkg == "com.android.incallui" ||
-            pkg == "com.google.android.dialer" ||
-            pkg == "com.android.dialer" ||
-            pkg == "com.samsung.android.incallui" ||
-            pkg == "com.samsung.android.dialer" ||
-            pkg == "com.android.emergency" ||
-            pkg == "com.android.phone" ||
-            pkg == "com.google.android.permissioncontroller" ||
-            pkg == "com.android.permissioncontroller"
+        if (pkg == "com.google.android.permissioncontroller" || pkg == "com.android.permissioncontroller") {
+            return true
+        }
+        return isLikelyDialerPackage(pkg)
+    }
+
+    private fun isLikelyDialerPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        if (
+            lower.contains("incallui") ||
+            lower.contains("dialer") ||
+            lower.contains("telecom") ||
+            lower == "com.android.phone" ||
+            lower == "com.android.emergency"
+        ) {
+            return true
+        }
+        // Always allow the user's configured default Phone app (works on all OEMs & custom dialers)
+        val defaultDialer = runCatching {
+            getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+        }.getOrNull()
+        if (!defaultDialer.isNullOrBlank() && pkg == defaultDialer) return true
+
+        // Allow OEM packages explicitly handling ACTION_DIAL
+        val resolvesDial = runCatching {
+            val dialIntent = Intent(Intent.ACTION_DIAL).setPackage(pkg)
+            packageManager.resolveActivity(dialIntent, 0) != null
+        }.getOrDefault(false)
+        return resolvesDial
     }
 
     private fun isAllowedAlarmSystemWindow(pkg: String, className: String): Boolean {
@@ -92,7 +122,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         }
         if (pkg == "com.android.systemui" || pkg == "android") {
             val lower = className.lowercase()
-            // Block Recents/Overview escape attempts, allow initial Screen Pinning prompt & keyguard/volume/shade
+            // Block Recents/Overview escape attempts, allow initial Screen Pinning prompt & keyguard/volume/shade/call banner
             val isRecents = lower.contains("recents") || lower.contains("overview") || lower.contains("taskswitcher")
             if (isRecents) return false
             return true

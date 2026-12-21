@@ -87,13 +87,23 @@ class NextAlarmWidgetProvider : AppWidgetProvider() {
             }
             val views = RemoteViews(context.packageName, layoutId)
 
-            val bgBmp = WidgetPaletteResolver.createRoundedRectBitmap(
+            val bgBmp = WidgetPaletteResolver.createWidgetBackgroundBitmap(
+                context = context,
                 fillColor = palette.bgWithAlpha,
                 strokeColor = palette.borderWithAlpha,
-                cornerRadiusPx = 42f,
-                strokeWidthPx = 2f,
+                shape = config.cornerShape,
+                cornerRadiusDp = config.cornerRadiusDp,
+                widthDp = minW,
+                heightDp = minH,
             )
             views.setImageViewBitmap(R.id.widget_next_bg_img, bgBmp)
+            val density = context.resources.displayMetrics.density
+            val safePadPx = (WidgetPaletteResolver.computeSafeInnerPaddingDp(
+                config,
+                isCompact = tier == WidgetSizeTier.COMPACT,
+            ) * density).toInt()
+            val vPadPx = if (tier == WidgetSizeTier.STANDARD) (safePadPx * 0.72f).toInt().coerceAtLeast((8 * density).toInt()) else safePadPx
+            views.setViewPadding(R.id.widget_next_content_container, safePadPx, vPadPx, safePadPx, vPadPx)
             views.setInt(R.id.widget_next_icon, "setColorFilter", palette.accent)
             views.setTextColor(R.id.widget_next_title, palette.textPrimary)
             views.setTextColor(R.id.widget_next_time, palette.textSecondary)

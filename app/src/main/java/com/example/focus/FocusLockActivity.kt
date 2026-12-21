@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -212,6 +213,18 @@ class FocusLockActivity : ComponentActivity() {
                         // In BLOCK_SELECTED_APPS mode user is free to go use allowed apps
                         finish()
                     },
+                    onOpenDialer = {
+                        expectingExternalResult = true
+                        VigilGuardBridge.allowTemporaryCallBypass(this@FocusLockActivity, 180_000L)
+                        releaseLockTaskSafely()
+                        runCatching {
+                            startActivity(
+                                Intent(Intent.ACTION_DIAL).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                }
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -231,6 +244,10 @@ class FocusLockActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (expectingExternalResult) {
+            expectingExternalResult = false
+            VigilGuardBridge.clearCallBypass(this)
+        }
         if (
             currentSession.isActive &&
             currentSession.focusMode == FocusMode.STRICT_LOCKDOWN &&
@@ -245,13 +262,20 @@ class FocusLockActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        val am = getSystemService(android.media.AudioManager::class.java)
+        val inCall = am != null && (
+            am.mode == android.media.AudioManager.MODE_RINGTONE ||
+                am.mode == android.media.AudioManager.MODE_IN_CALL ||
+                am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+            )
         if (
             currentSession.isActive &&
             currentSession.focusMode == FocusMode.STRICT_LOCKDOWN &&
             currentSession.strictGuard &&
             !userUnlocked &&
             !completedShown &&
-            !expectingExternalResult
+            !expectingExternalResult &&
+            !inCall
         ) {
             FocusNotificationHelper.postOngoingFocusNotification(this, currentSession)
             val relaunch = Intent(this, FocusLockActivity::class.java).apply {
@@ -292,6 +316,7 @@ private fun FocusLockScreen(
     onAfterExternalReturn: () -> Unit,
     onCloseAfterComplete: () -> Unit,
     onMinimizeInAppBlockMode: () -> Unit,
+    onOpenDialer: () -> Unit,
 ) {
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showChallenge by remember { mutableStateOf(false) }
@@ -565,12 +590,32 @@ private fun FocusLockScreen(
                                 text = buildString {
                                     append(if (accessibilityActive) "Accessibility Guard ON" else "Accessibility Guard OFF")
                                     if (session.blockSettingsDuringFocus) append(" · Settings Shield ON")
+                                    append("\nPhone calls are always allowed.")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedButton(
+                    onClick = onOpenDialer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("focus_phone_call_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Phone,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Phone Call (Always Allowed)")
                 }
 
                 Spacer(modifier = Modifier.height(18.dp))

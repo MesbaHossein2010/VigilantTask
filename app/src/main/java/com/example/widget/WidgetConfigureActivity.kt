@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -54,9 +55,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -186,13 +191,23 @@ private fun WidgetConfigureScreen(
                     )
                     .padding(18.dp),
             ) {
+                val density = LocalDensity.current
+                val previewShape = remember(config.cornerShape, config.cornerRadiusDp, density) {
+                    widgetComposeShape(
+                        shape = config.cornerShape,
+                        radiusPx = with(density) { config.cornerRadiusDp.dp.toPx() },
+                    )
+                }
+                val safePadDp = remember(config.cornerShape, config.cornerRadiusDp) {
+                    WidgetPaletteResolver.computeSafeInnerPaddingDp(config).dp
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(previewShape)
                         .background(Color(previewPalette.bgWithAlpha))
-                        .border(1.dp, Color(previewPalette.borderWithAlpha), RoundedCornerShape(22.dp))
-                        .padding(14.dp),
+                        .border(1.dp, Color(previewPalette.borderWithAlpha), previewShape)
+                        .padding(safePadDp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (config.showHeader) {
@@ -413,6 +428,41 @@ private fun WidgetConfigureScreen(
                 )
             }
 
+            // Corner Shape & Safe Radius
+            ConfigSectionCard("Corner Shape & Cut") {
+                Text(
+                    "Pick smooth, beveled, notched, or sharp corners. Inner padding adjusts automatically so header text never clips outside the shape.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WidgetCornerShape.entries.forEach { shape ->
+                        FilterChip(
+                            selected = config.cornerShape == shape,
+                            onClick = { config = config.copy(cornerShape = shape) },
+                            label = { Text(shape.label) },
+                        )
+                    }
+                }
+                if (config.cornerShape != WidgetCornerShape.SQUARE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            if (config.cornerShape == WidgetCornerShape.ROUNDED) "Corner radius" else "Cut size",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text("${config.cornerRadiusDp} dp", style = MonoTimeStyle, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = config.cornerRadiusDp.toFloat(),
+                        onValueChange = { config = config.copy(cornerRadiusDp = it.roundToInt().coerceIn(0, 36)) },
+                        valueRange = 0f..36f,
+                    )
+                }
+            }
+
             // Responsive Data Density Options
             ConfigSectionCard("Data Shown When Resized") {
                 Text(
@@ -488,5 +538,46 @@ private fun ConfigSwitch(title: String, subtitle: String, checked: Boolean, onCh
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun widgetComposeShape(shape: WidgetCornerShape, radiusPx: Float): Shape {
+    if (radiusPx <= 0.5f || shape == WidgetCornerShape.SQUARE) return RectangleShape
+    return when (shape) {
+        WidgetCornerShape.ROUNDED -> GenericShape { size, _ ->
+            val r = radiusPx.coerceIn(0f, minOf(size.width, size.height) * 0.42f)
+            addRoundRect(
+                androidx.compose.ui.geometry.RoundRect(
+                    rect = Rect(0f, 0f, size.width, size.height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
+                )
+            )
+        }
+        WidgetCornerShape.CHAMFER -> GenericShape { size, _ ->
+            val c = radiusPx.coerceIn(0f, minOf(size.width, size.height) * 0.42f)
+            moveTo(c, 0f)
+            lineTo(size.width - c, 0f)
+            lineTo(size.width, c)
+            lineTo(size.width, size.height - c)
+            lineTo(size.width - c, size.height)
+            lineTo(c, size.height)
+            lineTo(0f, size.height - c)
+            lineTo(0f, c)
+            close()
+        }
+        WidgetCornerShape.SCALLOP -> GenericShape { size, _ ->
+            val c = radiusPx.coerceIn(0f, minOf(size.width, size.height) * 0.42f)
+            moveTo(c, 0f)
+            lineTo(size.width - c, 0f)
+            arcTo(Rect(size.width - c, -c, size.width + c, c), 180f, -90f, false)
+            lineTo(size.width, size.height - c)
+            arcTo(Rect(size.width - c, size.height - c, size.width + c, size.height + c), 270f, -90f, false)
+            lineTo(c, size.height)
+            arcTo(Rect(-c, size.height - c, c, size.height + c), 0f, -90f, false)
+            lineTo(0f, c)
+            arcTo(Rect(-c, -c, c, c), 90f, -90f, false)
+            close()
+        }
+        WidgetCornerShape.SQUARE -> RectangleShape
     }
 }
