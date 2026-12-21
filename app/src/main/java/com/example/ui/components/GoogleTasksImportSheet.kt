@@ -731,7 +731,7 @@ private fun ImportTaskDraftCard(
                         val shortLabel = when (mode) {
                             DeliveryMode.FULL_SCREEN_ALARM -> "Alarm"
                             DeliveryMode.PERSISTENT -> "Pinned"
-                            DeliveryMode.STANDARD -> "Gentle"
+                            DeliveryMode.STANDARD -> "Simple"
                         }
                         FilterChip(
                             selected = draft.deliveryMode == mode,

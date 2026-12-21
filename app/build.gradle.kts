@@ -16,8 +16,17 @@ android {
     applicationId = "com.aistudio.vigiltasks.qrmkzv"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersionCode = (System.getenv("VIGIL_VERSION_CODE")
+      ?: (project.findProperty("VIGIL_VERSION_CODE") as? String))
+      ?.trim()
+      ?.toIntOrNull()
+    val ciVersionName = (System.getenv("VIGIL_VERSION_NAME")
+      ?: (project.findProperty("VIGIL_VERSION_NAME") as? String))
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+
+    versionCode = ciVersionCode ?: 2
+    versionName = ciVersionName ?: "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

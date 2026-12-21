@@ -18,8 +18,8 @@ enum class TaskPriority(val level: Int, val label: String) {
 }
 
 enum class DeliveryMode(val label: String, val description: String) {
-    STANDARD("Gentle Notification", "Quiet standard alert that can be cleared normally."),
-    PERSISTENT("Persistent Alert", "Stays pinned past Clear All with Done, Snooze & Reschedule."),
+    STANDARD("Simple Notification", "Quiet standard notification that can be swiped or cleared normally."),
+    PERSISTENT("Pinned Notification", "Stays pinned past Clear All with Done, Snooze & Reschedule."),
     FULL_SCREEN_ALARM("Full-Screen Alarm", "Wakes screen with warning audio and requires manual dismissal.");
 
     companion object {

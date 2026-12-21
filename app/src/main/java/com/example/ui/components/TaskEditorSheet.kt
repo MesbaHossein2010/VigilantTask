@@ -133,6 +133,9 @@ fun TaskEditorContent(
             initialTask?.deliveryMode ?: if (defaultPriority.level >= 2) DeliveryMode.FULL_SCREEN_ALARM else settings.defaultDeliveryMode
         )
     }
+    var deliveryModeManuallyChosen by remember(initialTask?.id) {
+        mutableStateOf(!isNew)
+    }
     val preReminders = remember(initialTask?.id) {
         mutableStateListOf<Int>().apply {
             if (initialTask != null) {
@@ -280,10 +283,18 @@ fun TaskEditorContent(
                 Surface(
                     onClick = {
                         priority = p
-                        if (p == TaskPriority.CRITICAL || p == TaskPriority.HIGH) {
-                            deliveryMode = DeliveryMode.FULL_SCREEN_ALARM
-                        } else if (p == TaskPriority.MEDIUM && deliveryMode == DeliveryMode.STANDARD) {
-                            deliveryMode = DeliveryMode.PERSISTENT
+                        if (!deliveryModeManuallyChosen) {
+                            val suggested = DeliveryMode.defaultForPriority(p)
+                            deliveryMode = suggested
+                            if (customSoundUri.isNullOrBlank() &&
+                                (soundKey == settings.defaultAlarmSoundKey || soundKey == settings.defaultNotifSoundKey)
+                            ) {
+                                soundKey = if (suggested == DeliveryMode.FULL_SCREEN_ALARM) {
+                                    settings.defaultAlarmSoundKey
+                                } else {
+                                    settings.defaultNotifSoundKey
+                                }
+                            }
                         }
                     },
                     color = if (selected) c.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -292,7 +303,9 @@ fun TaskEditorContent(
                         if (selected) 1.5.dp else 1.dp,
                         if (selected) c else MaterialTheme.colorScheme.outlineVariant,
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("priority_chip_${p.name.lowercase()}"),
                 ) {
                     Box(
                         modifier = Modifier.padding(vertical = 13.dp),
@@ -308,6 +321,91 @@ fun TaskEditorContent(
                     }
                 }
             }
+        }
+        Text(
+            text = "Priority sets style & a default alert — pick any alert type below to override (e.g., High priority with a simple notification).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Alert Delivery Mode — ALWAYS visible regardless of priority or whether a date is set yet
+        EditorSectionHeader("Alert Delivery Mode")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DeliveryMode.entries.forEach { mode ->
+                val selected = mode == deliveryMode
+                val modeColor = when (mode) {
+                    DeliveryMode.FULL_SCREEN_ALARM -> semantic.critical
+                    DeliveryMode.PERSISTENT -> semantic.medium
+                    DeliveryMode.STANDARD -> semantic.low
+                }
+                val modeIcon = when (mode) {
+                    DeliveryMode.FULL_SCREEN_ALARM -> Icons.Rounded.Alarm
+                    DeliveryMode.PERSISTENT -> Icons.Rounded.NotificationsActive
+                    DeliveryMode.STANDARD -> Icons.Outlined.Notifications
+                }
+                Surface(
+                    onClick = {
+                        deliveryMode = mode
+                        deliveryModeManuallyChosen = true
+                        if (customSoundUri.isNullOrBlank() &&
+                            (soundKey == settings.defaultAlarmSoundKey || soundKey == settings.defaultNotifSoundKey)
+                        ) {
+                            soundKey = if (mode == DeliveryMode.FULL_SCREEN_ALARM) {
+                                settings.defaultAlarmSoundKey
+                            } else {
+                                settings.defaultNotifSoundKey
+                            }
+                        }
+                    },
+                    color = if (selected) modeColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        if (selected) 1.5.dp else 1.dp,
+                        if (selected) modeColor else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier.testTag("delivery_mode_${mode.name.lowercase()}"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(modeColor.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(modeIcon, contentDescription = null, tint = modeColor, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = mode.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (selected) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = modeColor)
+                        }
+                    }
+                }
+            }
+        }
+        if (dueTimeMillis == null) {
+            Text(
+                text = "Pick a date & time below to schedule this ${deliveryMode.label.lowercase()}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
         }
 
         // Due Date & Exact Time
@@ -383,66 +481,8 @@ fun TaskEditorContent(
             }
         }
 
-        // Delivery Mode (Gentle / Persistent / Full-Screen Alarm)
+        // Schedule-specific Alert Options (Pre-reminders, Sound, Tweaks, Repeat)
         if (dueTimeMillis != null) {
-            EditorSectionHeader("Alert Delivery Mode")
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DeliveryMode.entries.forEach { mode ->
-                    val selected = mode == deliveryMode
-                    val modeColor = when (mode) {
-                        DeliveryMode.FULL_SCREEN_ALARM -> semantic.critical
-                        DeliveryMode.PERSISTENT -> semantic.medium
-                        DeliveryMode.STANDARD -> semantic.low
-                    }
-                    val modeIcon = when (mode) {
-                        DeliveryMode.FULL_SCREEN_ALARM -> Icons.Rounded.Alarm
-                        DeliveryMode.PERSISTENT -> Icons.Rounded.NotificationsActive
-                        DeliveryMode.STANDARD -> Icons.Outlined.Notifications
-                    }
-                    Surface(
-                        onClick = { deliveryMode = mode },
-                        color = if (selected) modeColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(
-                            if (selected) 1.5.dp else 1.dp,
-                            if (selected) modeColor else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(modeColor.copy(alpha = 0.18f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(modeIcon, contentDescription = null, tint = modeColor, modifier = Modifier.size(20.dp))
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = mode.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (selected) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = modeColor)
-                            }
-                        }
-                    }
-                }
-            }
 
             // Pre-Reminders multi-select
             EditorSectionHeader("Pre-Reminders (before due time)")
