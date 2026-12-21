@@ -14,7 +14,7 @@
     <string name="action_reschedule">Reschedule</string>
     <string name="action_dismiss">Dismiss</string>
     <string name="empty_today_title">All clear for today</string>
-    <string name="empty_today_subtitle">Add a task with pre-reminders or a full-screen priority alarm so nothing slips through.</string>
+    <string name="empty_today_subtitle">Add a task with pre-reminders or a full-screen priority alarm so nothing slips through. (v2.1.0)</string>
     <string name="empty_alarms_title">No active alarms scheduled</string>
     <string name="empty_alarms_subtitle">Assign a time and choose Full-Screen Alarm delivery on any high-priority task.</string>
     <string name="widget_empty_tasks">No tasks due today</string>
