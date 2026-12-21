@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Vigil</string>
+    <string name="widget_today_label">Vigil Tasks</string>
+    <string name="widget_today_description">View and complete today\'s tasks and priority alarms directly from your home screen.</string>
+    <string name="widget_next_alarm_label">Vigil Next Alarm</string>
+    <string name="widget_next_alarm_description">Shows your next scheduled task alarm with quick add access.</string>
+    <string name="notif_channel_alarm_name">Priority Full-Screen Alarms</string>
+    <string name="notif_channel_alarm_desc">Critical ringing alarms that wake the screen and require manual dismissal.</string>
+    <string name="notif_channel_persistent_name">Persistent Task Reminders</string>
+    <string name="notif_channel_persistent_desc">Sticky reminders that resist Clear All and include Done, Snooze, and Reschedule controls.</string>
+    <string name="action_done">Done</string>
+    <string name="action_snooze_5">Snooze 5m</string>
+    <string name="action_snooze_10">Snooze 10m</string>
+    <string name="action_reschedule">Reschedule</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="empty_today_title">All clear for today</string>
+    <string name="empty_today_subtitle">Add a task with pre-reminders or a full-screen priority alarm so nothing slips through.</string>
+    <string name="empty_alarms_title">No active alarms scheduled</string>
+    <string name="empty_alarms_subtitle">Assign a time and choose Full-Screen Alarm delivery on any high-priority task.</string>
+    <string name="widget_empty_tasks">No tasks due today</string>
+    <string name="widget_no_alarm">No upcoming alarm</string>
+    <string name="widget_tap_to_add">Tap + to schedule a task</string>
+</resources>

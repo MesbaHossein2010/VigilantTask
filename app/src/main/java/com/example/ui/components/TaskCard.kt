@@ -1,0 +1,371 @@
+package com.example.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Snooze
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.DeliveryMode
+import com.example.data.local.RecurrenceType
+import com.example.data.local.TaskEntity
+import com.example.data.local.TaskListEntity
+import com.example.data.local.TaskPriority
+import com.example.data.local.TaskWithDetails
+import com.example.data.local.VigilSoundCatalog
+import com.example.ui.theme.MonoTimeStyle
+import com.example.ui.theme.VigilThemeTokens
+import com.example.util.TimeFormatters
+
+@Composable
+fun priorityColor(priority: TaskPriority): Color {
+    val semantic = VigilThemeTokens.colors
+    return when (priority) {
+        TaskPriority.CRITICAL -> semantic.critical
+        TaskPriority.HIGH -> semantic.high
+        TaskPriority.MEDIUM -> semantic.medium
+        TaskPriority.LOW -> semantic.low
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TaskCard(
+    item: TaskWithDetails,
+    list: TaskListEntity?,
+    isSelected: Boolean = false,
+    onClick: () -> Unit,
+    onToggleComplete: () -> Unit,
+    onToggleStar: () -> Unit,
+    onQuickReschedule: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val task = item.task
+    val semantic = VigilThemeTokens.colors
+    val pColor = priorityColor(task.priority)
+    val now = System.currentTimeMillis()
+    val trigger = task.effectiveTriggerMillis
+    val isOverdue = !task.isCompleted && trigger != null && trigger < now
+
+    val cardBg by animateColorAsState(
+        targetValue = when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            task.isCompleted -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> MaterialTheme.colorScheme.surface
+        },
+        label = "card_bg",
+    )
+
+    val borderStroke = when {
+        isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        isOverdue -> BorderStroke(1.dp, semantic.critical.copy(alpha = 0.45f))
+        task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM && !task.isCompleted ->
+            BorderStroke(1.dp, pColor.copy(alpha = 0.35f))
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
+
+    Surface(
+        onClick = onClick,
+        color = cardBg,
+        shape = RoundedCornerShape(18.dp),
+        border = borderStroke,
+        tonalElevation = if (isSelected) 3.dp else 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (task.isCompleted) 0.72f else 1f)
+            .testTag("task_card_${task.id}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Precision priority edge strip
+            Box(
+                modifier = Modifier
+                    .width(5.dp)
+                    .fillMaxHeight()
+                    .background(if (task.isCompleted) MaterialTheme.colorScheme.outline else pColor)
+            )
+
+            // Tactile 48.dp checkbox touch target
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable(onClick = onToggleComplete)
+                    .semantics {
+                        contentDescription = if (task.isCompleted) "Mark task incomplete" else "Mark task complete"
+                    }
+                    .testTag("task_check_${task.id}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (task.isCompleted) semantic.success else Color.Transparent)
+                        .border(
+                            width = 2.dp,
+                            color = if (task.isCompleted) semantic.success else pColor,
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (task.isCompleted) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            // Core task body
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (list != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(Color(list.colorHex), CircleShape)
+                        )
+                        Text(
+                            text = list.name.uppercase(),
+                            style = MonoTimeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp)),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    if (task.priority == TaskPriority.CRITICAL && !task.isCompleted) {
+                        Text(
+                            text = "CRITICAL",
+                            style = MonoTimeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit(9.5f, androidx.compose.ui.unit.TextUnitType.Sp)),
+                            color = semantic.critical,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                if (task.notes.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = task.notes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                val hasMetadata = trigger != null ||
+                    task.preReminderMinutes.isNotEmpty() ||
+                    item.subtasks.isNotEmpty() ||
+                    task.recurrence != RecurrenceType.NONE ||
+                    task.deliveryMode != DeliveryMode.STANDARD
+
+                if (hasMetadata) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (trigger != null) {
+                            MetaBadge(
+                                icon = when {
+                                    task.snoozedUntilMillis != null -> Icons.Rounded.Snooze
+                                    task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> Icons.Rounded.Alarm
+                                    task.deliveryMode == DeliveryMode.PERSISTENT -> Icons.Rounded.NotificationsActive
+                                    else -> Icons.Outlined.Notifications
+                                },
+                                text = TimeFormatters.formatDueSummary(
+                                    task.dueTimeMillis,
+                                    task.hasExactTime,
+                                    task.snoozedUntilMillis,
+                                    now,
+                                ),
+                                tint = when {
+                                    isOverdue -> semantic.critical
+                                    task.snoozedUntilMillis != null -> semantic.medium
+                                    task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> pColor
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                bg = when {
+                                    isOverdue -> semantic.critical.copy(alpha = 0.13f)
+                                    task.snoozedUntilMillis != null -> semantic.medium.copy(alpha = 0.15f)
+                                    task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> pColor.copy(alpha = 0.12f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
+                            )
+                        }
+
+                        if (task.preReminderMinutes.isNotEmpty() && !task.isCompleted) {
+                            MetaBadge(
+                                icon = Icons.Rounded.Schedule,
+                                text = task.preReminderMinutes.joinToString("·") {
+                                    if (it >= 60 && it % 60 == 0) "${it / 60}h" else "${it}m"
+                                } + " pre",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+
+                        if (item.subtasks.isNotEmpty()) {
+                            val doneCount = item.subtasks.count { it.isCompleted }
+                            MetaBadge(
+                                icon = Icons.Rounded.Checklist,
+                                text = "$doneCount/${item.subtasks.size}",
+                                tint = if (doneCount == item.subtasks.size) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+
+                        if (task.recurrence != RecurrenceType.NONE) {
+                            MetaBadge(
+                                icon = Icons.Rounded.Repeat,
+                                text = task.recurrence.label,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                bg = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                            )
+                        }
+
+                        if (!task.isCompleted && (task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM || task.customSoundUri != null)) {
+                            MetaBadge(
+                                icon = Icons.Rounded.MusicNote,
+                                text = VigilSoundCatalog.displayLabel(task.soundKey, task.customSoundUri, task.customSoundLabel),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right actions: Star + Quick Snooze on overdue/alarm items
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                IconButton(
+                    onClick = onToggleStar,
+                    modifier = Modifier.testTag("task_star_${task.id}"),
+                ) {
+                    Icon(
+                        imageVector = if (task.isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (task.isStarred) "Unstar task" else "Star task",
+                        tint = if (task.isStarred) semantic.medium else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                if (!task.isCompleted && trigger != null) {
+                    IconButton(
+                        onClick = onQuickReschedule,
+                        modifier = Modifier.testTag("task_snooze_${task.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Snooze,
+                            contentDescription = "Snooze or reschedule task",
+                            tint = if (isOverdue) semantic.critical else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    tint: Color,
+    bg: Color,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = text,
+            style = MonoTimeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit(10.5f, androidx.compose.ui.unit.TextUnitType.Sp)),
+            color = tint,
+            maxLines = 1,
+        )
+    }
+}

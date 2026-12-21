@@ -1,0 +1,6 @@
+{
+  "name": "Vigil",
+  "description": "Precision task manager with persistent reminders, full-screen priority alarms, custom sounds, flexible snooze, and home screen widgets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

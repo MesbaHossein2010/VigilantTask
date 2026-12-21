@@ -1,0 +1,69 @@
+package com.example.alarm
+
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.example.VigilApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class NotificationActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val pendingResult = goAsync()
+        val taskId = intent.getLongExtra(VigilNotificationHelper.EXTRA_TASK_ID, -1L)
+        val isTest = intent.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_TEST, false)
+        val notifId = intent.getIntExtra(VigilNotificationHelper.EXTRA_NOTIF_ID, 0)
+        val snoozeMinutes = intent.getIntExtra(VigilNotificationHelper.EXTRA_SNOOZE_MINUTES, 10)
+        val app = context.applicationContext as VigilApplication
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                when (intent.action) {
+                    VigilNotificationHelper.ACTION_DISMISS -> {
+                        if (notifId != 0) nm.cancel(notifId)
+                        AlarmRingingService.stop(context)
+                    }
+                    VigilNotificationHelper.ACTION_DONE -> {
+                        AlarmRingingService.stop(context)
+                        if (notifId != 0) nm.cancel(notifId)
+                        if (!isTest && taskId > 0L) {
+                            app.repository.completeTask(taskId, completed = true)
+                            VigilNotificationHelper.cancelTaskNotifications(context, taskId)
+                        }
+                    }
+                    VigilNotificationHelper.ACTION_SNOOZE -> {
+                        AlarmRingingService.stop(context)
+                        if (notifId != 0) nm.cancel(notifId)
+                        if (!isTest && taskId > 0L) {
+                            app.repository.snoozeTaskByMinutes(taskId, snoozeMinutes)
+                        }
+                    }
+                    VigilNotificationHelper.ACTION_REPOST_CHECK -> {
+                        if (taskId <= 0L) return@launch
+                        val settings = app.settingsRepository.getSettings()
+                        if (!settings.repostOnSwipe) return@launch
+                        delay(450L)
+                        val task = app.dao.getTaskById(taskId) ?: return@launch
+                        if (!task.isCompleted) {
+                            val isPre = intent.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_PRE_REMINDER, false)
+                            val preMin = intent.getIntExtra(VigilNotificationHelper.EXTRA_PRE_MINUTES, 0)
+                            VigilNotificationHelper.postReminderNotification(
+                                context = context,
+                                task = task,
+                                settings = settings,
+                                isPreReminder = isPre,
+                                preMinutes = preMin,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}

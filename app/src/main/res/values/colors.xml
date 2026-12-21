@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="alarm_obsidian">#0C0F15</color>
+    <color name="vigil_navy">#14213D</color>
+    <color name="vigil_coral">#D94E28</color>
+    <color name="vigil_coral_bright">#FF6B4A</color>
+    <color name="vigil_teal">#0E7C7B</color>
+    <color name="vigil_amber">#FFB547</color>
+    <color name="widget_surface">#141A24</color>
+    <color name="widget_surface_elevated">#1C2432</color>
+    <color name="widget_text_primary">#F2F4F8</color>
+    <color name="widget_text_secondary">#9AA4B8</color>
+    <color name="widget_divider">#283244</color>
+</resources>

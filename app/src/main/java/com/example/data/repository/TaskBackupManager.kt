@@ -1,0 +1,166 @@
+package com.example.data.repository
+
+import com.example.data.local.SubtaskEntity
+import com.example.data.local.TaskEntity
+import com.example.data.local.TaskListEntity
+import com.example.data.local.VigilDao
+import org.json.JSONArray
+import org.json.JSONObject
+
+object TaskBackupManager {
+
+    suspend fun exportToJson(dao: VigilDao): String {
+        val root = JSONObject()
+        root.put("version", 1)
+        root.put("exportedAt", System.currentTimeMillis())
+
+        val listsArr = JSONArray()
+        dao.getAllListsSync().forEach { list ->
+            listsArr.put(
+                JSONObject().apply {
+                    put("id", list.id)
+                    put("name", list.name)
+                    put("colorHex", list.colorHex)
+                    put("iconName", list.iconName)
+                    put("sortOrder", list.sortOrder)
+                    put("isDefault", list.isDefault)
+                    put("createdAt", list.createdAt)
+                }
+            )
+        }
+        root.put("lists", listsArr)
+
+        val tasksArr = JSONArray()
+        dao.getAllTasksSync().forEach { task ->
+            tasksArr.put(
+                JSONObject().apply {
+                    put("id", task.id)
+                    put("listId", task.listId)
+                    put("title", task.title)
+                    put("notes", task.notes)
+                    put("priorityLevel", task.priorityLevel)
+                    put("isStarred", task.isStarred)
+                    put("isCompleted", task.isCompleted)
+                    put("completedAt", task.completedAt ?: JSONObject.NULL)
+                    put("dueTimeMillis", task.dueTimeMillis ?: JSONObject.NULL)
+                    put("hasExactTime", task.hasExactTime)
+                    put("deliveryModeName", task.deliveryModeName)
+                    put("preRemindersCsv", task.preRemindersCsv)
+                    put("soundKey", task.soundKey)
+                    put("customSoundUri", task.customSoundUri ?: JSONObject.NULL)
+                    put("customSoundLabel", task.customSoundLabel ?: JSONObject.NULL)
+                    put("customAlarmTimeoutSec", task.customAlarmTimeoutSec ?: JSONObject.NULL)
+                    put("customDismissModeName", task.customDismissModeName ?: JSONObject.NULL)
+                    put("recurrenceName", task.recurrenceName)
+                    put("recurrenceIntervalDays", task.recurrenceIntervalDays)
+                    put("snoozedUntilMillis", task.snoozedUntilMillis ?: JSONObject.NULL)
+                    put("snoozeCount", task.snoozeCount)
+                    put("createdAt", task.createdAt)
+                    put("updatedAt", task.updatedAt)
+                }
+            )
+        }
+        root.put("tasks", tasksArr)
+
+        val subtasksArr = JSONArray()
+        dao.getAllSubtasksSync().forEach { sub ->
+            subtasksArr.put(
+                JSONObject().apply {
+                    put("id", sub.id)
+                    put("taskId", sub.taskId)
+                    put("title", sub.title)
+                    put("isCompleted", sub.isCompleted)
+                    put("sortOrder", sub.sortOrder)
+                }
+            )
+        }
+        root.put("subtasks", subtasksArr)
+
+        return root.toString(2)
+    }
+
+    suspend fun importFromJson(dao: VigilDao, json: String): Result<Int> = runCatching {
+        val root = JSONObject(json)
+        val listsArr = root.optJSONArray("lists") ?: JSONArray()
+        val tasksArr = root.optJSONArray("tasks") ?: JSONArray()
+        val subtasksArr = root.optJSONArray("subtasks") ?: JSONArray()
+
+        val listIdMap = mutableMapOf<Long, Long>()
+        val existingLists = dao.getAllListsSync()
+
+        for (i in 0 until listsArr.length()) {
+            val obj = listsArr.getJSONObject(i)
+            val oldId = obj.getLong("id")
+            val name = obj.getString("name")
+            val match = existingLists.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            val newId = match?.id ?: dao.insertList(
+                TaskListEntity(
+                    name = name,
+                    colorHex = obj.optLong("colorHex", 0xFF14213DL),
+                    iconName = obj.optString("iconName", "list"),
+                    sortOrder = obj.optInt("sortOrder", i),
+                    isDefault = false,
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                )
+            )
+            listIdMap[oldId] = newId
+        }
+
+        val fallbackListId = dao.getAllListsSync().firstOrNull()?.id ?: dao.insertList(
+            TaskListEntity(name = "My Tasks", colorHex = 0xFF14213DL, isDefault = true)
+        )
+
+        val taskIdMap = mutableMapOf<Long, Long>()
+        for (i in 0 until tasksArr.length()) {
+            val obj = tasksArr.getJSONObject(i)
+            val oldTaskId = obj.getLong("id")
+            val mappedListId = listIdMap[obj.optLong("listId", -1L)] ?: fallbackListId
+            val newTaskId = dao.insertTask(
+                TaskEntity(
+                    listId = mappedListId,
+                    title = obj.getString("title"),
+                    notes = obj.optString("notes", ""),
+                    priorityLevel = obj.optInt("priorityLevel", 1),
+                    isStarred = obj.optBoolean("isStarred", false),
+                    isCompleted = obj.optBoolean("isCompleted", false),
+                    completedAt = if (obj.isNull("completedAt")) null else obj.getLong("completedAt"),
+                    dueTimeMillis = if (obj.isNull("dueTimeMillis")) null else obj.getLong("dueTimeMillis"),
+                    hasExactTime = obj.optBoolean("hasExactTime", true),
+                    deliveryModeName = obj.optString("deliveryModeName", "PERSISTENT"),
+                    preRemindersCsv = obj.optString("preRemindersCsv", ""),
+                    soundKey = obj.optString("soundKey", "siren_pulse"),
+                    customSoundUri = if (obj.isNull("customSoundUri")) null else obj.getString("customSoundUri"),
+                    customSoundLabel = if (obj.isNull("customSoundLabel")) null else obj.getString("customSoundLabel"),
+                    customAlarmTimeoutSec = if (obj.isNull("customAlarmTimeoutSec")) null else obj.getInt("customAlarmTimeoutSec"),
+                    customDismissModeName = if (obj.isNull("customDismissModeName")) null else obj.getString("customDismissModeName"),
+                    recurrenceName = obj.optString("recurrenceName", "NONE"),
+                    recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1),
+                    snoozedUntilMillis = if (obj.isNull("snoozedUntilMillis")) null else obj.getLong("snoozedUntilMillis"),
+                    snoozeCount = obj.optInt("snoozeCount", 0),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                )
+            )
+            taskIdMap[oldTaskId] = newTaskId
+        }
+
+        val subsToInsert = mutableListOf<SubtaskEntity>()
+        for (i in 0 until subtasksArr.length()) {
+            val obj = subtasksArr.getJSONObject(i)
+            val newTaskId = taskIdMap[obj.optLong("taskId", -1L)] ?: continue
+            subsToInsert.add(
+                SubtaskEntity(
+                    taskId = newTaskId,
+                    title = obj.getString("title"),
+                    isCompleted = obj.optBoolean("isCompleted", false),
+                    sortOrder = obj.optInt("sortOrder", i),
+                )
+            )
+        }
+        if (subsToInsert.isNotEmpty()) {
+            dao.insertSubtasks(subsToInsert)
+        }
+
+        tasksArr.length()
+    }
+}

@@ -1,0 +1,19 @@
+package com.example
+
+import android.app.Application
+import com.example.alarm.VigilNotificationHelper
+import com.example.data.local.VigilDatabase
+import com.example.data.preferences.SettingsRepository
+import com.example.data.repository.TaskRepository
+
+class VigilApplication : Application() {
+    val database: VigilDatabase by lazy { VigilDatabase.getInstance(this) }
+    val dao by lazy { database.vigilDao() }
+    val settingsRepository: SettingsRepository by lazy { SettingsRepository(this) }
+    val repository: TaskRepository by lazy { TaskRepository(this, dao) }
+
+    override fun onCreate() {
+        super.onCreate()
+        VigilNotificationHelper.ensureBaseChannels(this)
+    }
+}

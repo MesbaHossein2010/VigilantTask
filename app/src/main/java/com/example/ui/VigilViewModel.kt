@@ -1,0 +1,283 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.VigilApplication
+import com.example.alarm.AlarmRingingService
+import com.example.alarm.VigilNotificationHelper
+import com.example.data.local.AlarmSettings
+import com.example.data.local.DeliveryMode
+import com.example.data.local.SmartList
+import com.example.data.local.SortOption
+import com.example.data.local.SubtaskEntity
+import com.example.data.local.TaskEntity
+import com.example.data.local.TaskListEntity
+import com.example.data.local.TaskPriority
+import com.example.data.local.TaskWithDetails
+import com.example.util.TimeFormatters
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class AppTab(val label: String) {
+    TASKS("Tasks"),
+    LISTS("Lists"),
+    ALARMS("Alarms"),
+    SETTINGS("Settings"),
+}
+
+sealed interface SnackbarMessage {
+    data class Info(val text: String) : SnackbarMessage
+    data class TaskCompleted(val taskId: Long, val title: String, val spawnedNextId: Long?) : SnackbarMessage
+}
+
+class VigilViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as VigilApplication
+    private val repository = app.repository
+    private val settingsRepo = app.settingsRepository
+
+    val lists: StateFlow<List<TaskListEntity>> = repository.allLists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allTasks: StateFlow<List<TaskWithDetails>> = repository.allTasksWithDetails
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val settings: StateFlow<AlarmSettings> = settingsRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AlarmSettings())
+
+    private val _selectedTab = MutableStateFlow(AppTab.TASKS)
+    val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+
+    private val _selectedSmartList = MutableStateFlow(SmartList.TODAY)
+    val selectedSmartList: StateFlow<SmartList> = _selectedSmartList.asStateFlow()
+
+    private val _selectedCustomListId = MutableStateFlow<Long?>(null)
+    val selectedCustomListId: StateFlow<Long?> = _selectedCustomListId.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _sortOption = MutableStateFlow(SortOption.DUE_DATE)
+    val sortOption: StateFlow<SortOption> = _sortOption.asStateFlow()
+
+    // null = closed; 0L = creating new task; > 0L = editing existing task
+    private val _editingTaskId = MutableStateFlow<Long?>(null)
+    val editingTaskId: StateFlow<Long?> = _editingTaskId.asStateFlow()
+
+    private val _newTaskDefaultPriority = MutableStateFlow(TaskPriority.MEDIUM)
+    val newTaskDefaultPriority: StateFlow<TaskPriority> = _newTaskDefaultPriority.asStateFlow()
+
+    private val _rescheduleTarget = MutableStateFlow<TaskEntity?>(null)
+    val rescheduleTarget: StateFlow<TaskEntity?> = _rescheduleTarget.asStateFlow()
+
+    private val _messages = MutableSharedFlow<SnackbarMessage>()
+    val messages: SharedFlow<SnackbarMessage> = _messages.asSharedFlow()
+
+    fun selectTab(tab: AppTab) {
+        _selectedTab.value = tab
+    }
+
+    fun selectSmartList(smartList: SmartList) {
+        _selectedSmartList.value = smartList
+        _selectedCustomListId.value = null
+    }
+
+    fun openCustomList(listId: Long) {
+        _selectedCustomListId.value = listId
+        _selectedTab.value = AppTab.TASKS
+    }
+
+    fun clearCustomListFilter() {
+        _selectedCustomListId.value = null
+    }
+
+    fun updateSearch(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun updateSort(option: SortOption) {
+        _sortOption.value = option
+    }
+
+    fun openNewTaskEditor(defaultPriority: TaskPriority = TaskPriority.MEDIUM) {
+        _newTaskDefaultPriority.value = defaultPriority
+        _editingTaskId.value = 0L
+    }
+
+    fun openTaskEditor(taskId: Long) {
+        _editingTaskId.value = taskId
+    }
+
+    fun closeTaskEditor() {
+        _editingTaskId.value = null
+    }
+
+    fun openRescheduleDialog(task: TaskEntity) {
+        _rescheduleTarget.value = task
+    }
+
+    fun closeRescheduleDialog() {
+        _rescheduleTarget.value = null
+    }
+
+    fun saveTask(task: TaskEntity, subtasks: List<SubtaskEntity>, closeAfter: Boolean = true) {
+        viewModelScope.launch {
+            val savedId = repository.saveTask(task, subtasks)
+            if (closeAfter) {
+                _editingTaskId.value = null
+            } else {
+                _editingTaskId.value = savedId
+            }
+            val msg = when {
+                task.effectiveTriggerMillis != null && task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM ->
+                    "Alarm set for ${TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis)}"
+                task.dueTimeMillis != null ->
+                    "Scheduled for ${TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime)}"
+                else -> "Task saved"
+            }
+            _messages.emit(SnackbarMessage.Info(msg))
+        }
+    }
+
+    fun toggleTaskCompleted(task: TaskEntity) {
+        viewModelScope.launch {
+            val newState = !task.isCompleted
+            val nextId = repository.completeTask(task.id, newState)
+            if (newState) {
+                _messages.emit(SnackbarMessage.TaskCompleted(task.id, task.title, nextId))
+            }
+        }
+    }
+
+    fun undoComplete(taskId: Long, spawnedNextId: Long?) {
+        viewModelScope.launch {
+            if (spawnedNextId != null) {
+                repository.deleteTask(spawnedNextId)
+            }
+            repository.completeTask(taskId, completed = false)
+        }
+    }
+
+    fun toggleStar(task: TaskEntity) {
+        viewModelScope.launch {
+            repository.toggleStar(task.id, !task.isStarred)
+        }
+    }
+
+    fun toggleSubtask(subtaskId: Long, completed: Boolean) {
+        viewModelScope.launch {
+            repository.toggleSubtask(subtaskId, completed)
+        }
+    }
+
+    fun snoozeTask(taskId: Long, minutesFromNow: Int) {
+        viewModelScope.launch {
+            val newTime = repository.snoozeTaskByMinutes(taskId, minutesFromNow)
+            _rescheduleTarget.value = null
+            if (newTime != null) {
+                _messages.emit(
+                    SnackbarMessage.Info("Snoozed until ${TimeFormatters.formatClockTime(newTime)}")
+                )
+            }
+        }
+    }
+
+    fun deleteTask(taskId: Long) {
+        viewModelScope.launch {
+            repository.deleteTask(taskId)
+            if (_editingTaskId.value == taskId) _editingTaskId.value = null
+            _messages.emit(SnackbarMessage.Info("Task deleted"))
+        }
+    }
+
+    fun clearCompleted() {
+        viewModelScope.launch {
+            repository.clearCompleted()
+            _messages.emit(SnackbarMessage.Info("Completed tasks cleared"))
+        }
+    }
+
+    fun saveList(name: String, colorHex: Long, existing: TaskListEntity? = null) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            if (existing == null) {
+                repository.saveList(
+                    TaskListEntity(
+                        name = name.trim(),
+                        colorHex = colorHex,
+                        sortOrder = lists.value.size,
+                    )
+                )
+                _messages.emit(SnackbarMessage.Info("List \"${name.trim()}\" created"))
+            } else {
+                repository.updateList(existing.copy(name = name.trim(), colorHex = colorHex))
+                _messages.emit(SnackbarMessage.Info("List updated"))
+            }
+        }
+    }
+
+    fun deleteList(list: TaskListEntity) {
+        viewModelScope.launch {
+            repository.deleteList(list)
+            if (_selectedCustomListId.value == list.id) {
+                _selectedCustomListId.value = null
+            }
+            _messages.emit(SnackbarMessage.Info("Deleted \"${list.name}\""))
+        }
+    }
+
+    fun updateSettings(transform: (AlarmSettings) -> AlarmSettings) {
+        viewModelScope.launch {
+            settingsRepo.update(transform)
+        }
+    }
+
+    fun triggerTestAlarm(taskId: Long = -1L) {
+        AlarmRingingService.start(app, taskId = taskId, isTest = true)
+    }
+
+    fun triggerTestPersistentNotification() {
+        viewModelScope.launch {
+            val s = settings.value
+            val fakeTask = TaskEntity(
+                id = 999999L,
+                listId = 1L,
+                title = "Sample Persistent Alert",
+                notes = "Try Clear All — this stays pinned with Done, Snooze, and Reschedule controls.",
+                priorityLevel = TaskPriority.HIGH.level,
+                deliveryModeName = DeliveryMode.PERSISTENT.name,
+                soundKey = s.defaultNotifSoundKey,
+                dueTimeMillis = System.currentTimeMillis() + 15 * 60_000L,
+            )
+            VigilNotificationHelper.postReminderNotification(
+                context = app,
+                task = fakeTask,
+                settings = s,
+                isPreReminder = false,
+                customSubtitle = "Sticky test · Resists Clear All · Tap Reschedule to test",
+                isTest = true,
+            )
+            _messages.emit(SnackbarMessage.Info("Test persistent notification sent"))
+        }
+    }
+
+    suspend fun exportBackup(): String = repository.exportBackupJson()
+
+    fun importBackup(json: String) {
+        viewModelScope.launch {
+            val res = repository.importBackupJson(json)
+            res.onSuccess { count ->
+                _messages.emit(SnackbarMessage.Info("Imported $count tasks successfully"))
+            }.onFailure { err ->
+                _messages.emit(SnackbarMessage.Info("Import failed: ${err.localizedMessage ?: "Invalid JSON"}"))
+            }
+        }
+    }
+}

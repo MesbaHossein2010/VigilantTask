@@ -1,0 +1,442 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.alarm.VigilNotificationHelper
+import com.example.data.local.SmartList
+import com.example.data.local.SortOption
+import com.example.data.local.TaskEntity
+import com.example.data.local.TaskListEntity
+import com.example.data.local.TaskPriority
+import com.example.data.local.TaskWithDetails
+import com.example.ui.components.TaskCard
+import com.example.ui.theme.MonoTimeStyle
+import com.example.ui.theme.VigilThemeTokens
+import com.example.util.TimeFormatters
+
+@Composable
+fun TasksScreen(
+    allTasks: List<TaskWithDetails>,
+    lists: List<TaskListEntity>,
+    selectedSmartList: SmartList,
+    selectedCustomListId: Long?,
+    selectedTaskId: Long?,
+    searchQuery: String,
+    sortOption: SortOption,
+    onSelectSmartList: (SmartList) -> Unit,
+    onClearCustomList: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onSortChange: (SortOption) -> Unit,
+    onTaskClick: (Long) -> Unit,
+    onToggleComplete: (TaskEntity) -> Unit,
+    onToggleStar: (TaskEntity) -> Unit,
+    onQuickReschedule: (TaskEntity) -> Unit,
+    onAddTask: (TaskPriority) -> Unit,
+    onClearCompleted: () -> Unit,
+    onOpenAlarmSettings: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val semantic = VigilThemeTokens.colors
+    val listsById = remember(lists) { lists.associateBy { it.id } }
+    val activeCustomList = selectedCustomListId?.let { listsById[it] }
+
+    var searchExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    val now = System.currentTimeMillis()
+    val hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context)
+    val canExact = VigilNotificationHelper.canScheduleExactAlarms(context)
+    val canFsi = VigilNotificationHelper.canUseFullScreenIntent(context)
+    val needsPermissionAttention = !hasNotifPerm || !canExact || !canFsi
+
+    val filteredTasks = remember(allTasks, selectedSmartList, activeCustomList, searchQuery, sortOption) {
+        val base = allTasks.filter { details ->
+            val t = details.task
+            if (activeCustomList != null) {
+                t.listId == activeCustomList.id && !t.isCompleted
+            } else {
+                val trig = t.effectiveTriggerMillis
+                when (selectedSmartList) {
+                    SmartList.TODAY -> !t.isCompleted && (trig == null || trig <= TimeFormatters.endOfTodayMillis(now))
+                    SmartList.UPCOMING -> !t.isCompleted && trig != null && TimeFormatters.isFutureAfterToday(trig, now)
+                    SmartList.OVERDUE -> !t.isCompleted && trig != null && trig < now
+                    SmartList.STARRED -> !t.isCompleted && (t.isStarred || t.priorityLevel >= 2)
+                    SmartList.ALL -> !t.isCompleted
+                    SmartList.COMPLETED -> t.isCompleted
+                }
+            }
+        }
+
+        val searched = if (searchQuery.isBlank()) base else {
+            val q = searchQuery.trim().lowercase()
+            base.filter {
+                it.task.title.lowercase().contains(q) ||
+                    it.task.notes.lowercase().contains(q) ||
+                    it.subtasks.any { s -> s.title.lowercase().contains(q) }
+            }
+        }
+
+        when (sortOption) {
+            SortOption.DUE_DATE -> searched.sortedWith(
+                compareBy<TaskWithDetails> { it.task.effectiveTriggerMillis == null }
+                    .thenBy { it.task.effectiveTriggerMillis ?: Long.MAX_VALUE }
+                    .thenByDescending { it.task.priorityLevel }
+            )
+            SortOption.PRIORITY -> searched.sortedWith(
+                compareByDescending<TaskWithDetails> { it.task.priorityLevel }
+                    .thenBy { it.task.effectiveTriggerMillis ?: Long.MAX_VALUE }
+            )
+            SortOption.TITLE -> searched.sortedBy { it.task.title.lowercase() }
+            SortOption.CREATED -> searched.sortedByDescending { it.task.createdAt }
+        }
+    }
+
+    val overdueCount = remember(allTasks) {
+        allTasks.count { !it.task.isCompleted && (it.task.effectiveTriggerMillis ?: Long.MAX_VALUE) < now }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // Top Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (activeCustomList != null) "CUSTOM LIST" else "VIGIL TASKS",
+                    style = MonoTimeStyle,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+                Text(
+                    text = activeCustomList?.name ?: selectedSmartList.label,
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            if (activeCustomList != null) {
+                IconButton(onClick = onClearCustomList) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Back to smart lists")
+                }
+            }
+            IconButton(
+                onClick = {
+                    searchExpanded = !searchExpanded
+                    if (!searchExpanded) onSearchChange("")
+                },
+                modifier = Modifier.testTag("search_toggle_button"),
+            ) {
+                Icon(
+                    imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                    contentDescription = "Search tasks",
+                )
+            }
+            Box {
+                IconButton(
+                    onClick = { sortMenuExpanded = true },
+                    modifier = Modifier.testTag("sort_menu_button"),
+                ) {
+                    Icon(Icons.Rounded.Sort, contentDescription = "Sort tasks")
+                }
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false },
+                ) {
+                    SortOption.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            onClick = {
+                                onSortChange(option)
+                                sortMenuExpanded = false
+                            },
+                        )
+                    }
+                    if (selectedSmartList == SmartList.COMPLETED) {
+                        DropdownMenuItem(
+                            text = { Text("Clear all completed", color = semantic.critical) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = semantic.critical) },
+                            onClick = {
+                                onClearCompleted()
+                                sortMenuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = searchExpanded) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Search tasks, notes, subtasks...") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+            )
+        }
+
+        // Smart List Filter Chips
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(SmartList.entries) { smart ->
+                val selected = activeCustomList == null && selectedSmartList == smart
+                val badge = if (smart == SmartList.OVERDUE && overdueCount > 0) " ($overdueCount)" else ""
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectSmartList(smart) },
+                    label = { Text("${smart.label}$badge") },
+                    modifier = Modifier.testTag("smart_chip_${smart.name.lowercase()}"),
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Permission attention banner
+            if (needsPermissionAttention) {
+                item(key = "perm_banner") {
+                    Surface(
+                        color = semantic.medium.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(semantic.medium.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = semantic.medium)
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Unlock Full-Screen Alarms",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = buildString {
+                                        val missing = mutableListOf<String>()
+                                        if (!hasNotifPerm) missing.add("Notifications")
+                                        if (!canExact) missing.add("Exact Alarms")
+                                        if (!canFsi) missing.add("Full-Screen Intent")
+                                        append("Enable: ${missing.joinToString(", ")}")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (!hasNotifPerm) onRequestNotificationPermission()
+                                    else onOpenAlarmSettings()
+                                }
+                            ) {
+                                Text("Fix")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredTasks.isEmpty()) {
+                item(key = "empty_state") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 28.dp, bottom = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_empty_today),
+                            contentDescription = "No tasks scheduled",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth(0.82f)
+                                .height(190.dp)
+                                .clip(RoundedCornerShape(24.dp)),
+                        )
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "No matching tasks" else stringResource(R.string.empty_today_title),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (searchQuery.isNotBlank()) {
+                                "Try another keyword or clear your search filter."
+                            } else {
+                                stringResource(R.string.empty_today_subtitle)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        if (searchQuery.isBlank() && selectedSmartList != SmartList.COMPLETED) {
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { onAddTask(TaskPriority.HIGH) },
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Priority Alarm")
+                                }
+                                OutlinedButton(
+                                    onClick = { onAddTask(TaskPriority.MEDIUM) },
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Quick Task")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Separate Overdue cleanly when in Today view
+                if (activeCustomList == null && selectedSmartList == SmartList.TODAY) {
+                    val overdue = filteredTasks.filter {
+                        (it.task.effectiveTriggerMillis ?: Long.MAX_VALUE) < now
+                    }
+                    val current = filteredTasks - overdue.toSet()
+
+                    if (overdue.isNotEmpty()) {
+                        item(key = "hdr_overdue") {
+                            SectionLabel("Overdue (${overdue.size})", semantic.critical)
+                        }
+                        items(overdue, key = { it.task.id }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                    if (current.isNotEmpty()) {
+                        item(key = "hdr_today") {
+                            SectionLabel("Today & Anytime (${current.size})", MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        items(current, key = { it.task.id }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                } else {
+                    items(filteredTasks, key = { it.task.id }) { details ->
+                        TaskCard(
+                            item = details,
+                            list = listsById[details.task.listId],
+                            isSelected = selectedTaskId == details.task.id,
+                            onClick = { onTaskClick(details.task.id) },
+                            onToggleComplete = { onToggleComplete(details.task) },
+                            onToggleStar = { onToggleStar(details.task) },
+                            onQuickReschedule = { onQuickReschedule(details.task) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String, color: Color) {
+    Text(
+        text = text.uppercase(),
+        style = MonoTimeStyle,
+        color = color,
+        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+    )
+}
