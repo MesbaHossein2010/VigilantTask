@@ -25,6 +25,9 @@ object AlarmScheduler {
         val now = System.currentTimeMillis()
         val trigger = task.effectiveTriggerMillis ?: return
 
+        // If target expiration date without exact time and not snoozed, do not schedule intrusive alarms
+        if (!task.hasExactTime && task.snoozedUntilMillis == null) return
+
         // Schedule main due/snoozed alarm if in the future
         if (trigger > now) {
             val intent = Intent(context, AlarmReceiver::class.java).apply {

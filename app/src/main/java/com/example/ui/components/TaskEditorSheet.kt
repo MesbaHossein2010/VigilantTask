@@ -474,8 +474,8 @@ fun TaskEditorContent(
             )
         }
 
-        // Due Date & Exact Time
-        EditorSectionHeader("Date & Exact Time")
+        // Target Date & Expiration Horizon
+        EditorSectionHeader("Target Date & Expiration Horizon")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -488,51 +488,55 @@ fun TaskEditorContent(
                 Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = dueTimeMillis?.let { TimeFormatters.formatDateLabel(it) } ?: "Pick Date",
+                    text = dueTimeMillis?.let { TimeFormatters.formatDateLabel(it) } ?: "Pick Target Date",
                     maxLines = 1,
                 )
             }
-            OutlinedButton(
-                onClick = {
-                    if (dueTimeMillis == null) dueTimeMillis = System.currentTimeMillis() + 3600_000L
-                    showTimePicker = true
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (dueTimeMillis != null && hasExactTime) TimeFormatters.formatClockTime(dueTimeMillis!!) else "Pick Time",
-                    maxLines = 1,
-                )
+            if (hasExactTime) {
+                OutlinedButton(
+                    onClick = {
+                        if (dueTimeMillis == null) dueTimeMillis = System.currentTimeMillis() + 3600_000L
+                        showTimePicker = true
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = dueTimeMillis?.let { TimeFormatters.formatClockTime(it) } ?: "Pick Time",
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
-        // Quick schedule presets
+        // Quick expiration horizon presets
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val quickPresets = listOf(
-                "In 5m" to (System.currentTimeMillis() + 5 * 60_000L),
-                "In 15m" to (System.currentTimeMillis() + 15 * 60_000L),
-                "In 1h" to (System.currentTimeMillis() + 60 * 60_000L),
-                "Tonight 8 PM" to Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, 20); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
-                    if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+            val horizonPresets = listOf(
+                "Today" to Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
                 }.timeInMillis,
-                "Tomorrow 8 AM" to Calendar.getInstance().apply {
+                "Tomorrow" to Calendar.getInstance().apply {
                     add(Calendar.DAY_OF_YEAR, 1)
-                    set(Calendar.HOUR_OF_DAY, 8); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
                 }.timeInMillis,
+                "This Week" to Calendar.getInstance().apply {
+                    set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
+                    if (timeInMillis <= System.currentTimeMillis()) add(Calendar.WEEK_OF_YEAR, 1)
+                }.timeInMillis,
+                "Next Week" to (System.currentTimeMillis() + 7L * 24L * 60L * 60L * 1000L),
             )
-            quickPresets.forEach { (label, ts) ->
+            horizonPresets.forEach { (label, ts) ->
                 FilterChip(
                     selected = false,
                     onClick = {
                         dueTimeMillis = ts
-                        hasExactTime = true
+                        hasExactTime = false // expiration date without exact alarm time
                     },
                     label = { Text(label, style = MaterialTheme.typography.labelSmall) },
                 )
@@ -540,9 +544,43 @@ fun TaskEditorContent(
             if (dueTimeMillis != null) {
                 FilterChip(
                     selected = false,
-                    onClick = { dueTimeMillis = null },
-                    label = { Text("Clear", style = MaterialTheme.typography.labelSmall) },
+                    onClick = { dueTimeMillis = null; hasExactTime = true },
+                    label = { Text("Clear Date", style = MaterialTheme.typography.labelSmall) },
                     leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                )
+            }
+        }
+
+        // Exact Time Alarm Toggle
+        if (dueTimeMillis != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Exact Time Alarm",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (hasExactTime) "Rings and alerts at specific clock time." else "Target expiration date only (no alarm).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = hasExactTime,
+                    onCheckedChange = { checked ->
+                        hasExactTime = checked
+                        if (checked && dueTimeMillis != null) {
+                            showTimePicker = true
+                        }
+                    },
+                    modifier = Modifier.testTag("exact_time_switch"),
                 )
             }
         }
