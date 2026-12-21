@@ -196,4 +196,109 @@ class TaskRepository(
         }
         return res
     }
+
+    suspend fun importGoogleTaskDrafts(
+        drafts: List<com.example.data.importdata.ImportedGoogleTaskDraft>,
+        defaultAlarmSoundKey: String,
+        defaultNotifSoundKey: String,
+    ): com.example.data.importdata.GoogleTasksImportSummary {
+        val selectedDrafts = drafts.filter { it.selected }
+        if (selectedDrafts.isEmpty()) {
+            return com.example.data.importdata.GoogleTasksImportSummary(
+                importedCount = 0,
+                createdListCount = 0,
+                skippedCount = drafts.size,
+            )
+        }
+
+        val palette = listOf(
+            0xFF3B82F6L,
+            0xFFEF6C4EL,
+            0xFF14B8A6L,
+            0xFFF59E0BL,
+            0xFF8B5CF6L,
+            0xFFEC4899L,
+            0xFF10B981L,
+        )
+        val existingLists = dao.getAllListsSync().toMutableList()
+        val listIdByName = existingLists
+            .associateBy { it.name.trim().lowercase(java.util.Locale.US) }
+            .mapValues { it.value.id }
+            .toMutableMap()
+
+        var createdListCount = 0
+        var importedCount = 0
+        val now = System.currentTimeMillis()
+
+        for (draft in selectedDrafts) {
+            val cleanListName = draft.listName.trim().ifBlank { "Google Tasks" }
+            val listKey = cleanListName.lowercase(java.util.Locale.US)
+            val listId = listIdByName[listKey] ?: run {
+                val color = palette[existingLists.size % palette.size]
+                val newList = TaskListEntity(
+                    name = cleanListName,
+                    colorHex = color,
+                    sortOrder = existingLists.size,
+                    isDefault = false,
+                    createdAt = now,
+                )
+                val id = dao.insertList(newList)
+                existingLists.add(newList.copy(id = id))
+                listIdByName[listKey] = id
+                createdListCount++
+                id
+            }
+
+            val soundKey = if (draft.deliveryMode == com.example.data.local.DeliveryMode.FULL_SCREEN_ALARM) {
+                defaultAlarmSoundKey
+            } else {
+                defaultNotifSoundKey
+            }
+            val preCsv = draft.preReminderMinutes
+                .filter { it > 0 }
+                .distinct()
+                .sortedDescending()
+                .joinToString(",")
+
+            val entity = TaskEntity(
+                listId = listId,
+                title = draft.title.trim(),
+                notes = draft.notes.trim(),
+                priorityLevel = draft.priority.level,
+                isStarred = draft.priority == com.example.data.local.TaskPriority.CRITICAL,
+                isCompleted = false,
+                dueTimeMillis = draft.dueTimeMillis,
+                hasExactTime = draft.hasExactTime,
+                deliveryModeName = draft.deliveryMode.name,
+                preRemindersCsv = preCsv,
+                soundKey = soundKey,
+                createdAt = now,
+                updatedAt = now,
+            )
+            val taskId = dao.insertTask(entity)
+
+            if (draft.subtasks.isNotEmpty()) {
+                dao.insertSubtasks(
+                    draft.subtasks.mapIndexed { idx, subTitle ->
+                        SubtaskEntity(
+                            taskId = taskId,
+                            title = subTitle.trim(),
+                            isCompleted = false,
+                            sortOrder = idx,
+                        )
+                    }
+                )
+            }
+
+            AlarmScheduler.scheduleTask(context, entity.copy(id = taskId))
+            importedCount++
+        }
+
+        WidgetUpdater.updateAllWidgets(context)
+        return com.example.data.importdata.GoogleTasksImportSummary(
+            importedCount = importedCount,
+            createdListCount = createdListCount,
+            skippedCount = drafts.size - selectedDrafts.size,
+        )
+    }
 }

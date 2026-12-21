@@ -274,6 +274,7 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                 )
                 AppTab.SETTINGS -> SettingsScreen(
                     settings = settings,
+                    existingTasks = allTasks,
                     onUpdateSettings = viewModel::updateSettings,
                     onTestAlarm = { viewModel.triggerTestAlarm() },
                     onTestPersistent = {
@@ -282,6 +283,7 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                     },
                     onExportJson = viewModel::exportBackup,
                     onImportJson = viewModel::importBackup,
+                    onImportGoogleTasks = viewModel::importGoogleTasks,
                     onRequestNotificationPermission = requestNotifPerm,
                     modifier = mod,
                 )

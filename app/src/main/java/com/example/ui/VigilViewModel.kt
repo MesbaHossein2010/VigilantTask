@@ -325,4 +325,24 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    fun importGoogleTasks(drafts: List<com.example.data.importdata.ImportedGoogleTaskDraft>) {
+        viewModelScope.launch {
+            val s = settings.value
+            val summary = repository.importGoogleTaskDrafts(
+                drafts = drafts,
+                defaultAlarmSoundKey = s.defaultAlarmSoundKey,
+                defaultNotifSoundKey = s.defaultNotifSoundKey,
+            )
+            val msg = buildString {
+                append("Imported ${summary.importedCount} Google task")
+                if (summary.importedCount != 1) append("s")
+                if (summary.createdListCount > 0) {
+                    append(" & ${summary.createdListCount} list")
+                    if (summary.createdListCount != 1) append("s")
+                }
+            }
+            _messages.emit(SnackbarMessage.Info(msg))
+        }
+    }
 }

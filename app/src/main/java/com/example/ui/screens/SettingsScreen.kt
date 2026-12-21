@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MusicNote
@@ -63,16 +64,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.alarm.VigilNotificationHelper
+import com.example.data.importdata.ImportedGoogleTaskDraft
 import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
 import com.example.data.local.DismissMode
+import com.example.data.local.TaskWithDetails
 import com.example.data.local.ThemeMode
 import com.example.data.local.TimeoutAction
 import com.example.data.local.VibrationPattern
 import com.example.data.local.VigilSoundCatalog
+import com.example.ui.components.GoogleTasksImportSheet
 import com.example.ui.components.SoundPickerDialog
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
+import com.example.util.OemAutoStartHelper
 import com.example.util.TimeFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,11 +87,13 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen(
     settings: AlarmSettings,
+    existingTasks: List<TaskWithDetails>,
     onUpdateSettings: ((AlarmSettings) -> AlarmSettings) -> Unit,
     onTestAlarm: () -> Unit,
     onTestPersistent: () -> Unit,
     onExportJson: suspend () -> String,
     onImportJson: (String) -> Unit,
+    onImportGoogleTasks: (List<ImportedGoogleTaskDraft>) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -97,6 +104,8 @@ fun SettingsScreen(
     var showDefaultAlarmSoundPicker by remember { mutableStateOf(false) }
     var showDefaultNotifSoundPicker by remember { mutableStateOf(false) }
     var showAccessibilityDialog by remember { mutableStateOf(false) }
+    var showGoogleTasksImport by remember { mutableStateOf(false) }
+    var autoStartHint by remember { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var accessibilityEnabled by remember {
@@ -217,6 +226,38 @@ fun SettingsScreen(
                     description = "Prevents Android from throttling pre-reminders or widgets in background",
                     onFix = { runCatching { context.startActivity(VigilNotificationHelper.batteryOptimizationSettingsIntent()) } },
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Background Auto-Start (${OemAutoStartHelper.deviceBrandLabel()})",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = autoStartHint ?: OemAutoStartHelper.manufacturerTip(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val result = OemAutoStartHelper.openAutoStartSettings(context)
+                            autoStartHint = "Opened ${result.destinationLabel}. Enable Auto-Start / Unrestricted background activity for Vigil."
+                        },
+                    ) {
+                        Text("Open")
+                    }
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 DiagnosticRow(
                     label = "Accessibility Guard",
@@ -536,6 +577,32 @@ fun SettingsScreen(
             }
         }
 
+        // Google Tasks Import (Serverless OAuth + Takeout JSON)
+        item {
+            SettingsCard(
+                title = "Google Tasks Import",
+                icon = Icons.Rounded.CloudDownload,
+                accent = MaterialTheme.colorScheme.secondary,
+            ) {
+                Text(
+                    text = "Import directly from Google Tasks without a server using on-device OAuth or a Google Takeout Tasks.json export. Review every task and assign Vigil priorities, full-screen alarms, and pre-reminders before saving.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                androidx.compose.material3.Button(
+                    onClick = { showGoogleTasksImport = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Import & Prioritize Tasks")
+                }
+            }
+        }
+
         // Local Backup & Restore (SAF zero-permission)
         item {
             SettingsCard(title = "Local Backup & Restore", icon = Icons.Rounded.Download, accent = MaterialTheme.colorScheme.primary) {
@@ -595,6 +662,14 @@ fun SettingsScreen(
                 runCatching { context.startActivity(com.example.guard.VigilGuardBridge.accessibilitySettingsIntent()) }
             },
             onDismiss = { showAccessibilityDialog = false },
+        )
+    }
+
+    if (showGoogleTasksImport) {
+        GoogleTasksImportSheet(
+            existingTasks = existingTasks,
+            onConfirmImport = onImportGoogleTasks,
+            onDismiss = { showGoogleTasksImport = false },
         )
     }
 }

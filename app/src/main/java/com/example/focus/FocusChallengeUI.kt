@@ -130,7 +130,7 @@ private fun WalkStepsChallengePanel(
         mutableStateOf(
             StepTrackerUpdate(
                 totalSteps = 0,
-                mode = if (hasActivityPerm) StepSensorMode.HARDWARE_DETECTOR else StepSensorMode.MOTION_GAIT_FALLBACK,
+                mode = if (hasActivityPerm) StepSensorMode.HARDWARE_DETECTOR else StepSensorMode.BUTTERWORTH_ADAPTIVE,
             )
         )
     }
@@ -227,10 +227,10 @@ private fun WalkStepsChallengePanel(
             }
         }
 
-        if (trackerState.pendingGaitSteps > 0) {
-            Spacer(modifier = Modifier.height(12.dp))
+        if (trackerState.warmupSteps > 0) {
+            Spacer(modifier = Modifier.height(10.dp))
             LinearProgressIndicator(
-                progress = { trackerState.pendingGaitSteps.toFloat() / StepChallengeTracker.GAIT_LOCK_THRESHOLD },
+                progress = { trackerState.warmupSteps.toFloat() / StepChallengeTracker.WARMUP_STEPS_REQUIRED },
                 modifier = Modifier
                     .fillMaxWidth(0.75f)
                     .height(6.dp)
@@ -238,7 +238,44 @@ private fun WalkStepsChallengePanel(
             )
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        // Live Footstep Waveform Visualizer
+        if (trackerState.waveformSamples.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            val waveColor = if (trackerState.warningActive) MaterialTheme.colorScheme.error else accentColor
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                val samples = trackerState.waveformSamples
+                val midY = size.height / 2f
+                drawLine(
+                    color = waveColor.copy(alpha = 0.2f),
+                    start = androidx.compose.ui.geometry.Offset(0f, midY),
+                    end = androidx.compose.ui.geometry.Offset(size.width, midY),
+                    strokeWidth = 2f,
+                )
+                if (samples.size >= 2) {
+                    val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
+                    val path = androidx.compose.ui.graphics.Path()
+                    samples.forEachIndexed { idx, value ->
+                        val px = idx * stepX
+                        val py = (midY - value * (midY * 0.85f)).coerceIn(0f, size.height)
+                        if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    drawPath(
+                        path = path,
+                        color = waveColor,
+                        style = Stroke(width = 3.5f, cap = StrokeCap.Round),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -265,7 +302,10 @@ private fun WalkStepsChallengePanel(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = trackerState.mode.label,
+                    text = buildString {
+                        append(trackerState.mode.label)
+                        if (trackerState.sampleRateHz > 0) append(" · ${trackerState.sampleRateHz} Hz")
+                    },
                     style = MonoTimeStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -276,7 +316,7 @@ private fun WalkStepsChallengePanel(
         if (!hasActivityPerm && tracker.hasHardwareStepSensor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Tip: Enable Physical Activity in Settings or Focus before starting your next session for hardware step sensor tracking.",
+                text = "Tip: Allow Physical Activity in Settings or Focus before starting to combine hardware DSP + adaptive tracking.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
