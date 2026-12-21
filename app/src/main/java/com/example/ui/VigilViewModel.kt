@@ -8,6 +8,8 @@ import com.example.alarm.AlarmRingingService
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
+import com.example.data.local.FocusSessionState
+import com.example.data.local.FocusStats
 import com.example.data.local.SmartList
 import com.example.data.local.SortOption
 import com.example.data.local.SubtaskEntity
@@ -15,6 +17,9 @@ import com.example.data.local.TaskEntity
 import com.example.data.local.TaskListEntity
 import com.example.data.local.TaskPriority
 import com.example.data.local.TaskWithDetails
+import com.example.data.local.UnlockChallengeType
+import com.example.focus.FocusLockActivity
+import com.example.focus.FocusNotificationHelper
 import com.example.util.TimeFormatters
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +34,7 @@ import kotlinx.coroutines.launch
 enum class AppTab(val label: String) {
     TASKS("Tasks"),
     LISTS("Lists"),
+    FOCUS("Focus"),
     ALARMS("Alarms"),
     SETTINGS("Settings"),
 }
@@ -42,6 +48,7 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as VigilApplication
     private val repository = app.repository
     private val settingsRepo = app.settingsRepository
+    private val focusRepo = app.focusRepository
 
     val lists: StateFlow<List<TaskListEntity>> = repository.allLists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -51,6 +58,12 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
 
     val settings: StateFlow<AlarmSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AlarmSettings())
+
+    val focusSession: StateFlow<FocusSessionState> = focusRepo.sessionFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FocusSessionState())
+
+    val focusStats: StateFlow<FocusStats> = focusRepo.statsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FocusStats())
 
     private val _selectedTab = MutableStateFlow(AppTab.TASKS)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
@@ -235,7 +248,20 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSettings(transform: (AlarmSettings) -> AlarmSettings) {
         viewModelScope.launch {
+            val prev = settings.value
             settingsRepo.update(transform)
+            val updated = settingsRepo.getSettings()
+            if (prev.strictAlarmGuard != updated.strictAlarmGuard) {
+                com.example.guard.VigilGuardBridge.setGuardAlarmSetting(app, updated.strictAlarmGuard)
+            }
+            if (prev.themeMode != updated.themeMode || prev.dynamicColor != updated.dynamicColor) {
+                com.example.widget.WidgetConfigStore.saveAppThemeSnapshot(
+                    app,
+                    updated.themeMode.name,
+                    updated.dynamicColor,
+                )
+                com.example.widget.WidgetUpdater.updateAllWidgets(app)
+            }
         }
     }
 
@@ -266,6 +292,25 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
             )
             _messages.emit(SnackbarMessage.Info("Test persistent notification sent"))
         }
+    }
+
+    fun startFocusSession(config: FocusSessionState) {
+        viewModelScope.launch {
+            val session = focusRepo.startSession(config)
+            FocusNotificationHelper.scheduleFocusEnd(app, session.endTimeMillis)
+            FocusNotificationHelper.postOngoingFocusNotification(app, session)
+            app.startActivity(FocusLockActivity.createIntent(app))
+        }
+    }
+
+    fun saveBlockedPackages(packages: Set<String>) {
+        viewModelScope.launch {
+            focusRepo.saveBlockedPackages(packages)
+        }
+    }
+
+    fun resumeFocusSession() {
+        app.startActivity(FocusLockActivity.createIntent(app))
     }
 
     suspend fun exportBackup(): String = repository.exportBackupJson()

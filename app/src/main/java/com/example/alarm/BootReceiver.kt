@@ -23,6 +23,25 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     AlarmScheduler.rescheduleAll(context, app.dao)
+                    val focus = app.focusRepository.getSession()
+                    if (focus.isActive) {
+                        val now = System.currentTimeMillis()
+                        if (focus.endTimeMillis > now) {
+                            com.example.guard.VigilGuardBridge.syncFocusSession(context, focus)
+                            com.example.focus.FocusNotificationHelper.scheduleFocusEnd(context, focus.endTimeMillis)
+                            com.example.focus.FocusNotificationHelper.postOngoingFocusNotification(context, focus)
+                        } else {
+                            app.focusRepository.finishSession(completedNaturally = true)
+                            com.example.focus.FocusNotificationHelper.cancelFocusNotifications(context)
+                            com.example.focus.FocusNotificationHelper.postFocusCompleteNotification(
+                                context,
+                                focus.label,
+                                focus.durationMinutes,
+                            )
+                        }
+                    } else {
+                        com.example.guard.VigilGuardBridge.clearFocusSession(context)
+                    }
                     WidgetUpdater.updateAllWidgets(context)
                 } finally {
                     pendingResult.finish()

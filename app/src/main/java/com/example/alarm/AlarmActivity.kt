@@ -99,6 +99,9 @@ import kotlin.math.roundToInt
 
 class AlarmActivity : ComponentActivity() {
 
+    private var userHandledAlarm = false
+    private var lockTaskRequested = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -117,11 +120,15 @@ class AlarmActivity : ComponentActivity() {
             VigilTheme(darkTheme = true, dynamicColor = false) {
                 val ringingState by AlarmRingingService.ringingState.collectAsStateWithLifecycle()
 
-                LaunchedEffect(ringingState) {
+                LaunchedEffect(ringingState?.keepScreenOn, ringingState?.pinScreenOnAlarm) {
                     if (ringingState?.keepScreenOn == true) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     } else {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    if (ringingState?.pinScreenOnAlarm == true && !lockTaskRequested && !userHandledAlarm) {
+                        lockTaskRequested = true
+                        runCatching { startLockTask() }
                     }
                 }
 
@@ -130,13 +137,18 @@ class AlarmActivity : ComponentActivity() {
                     // Gracefully close once alarm stops
                     LaunchedEffect(Unit) {
                         delay(200)
-                        if (AlarmRingingService.ringingState.value == null) finish()
+                        if (AlarmRingingService.ringingState.value == null) {
+                            releaseLockTaskSafely()
+                            finish()
+                        }
                     }
                     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0C0F15)))
                 } else {
                     FullScreenAlarmUI(
                         state = state,
                         onSnooze = { minutes ->
+                            userHandledAlarm = true
+                            releaseLockTaskSafely()
                             lifecycleScope.launch {
                                 AlarmRingingService.stop(this@AlarmActivity)
                                 if (!state.isTest && state.taskId > 0L) {
@@ -146,6 +158,8 @@ class AlarmActivity : ComponentActivity() {
                             }
                         },
                         onComplete = {
+                            userHandledAlarm = true
+                            releaseLockTaskSafely()
                             lifecycleScope.launch {
                                 AlarmRingingService.stop(this@AlarmActivity)
                                 if (!state.isTest && state.taskId > 0L) {
@@ -155,6 +169,8 @@ class AlarmActivity : ComponentActivity() {
                             }
                         },
                         onDismiss = {
+                            userHandledAlarm = true
+                            releaseLockTaskSafely()
                             AlarmRingingService.stop(this@AlarmActivity)
                             finish()
                         },
@@ -162,6 +178,24 @@ class AlarmActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!userHandledAlarm && AlarmRingingService.ringingState.value?.strictAlarmGuard == true) {
+            AlarmRingingService.resurface(this)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!userHandledAlarm && !isFinishing && AlarmRingingService.ringingState.value?.strictAlarmGuard == true) {
+            AlarmRingingService.resurface(this)
+        }
+    }
+
+    private fun releaseLockTaskSafely() {
+        runCatching { stopLockTask() }
     }
 
     private fun configureLockScreenFlags() {
@@ -312,6 +346,14 @@ private fun FullScreenAlarmUI(
                     style = MonoTimeStyle,
                     color = Color(0xFFB3BCCF),
                 )
+                if (state.strictAlarmGuard) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (state.pinScreenOnAlarm) "STRICT LOCK · PINNED UNTIL HANDLED" else "STRICT GUARD · MUST SNOOZE OR DISMISS",
+                        style = MonoTimeStyle.copy(fontSize = 10.sp),
+                        color = priorityColor,
+                    )
+                }
             }
 
             // Center Task Card

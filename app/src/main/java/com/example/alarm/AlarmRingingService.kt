@@ -50,6 +50,8 @@ data class RingingAlarmState(
     val snoozePresets: List<Int>,
     val defaultSnoozeMinutes: Int,
     val keepScreenOn: Boolean,
+    val strictAlarmGuard: Boolean,
+    val pinScreenOnAlarm: Boolean,
 )
 
 class AlarmRingingService : Service() {
@@ -71,6 +73,10 @@ class AlarmRingingService : Service() {
             ACTION_STOP -> {
                 stopAlarmAndService()
                 return START_NOT_STICKY
+            }
+            ACTION_RESURFACE -> {
+                resurfaceAlarmScreen()
+                return START_STICKY
             }
             ACTION_START_ALARM, null -> {
                 val taskId = intent?.getLongExtra(VigilNotificationHelper.EXTRA_TASK_ID, -1L) ?: -1L
@@ -148,8 +154,15 @@ class AlarmRingingService : Service() {
                 snoozePresets = settings.snoozePresets,
                 defaultSnoozeMinutes = settings.defaultSnoozeMinutes,
                 keepScreenOn = settings.keepScreenOn,
+                strictAlarmGuard = settings.strictAlarmGuard,
+                pinScreenOnAlarm = settings.pinScreenOnAlarm,
             )
             _ringingState.value = state
+            com.example.guard.VigilGuardBridge.setAlarmRinging(
+                this@AlarmRingingService,
+                active = true,
+                strict = settings.strictAlarmGuard,
+            )
 
             // Update foreground notification with real title and default snooze duration
             val realNotif = VigilNotificationHelper.buildRingingAlarmNotification(
@@ -378,8 +391,35 @@ class AlarmRingingService : Service() {
         stopVibration()
         releaseWakeLock()
         _ringingState.value = null
+        com.example.guard.VigilGuardBridge.setAlarmRinging(this, active = false, strict = false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun resurfaceAlarmScreen() {
+        val state = _ringingState.value ?: return
+        if (!state.strictAlarmGuard) return
+        scope.launch {
+            delay(350L)
+            val current = _ringingState.value ?: return@launch
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val notif = VigilNotificationHelper.buildRingingAlarmNotification(
+                context = this@AlarmRingingService,
+                taskId = current.taskId,
+                title = current.title,
+                subtitle = "Still ringing · Must Snooze, Complete, or Dismiss",
+                isTest = current.isTest,
+                defaultSnoozeMinutes = current.defaultSnoozeMinutes,
+            )
+            nm.notify(NOTIFICATION_ID, notif)
+            val activityIntent = Intent(this@AlarmRingingService, AlarmActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(VigilNotificationHelper.EXTRA_TASK_ID, current.taskId)
+                putExtra(VigilNotificationHelper.EXTRA_TITLE, current.title)
+                putExtra(VigilNotificationHelper.EXTRA_IS_TEST, current.isTest)
+            }
+            runCatching { startActivity(activityIntent) }
+        }
     }
 
     override fun onDestroy() {
@@ -388,6 +428,7 @@ class AlarmRingingService : Service() {
         stopVibration()
         releaseWakeLock()
         _ringingState.value = null
+        com.example.guard.VigilGuardBridge.setAlarmRinging(this, active = false, strict = false)
         scope.cancel()
         super.onDestroy()
     }
@@ -395,6 +436,7 @@ class AlarmRingingService : Service() {
     companion object {
         const val NOTIFICATION_ID = 9001
         const val ACTION_START_ALARM = "com.example.alarm.ACTION_START_ALARM"
+        const val ACTION_RESURFACE = "com.example.alarm.ACTION_RESURFACE"
         const val ACTION_STOP = "com.example.alarm.ACTION_STOP"
 
         private val _ringingState = MutableStateFlow<RingingAlarmState?>(null)
@@ -407,6 +449,13 @@ class AlarmRingingService : Service() {
                 putExtra(VigilNotificationHelper.EXTRA_IS_TEST, isTest)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun resurface(context: Context) {
+            val intent = Intent(context, AlarmRingingService::class.java).apply {
+                action = ACTION_RESURFACE
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {

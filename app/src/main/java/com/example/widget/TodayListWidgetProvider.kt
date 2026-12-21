@@ -6,10 +6,14 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.view.View
 import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
 import com.example.VigilApplication
+import com.example.data.local.DeliveryMode
+import com.example.util.TimeFormatters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,67 +25,38 @@ class TodayListWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
-        val app = context.applicationContext as VigilApplication
+        val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
-            val count = app.dao.getActiveTasksBlocking().size
-            appWidgetIds.forEach { widgetId ->
-                val views = RemoteViews(context.packageName, R.layout.widget_today_list)
-
-                val serviceIntent = Intent(context, TodayWidgetRemoteViewsService::class.java).apply {
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                    data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+            try {
+                appWidgetIds.forEach { widgetId ->
+                    updateWidgetInternal(context, appWidgetManager, widgetId)
                 }
-                @Suppress("DEPRECATION")
-                views.setRemoteAdapter(R.id.widget_task_list, serviceIntent)
-                views.setEmptyView(R.id.widget_task_list, R.id.widget_empty_view)
-                views.setTextViewText(
-                    R.id.widget_count,
-                    when (count) {
-                        0 -> "All caught up"
-                        1 -> "1 active task"
-                        else -> "$count active tasks"
-                    }
-                )
-
-                val openAppIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                }
-                val openAppPending = PendingIntent.getActivity(
-                    context,
-                    widgetId * 10 + 1,
-                    openAppIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                views.setOnClickPendingIntent(R.id.widget_header, openAppPending)
-
-                val quickAddIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra(EXTRA_OPEN_QUICK_ADD, true)
-                }
-                val quickAddPending = PendingIntent.getActivity(
-                    context,
-                    widgetId * 10 + 2,
-                    quickAddIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                views.setOnClickPendingIntent(R.id.widget_add_button, quickAddPending)
-
-                val itemClickIntent = Intent(context, TodayListWidgetProvider::class.java).apply {
-                    action = ACTION_TOGGLE_TASK
-                }
-                val itemClickPending = PendingIntent.getBroadcast(
-                    context,
-                    widgetId * 10 + 3,
-                    itemClickIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-                )
-                views.setPendingIntentTemplate(R.id.widget_task_list, itemClickPending)
-
-                appWidgetManager.updateAppWidget(widgetId, views)
-                @Suppress("DEPRECATION")
-                appWidgetManager.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_task_list)
+            } finally {
+                pending.finish()
             }
         }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                updateWidgetInternal(context, appWidgetManager, appWidgetId)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        appWidgetIds.forEach { WidgetConfigStore.delete(context, it) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -116,5 +91,157 @@ class TodayListWidgetProvider : AppWidgetProvider() {
         const val EXTRA_TASK_ID = "extra_widget_task_id"
         const val EXTRA_OPEN_ONLY = "extra_widget_open_only"
         const val EXTRA_OPEN_QUICK_ADD = "extra_open_quick_add"
+
+        suspend fun updateWidgetInternal(
+            context: Context,
+            appWidgetManager: AppWidgetManager,
+            widgetId: Int,
+        ) {
+            val app = context.applicationContext as VigilApplication
+            val config = WidgetConfigStore.load(context, widgetId)
+            val palette = WidgetPaletteResolver.resolve(context, config)
+
+            val options = appWidgetManager.getAppWidgetOptions(widgetId)
+            val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+            val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 160)
+            val tier = WidgetSizeTier.fromDimensions(minW, minH, isNextAlarm = false)
+            WidgetConfigStore.saveSizeTier(context, widgetId, tier)
+
+            val allLists = app.dao.getAllListsSync()
+            val selectedNames = if (config.selectedListIds.isEmpty()) {
+                "All Lists"
+            } else {
+                allLists.filter { config.selectedListIds.contains(it.id) }.joinToString(", ") { it.name }
+                    .ifBlank { "All Lists" }
+            }
+
+            val tasks = app.dao.getActiveTasksBlocking().filter { t ->
+                val listMatch = config.selectedListIds.isEmpty() || config.selectedListIds.contains(t.listId)
+                val alarmMatch = !config.showOnlyAlarms || t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM
+                listMatch && alarmMatch
+            }
+            val nextAlarm = tasks.firstOrNull {
+                it.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM && it.effectiveTriggerMillis != null
+            }
+
+            val views = RemoteViews(context.packageName, R.layout.widget_today_list)
+
+            // Render dynamic rounded background bitmap with exact app-synced or custom color + opacity
+            val bgBmp = WidgetPaletteResolver.createRoundedRectBitmap(
+                fillColor = palette.bgWithAlpha,
+                strokeColor = palette.borderWithAlpha,
+                cornerRadiusPx = 42f,
+                strokeWidthPx = 2f,
+            )
+            views.setImageViewBitmap(R.id.widget_bg_image, bgBmp)
+
+            val addBg = WidgetPaletteResolver.createCircleBitmap(palette.accent)
+            views.setImageViewBitmap(R.id.widget_add_bg_img, addBg)
+
+            // Apply dynamic palette text colors
+            views.setTextColor(R.id.widget_label, palette.accent)
+            views.setTextColor(R.id.widget_count, palette.textPrimary)
+            views.setTextColor(R.id.widget_next_chip, palette.textSecondary)
+            views.setTextColor(R.id.widget_empty_view, palette.textSecondary)
+            views.setInt(R.id.widget_config_button, "setColorFilter", palette.textSecondary)
+
+            // Responsive header visibility & density
+            val headerVis = if (config.showHeader) View.VISIBLE else View.GONE
+            views.setViewVisibility(R.id.widget_header_row, headerVis)
+
+            val titleLabel = config.customTitle.trim().takeIf { it.isNotEmpty() }
+                ?: if (config.showOnlyAlarms) "ALARMS · $selectedNames" else "VIGIL · $selectedNames"
+            views.setTextViewText(R.id.widget_label, titleLabel.uppercase())
+
+            views.setTextViewText(
+                R.id.widget_count,
+                when {
+                    tasks.isEmpty() -> "All caught up"
+                    tier == WidgetSizeTier.COMPACT -> "${tasks.size} tasks"
+                    tasks.size == 1 -> "1 active task"
+                    else -> "${tasks.size} active tasks"
+                }
+            )
+
+            // Expanded size shows extra next-alarm summary right in header
+            if (tier == WidgetSizeTier.EXPANDED && nextAlarm?.effectiveTriggerMillis != null) {
+                val trig = nextAlarm.effectiveTriggerMillis!!
+                views.setViewVisibility(R.id.widget_next_chip, View.VISIBLE)
+                views.setTextViewText(
+                    R.id.widget_next_chip,
+                    "Next alarm: ${nextAlarm.title} · ${TimeFormatters.formatClockTime(trig)} (${TimeFormatters.formatCountdown(trig)})"
+                )
+            } else {
+                views.setViewVisibility(R.id.widget_next_chip, View.GONE)
+            }
+
+            // Hide config gear only on ultra-tiny compact widths so header stays clean
+            views.setViewVisibility(
+                R.id.widget_config_button,
+                if (tier == WidgetSizeTier.COMPACT) View.GONE else View.VISIBLE
+            )
+
+            val serviceIntent = Intent(context, TodayWidgetRemoteViewsService::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                // Unique URI per tier + opacity + theme forces RemoteViewsFactory re-bind cleanly
+                data = Uri.parse(
+                    "vigil://widget/$widgetId/${tier.name}/${config.opacityPercent}/${palette.bgWithAlpha}/${config.selectedListIds.joinToString("-")}/${config.showNotes}/${config.showPreReminders}/${config.showSoundBadge}/${config.showOnlyAlarms}"
+                )
+            }
+            @Suppress("DEPRECATION")
+            views.setRemoteAdapter(R.id.widget_task_list, serviceIntent)
+            views.setEmptyView(R.id.widget_task_list, R.id.widget_empty_view)
+
+            // Click intents
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            views.setOnClickPendingIntent(
+                R.id.widget_header,
+                PendingIntent.getActivity(
+                    context, widgetId * 10 + 1, openAppIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+
+            val quickAddIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_QUICK_ADD, true)
+            }
+            views.setOnClickPendingIntent(
+                R.id.widget_add_button,
+                PendingIntent.getActivity(
+                    context, widgetId * 10 + 2, quickAddIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+
+            val configIntent = Intent(context, WidgetConfigureActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            }
+            views.setOnClickPendingIntent(
+                R.id.widget_config_button,
+                PendingIntent.getActivity(
+                    context, widgetId * 10 + 4, configIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+
+            val itemClickIntent = Intent(context, TodayListWidgetProvider::class.java).apply {
+                action = ACTION_TOGGLE_TASK
+            }
+            views.setPendingIntentTemplate(
+                R.id.widget_task_list,
+                PendingIntent.getBroadcast(
+                    context, widgetId * 10 + 3, itemClickIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
+            )
+
+            appWidgetManager.updateAppWidget(widgetId, views)
+            @Suppress("DEPRECATION")
+            appWidgetManager.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_task_list)
+        }
     }
 }

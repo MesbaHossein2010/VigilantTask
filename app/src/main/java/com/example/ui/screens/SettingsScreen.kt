@@ -42,11 +42,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +92,21 @@ fun SettingsScreen(
 
     var showDefaultAlarmSoundPicker by remember { mutableStateOf(false) }
     var showDefaultNotifSoundPicker by remember { mutableStateOf(false) }
+    var showAccessibilityDialog by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var accessibilityEnabled by remember {
+        mutableStateOf(com.example.guard.VigilGuardBridge.isAccessibilityServiceEnabled(context))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                accessibilityEnabled = com.example.guard.VigilGuardBridge.isAccessibilityServiceEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -120,6 +139,7 @@ fun SettingsScreen(
     val hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context)
     val canExact = VigilNotificationHelper.canScheduleExactAlarms(context)
     val canFsi = VigilNotificationHelper.canUseFullScreenIntent(context)
+    val isBatteryUnrestricted = VigilNotificationHelper.isIgnoringBatteryOptimizations(context)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -167,7 +187,25 @@ fun SettingsScreen(
                     description = "Allows high-priority alarms to wake your screen",
                     onFix = { runCatching { context.startActivity(VigilNotificationHelper.fullScreenIntentSettingsIntent(context)) } },
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DiagnosticRow(
+                    label = "Unrestricted Battery",
+                    isGranted = isBatteryUnrestricted,
+                    description = "Prevents Android from throttling pre-reminders or widgets in background",
+                    onFix = { runCatching { context.startActivity(VigilNotificationHelper.batteryOptimizationSettingsIntent()) } },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DiagnosticRow(
+                    label = "Accessibility Guard",
+                    isGranted = accessibilityEnabled,
+                    description = "Makes ringing alarms non-exitable & blocks distracting apps during Focus Lock",
+                    onFix = { showAccessibilityDialog = true },
+                )
+                Text(
+                    text = "Tip: Even if you swipe Vigil from Recents, exact alarms still fire via Android's AlarmClock scheduler. Set Battery to Unrestricted and disable \"Pause app activity if unused\" in App Info for peak reliability.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onTestAlarm, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
                         Text("Test Alarm", maxLines = 1)
@@ -175,6 +213,13 @@ fun SettingsScreen(
                     OutlinedButton(onClick = onTestPersistent, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
                         Text("Test Pin", maxLines = 1)
                     }
+                }
+                OutlinedButton(
+                    onClick = { runCatching { context.startActivity(VigilNotificationHelper.appDetailsSettingsIntent(context)) } },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Open App Info (Background & Battery)")
                 }
             }
         }
@@ -272,6 +317,18 @@ fun SettingsScreen(
                     subtitle = "Prevents display timeout until you respond",
                     checked = settings.keepScreenOn,
                     onCheckedChange = { c -> onUpdateSettings { it.copy(keepScreenOn = c) } },
+                )
+                SwitchRow(
+                    title = "Strict alarm guard (no easy exit)",
+                    subtitle = "Re-alerts and brings the alarm right back if minimized without Snooze, Complete, or Dismiss",
+                    checked = settings.strictAlarmGuard,
+                    onCheckedChange = { c -> onUpdateSettings { it.copy(strictAlarmGuard = c) } },
+                )
+                SwitchRow(
+                    title = "Pin screen while ringing (optional)",
+                    subtitle = "Also uses Android Screen Pinning on top of Accessibility Guard to block home/recents swipes",
+                    checked = settings.pinScreenOnAlarm,
+                    onCheckedChange = { c -> onUpdateSettings { it.copy(pinScreenOnAlarm = c) } },
                 )
                 SwitchRow(
                     title = "Vibration",
@@ -397,6 +454,54 @@ fun SettingsScreen(
             }
         }
 
+        // Home Screen Widgets Manager
+        item {
+            SettingsCard(title = "Home Screen Widgets", icon = Icons.Rounded.Palette, accent = MaterialTheme.colorScheme.secondary) {
+                Text(
+                    text = "Widgets automatically mirror Vigil's theme & colors (or pick custom colors + opacity per widget). Resize any widget to switch between Compact, Standard, and Expanded layouts with richer task details.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
+                val todayIds = widgetManager.getAppWidgetIds(
+                    android.content.ComponentName(context, com.example.widget.TodayListWidgetProvider::class.java)
+                )
+                val nextIds = widgetManager.getAppWidgetIds(
+                    android.content.ComponentName(context, com.example.widget.NextAlarmWidgetProvider::class.java)
+                )
+                val allIds = todayIds.map { it to "Tasks Widget" } + nextIds.map { it to "Next Alarm Widget" }
+
+                if (allIds.isNotEmpty()) {
+                    allIds.forEachIndexed { idx, (id, label) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("$label #${idx + 1}", style = MaterialTheme.typography.titleSmall)
+                            TextButton(
+                                onClick = {
+                                    val i = android.content.Intent(context, com.example.widget.WidgetConfigureActivity::class.java).apply {
+                                        putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                                    }
+                                    context.startActivity(i)
+                                }
+                            ) {
+                                Text("Customize")
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = { com.example.widget.WidgetUpdater.updateAllWidgets(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Refresh & Sync All Widgets")
+                }
+            }
+        }
+
         // Local Backup & Restore (SAF zero-permission)
         item {
             SettingsCard(title = "Local Backup & Restore", icon = Icons.Rounded.Download, accent = MaterialTheme.colorScheme.primary) {
@@ -446,6 +551,16 @@ fun SettingsScreen(
             allowCustomDeviceAudio = false,
             onSelectBundled = { key -> onUpdateSettings { it.copy(defaultNotifSoundKey = key) } },
             onDismiss = { showDefaultNotifSoundPicker = false },
+        )
+    }
+
+    if (showAccessibilityDialog) {
+        com.example.ui.components.AccessibilityDisclosureDialog(
+            onOpenSettings = {
+                showAccessibilityDialog = false
+                runCatching { context.startActivity(com.example.guard.VigilGuardBridge.accessibilitySettingsIntent()) }
+            },
+            onDismiss = { showAccessibilityDialog = false },
         )
     }
 }

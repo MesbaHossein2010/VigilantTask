@@ -1,0 +1,134 @@
+package com.example.widget
+
+import android.content.Context
+import android.content.SharedPreferences
+
+enum class WidgetSizeTier {
+    COMPACT,
+    STANDARD,
+    EXPANDED;
+
+    companion object {
+        fun fromDimensions(minWidthDp: Int, minHeightDp: Int, isNextAlarm: Boolean = false): WidgetSizeTier {
+            return if (isNextAlarm) {
+                when {
+                    minWidthDp < 200 && minHeightDp < 100 -> COMPACT
+                    minWidthDp >= 310 || minHeightDp >= 115 -> EXPANDED
+                    else -> STANDARD
+                }
+            } else {
+                when {
+                    minWidthDp < 200 || minHeightDp < 120 -> COMPACT
+                    minWidthDp >= 310 && minHeightDp >= 200 -> EXPANDED
+                    else -> STANDARD
+                }
+            }
+        }
+    }
+}
+
+data class WidgetConfig(
+    val appWidgetId: Int,
+    val selectedListIds: Set<Long> = emptySet(), // empty = All lists
+    val followAppTheme: Boolean = true,
+    val customBgColor: Int = 0xFF141A24.toInt(),
+    val customAccentColor: Int = 0xFFFF6B4A.toInt(),
+    val opacityPercent: Int = 94, // 0..100
+    val showHeader: Boolean = true,
+    val showNotes: Boolean = true,
+    val showPreReminders: Boolean = true,
+    val showSoundBadge: Boolean = true,
+    val showSubtaskCount: Boolean = true,
+    val showListTag: Boolean = true,
+    val showOnlyAlarms: Boolean = false,
+    val customTitle: String = "",
+)
+
+object WidgetConfigStore {
+    private const val PREFS_NAME = "vigil_widget_configs"
+
+    // Shared snapshot of the app's active theme settings for instant sync reads from RemoteViews
+    private const val KEY_APP_THEME_MODE = "app_theme_mode"
+    private const val KEY_APP_DYNAMIC_COLOR = "app_dynamic_color"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun saveAppThemeSnapshot(context: Context, themeModeName: String, dynamicColor: Boolean) {
+        prefs(context).edit()
+            .putString(KEY_APP_THEME_MODE, themeModeName)
+            .putBoolean(KEY_APP_DYNAMIC_COLOR, dynamicColor)
+            .apply()
+    }
+
+    fun getAppThemeMode(context: Context): String =
+        prefs(context).getString(KEY_APP_THEME_MODE, "SYSTEM") ?: "SYSTEM"
+
+    fun getAppDynamicColor(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_APP_DYNAMIC_COLOR, false)
+
+    fun save(context: Context, config: WidgetConfig) {
+        val p = "w_${config.appWidgetId}_"
+        prefs(context).edit()
+            .putString("${p}lists", config.selectedListIds.joinToString(","))
+            .putBoolean("${p}follow_theme", config.followAppTheme)
+            .putInt("${p}bg", config.customBgColor)
+            .putInt("${p}accent", config.customAccentColor)
+            .putInt("${p}opacity", config.opacityPercent.coerceIn(0, 100))
+            .putBoolean("${p}show_header", config.showHeader)
+            .putBoolean("${p}show_notes", config.showNotes)
+            .putBoolean("${p}show_pre", config.showPreReminders)
+            .putBoolean("${p}show_sound", config.showSoundBadge)
+            .putBoolean("${p}show_subtasks", config.showSubtaskCount)
+            .putBoolean("${p}show_list_tag", config.showListTag)
+            .putBoolean("${p}only_alarms", config.showOnlyAlarms)
+            .putString("${p}title", config.customTitle)
+            .apply()
+    }
+
+    fun load(context: Context, appWidgetId: Int): WidgetConfig {
+        val sp = prefs(context)
+        val p = "w_${appWidgetId}_"
+        val listCsv = sp.getString("${p}lists", "") ?: ""
+        val ids = listCsv.split(",")
+            .mapNotNull { it.trim().toLongOrNull() }
+            .toSet()
+
+        return WidgetConfig(
+            appWidgetId = appWidgetId,
+            selectedListIds = ids,
+            followAppTheme = sp.getBoolean("${p}follow_theme", true),
+            customBgColor = sp.getInt("${p}bg", 0xFF141A24.toInt()),
+            customAccentColor = sp.getInt("${p}accent", 0xFFFF6B4A.toInt()),
+            opacityPercent = sp.getInt("${p}opacity", 94).coerceIn(0, 100),
+            showHeader = sp.getBoolean("${p}show_header", true),
+            showNotes = sp.getBoolean("${p}show_notes", true),
+            showPreReminders = sp.getBoolean("${p}show_pre", true),
+            showSoundBadge = sp.getBoolean("${p}show_sound", true),
+            showSubtaskCount = sp.getBoolean("${p}show_subtasks", true),
+            showListTag = sp.getBoolean("${p}show_list_tag", true),
+            showOnlyAlarms = sp.getBoolean("${p}only_alarms", false),
+            customTitle = sp.getString("${p}title", "") ?: "",
+        )
+    }
+
+    fun delete(context: Context, appWidgetId: Int) {
+        val p = "w_${appWidgetId}_"
+        val editor = prefs(context).edit()
+        listOf(
+            "lists", "follow_theme", "bg", "accent", "opacity",
+            "show_header", "show_notes", "show_pre", "show_sound",
+            "show_subtasks", "show_list_tag", "only_alarms", "title", "tier"
+        ).forEach { editor.remove("$p$it") }
+        editor.apply()
+    }
+
+    fun saveSizeTier(context: Context, appWidgetId: Int, tier: WidgetSizeTier) {
+        prefs(context).edit().putString("w_${appWidgetId}_tier", tier.name).apply()
+    }
+
+    fun loadSizeTier(context: Context, appWidgetId: Int): WidgetSizeTier {
+        val name = prefs(context).getString("w_${appWidgetId}_tier", WidgetSizeTier.STANDARD.name)
+        return WidgetSizeTier.entries.firstOrNull { it.name == name } ?: WidgetSizeTier.STANDARD
+    }
+}

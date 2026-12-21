@@ -20,4 +20,6 @@
     <string name="widget_empty_tasks">No tasks due today</string>
     <string name="widget_no_alarm">No upcoming alarm</string>
     <string name="widget_tap_to_add">Tap + to schedule a task</string>
+    <string name="accessibility_service_label">Vigil Alarm &amp; Focus Guard</string>
+    <string name="accessibility_service_description">Keeps high-priority ringing alarms on screen until you snooze, complete, or dismiss them, and blocks distracting apps or exiting during an active Focus Lock session. Only checks which app is currently in the foreground on your device—never reads screen text, messages, passwords, or keystrokes.</string>
 </resources>

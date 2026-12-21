@@ -35,11 +35,13 @@ import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
@@ -77,6 +79,7 @@ import com.example.ui.SnackbarMessage
 import com.example.ui.VigilViewModel
 import com.example.ui.components.TaskEditorContent
 import com.example.ui.screens.AlarmsScreen
+import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.ListsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TasksScreen
@@ -95,6 +98,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            LaunchedEffect(settings.themeMode, settings.dynamicColor) {
+                com.example.widget.WidgetConfigStore.saveAppThemeSnapshot(
+                    this@MainActivity,
+                    settings.themeMode.name,
+                    settings.dynamicColor,
+                )
+                com.example.widget.WidgetUpdater.updateAllWidgets(this@MainActivity)
+            }
             val darkTheme = when (settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -143,6 +154,8 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
     val lists by viewModel.lists.collectAsStateWithLifecycle()
     val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val focusSession by viewModel.focusSession.collectAsStateWithLifecycle()
+    val focusStats by viewModel.focusStats.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val selectedSmartList by viewModel.selectedSmartList.collectAsStateWithLifecycle()
     val selectedCustomListId by viewModel.selectedCustomListId.collectAsStateWithLifecycle()
@@ -231,6 +244,17 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                     onOpenList = viewModel::openCustomList,
                     onSaveList = viewModel::saveList,
                     onDeleteList = viewModel::deleteList,
+                    modifier = mod,
+                )
+                AppTab.FOCUS -> FocusScreen(
+                    focusSession = focusSession,
+                    focusStats = focusStats,
+                    onStartFocus = { config ->
+                        requestNotifPerm()
+                        viewModel.startFocusSession(config)
+                    },
+                    onSaveBlockedPackages = viewModel::saveBlockedPackages,
+                    onResumeActiveSession = viewModel::resumeFocusSession,
                     modifier = mod,
                 )
                 AppTab.ALARMS -> AlarmsScreen(
@@ -450,6 +474,7 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
 private fun tabIcon(tab: AppTab, selected: Boolean) = when (tab) {
     AppTab.TASKS -> if (selected) Icons.Rounded.Checklist else Icons.Outlined.Checklist
     AppTab.LISTS -> if (selected) Icons.Rounded.Folder else Icons.Outlined.Folder
+    AppTab.FOCUS -> if (selected) Icons.Rounded.Timer else Icons.Outlined.Timer
     AppTab.ALARMS -> if (selected) Icons.Rounded.Alarm else Icons.Outlined.Alarm
     AppTab.SETTINGS -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
 }

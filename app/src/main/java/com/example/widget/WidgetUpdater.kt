@@ -32,4 +32,27 @@ object WidgetUpdater {
             context.sendBroadcast(intent)
         }
     }
+
+    fun updateSingleWidget(context: Context, appWidgetId: Int) {
+        val manager = AppWidgetManager.getInstance(context)
+        val info = manager.getAppWidgetInfo(appWidgetId) ?: return
+        when (info.provider.className) {
+            TodayListWidgetProvider::class.java.name -> {
+                @Suppress("DEPRECATION")
+                manager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_task_list)
+                val intent = Intent(context, TodayListWidgetProvider::class.java).apply {
+                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(appWidgetId))
+                }
+                context.sendBroadcast(intent)
+            }
+            NextAlarmWidgetProvider::class.java.name -> {
+                val intent = Intent(context, NextAlarmWidgetProvider::class.java).apply {
+                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(appWidgetId))
+                }
+                context.sendBroadcast(intent)
+            }
+        }
+    }
 }

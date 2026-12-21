@@ -105,7 +105,8 @@ fun TasksScreen(
     val hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context)
     val canExact = VigilNotificationHelper.canScheduleExactAlarms(context)
     val canFsi = VigilNotificationHelper.canUseFullScreenIntent(context)
-    val needsPermissionAttention = !hasNotifPerm || !canExact || !canFsi
+    val batteryOk = VigilNotificationHelper.isIgnoringBatteryOptimizations(context)
+    val needsPermissionAttention = !hasNotifPerm || !canExact || !canFsi || !batteryOk
 
     val filteredTasks = remember(allTasks, selectedSmartList, activeCustomList, searchQuery, sortOption) {
         val base = allTasks.filter { details ->
@@ -295,6 +296,7 @@ fun TasksScreen(
                                         if (!hasNotifPerm) missing.add("Notifications")
                                         if (!canExact) missing.add("Exact Alarms")
                                         if (!canFsi) missing.add("Full-Screen Intent")
+                                        if (!batteryOk) missing.add("Unrestricted Battery")
                                         append("Enable: ${missing.joinToString(", ")}")
                                     },
                                     style = MaterialTheme.typography.bodySmall,

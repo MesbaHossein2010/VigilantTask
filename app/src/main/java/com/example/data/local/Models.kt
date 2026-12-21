@@ -176,6 +176,8 @@ data class AlarmSettings(
     val dismissMode: DismissMode = DismissMode.SLIDE,
     val overrideSilentMode: Boolean = true,
     val keepScreenOn: Boolean = true,
+    val strictAlarmGuard: Boolean = true,
+    val pinScreenOnAlarm: Boolean = false,
     val defaultSnoozeMinutes: Int = 10,
     val snoozePresets: List<Int> = listOf(5, 10, 15, 30, 60),
     val maxAutoSnoozes: Int = 3,

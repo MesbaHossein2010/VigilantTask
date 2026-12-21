@@ -35,6 +35,8 @@ class SettingsRepository(private val context: Context) {
         val DISMISS_MODE = stringPreferencesKey("dismiss_mode")
         val OVERRIDE_SILENT = booleanPreferencesKey("override_silent")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val STRICT_ALARM_GUARD = booleanPreferencesKey("strict_alarm_guard")
+        val PIN_SCREEN_ON_ALARM = booleanPreferencesKey("pin_screen_on_alarm")
         val DEFAULT_SNOOZE_MIN = intPreferencesKey("default_snooze_min")
         val SNOOZE_PRESETS = stringPreferencesKey("snooze_presets")
         val MAX_AUTO_SNOOZES = intPreferencesKey("max_auto_snoozes")
@@ -62,6 +64,8 @@ class SettingsRepository(private val context: Context) {
             dismissMode = DismissMode.fromName(prefs[Keys.DISMISS_MODE] ?: defaultSettings.dismissMode.name),
             overrideSilentMode = prefs[Keys.OVERRIDE_SILENT] ?: defaultSettings.overrideSilentMode,
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: defaultSettings.keepScreenOn,
+            strictAlarmGuard = prefs[Keys.STRICT_ALARM_GUARD] ?: defaultSettings.strictAlarmGuard,
+            pinScreenOnAlarm = prefs[Keys.PIN_SCREEN_ON_ALARM] ?: defaultSettings.pinScreenOnAlarm,
             defaultSnoozeMinutes = prefs[Keys.DEFAULT_SNOOZE_MIN] ?: defaultSettings.defaultSnoozeMinutes,
             snoozePresets = prefs[Keys.SNOOZE_PRESETS]
                 ?.split(",")
@@ -104,6 +108,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.DISMISS_MODE] = updated.dismissMode.name
             prefs[Keys.OVERRIDE_SILENT] = updated.overrideSilentMode
             prefs[Keys.KEEP_SCREEN_ON] = updated.keepScreenOn
+            prefs[Keys.STRICT_ALARM_GUARD] = updated.strictAlarmGuard
+            prefs[Keys.PIN_SCREEN_ON_ALARM] = updated.pinScreenOnAlarm
             prefs[Keys.DEFAULT_SNOOZE_MIN] = updated.defaultSnoozeMinutes
             prefs[Keys.SNOOZE_PRESETS] = updated.snoozePresets.joinToString(",")
             prefs[Keys.MAX_AUTO_SNOOZES] = updated.maxAutoSnoozes
