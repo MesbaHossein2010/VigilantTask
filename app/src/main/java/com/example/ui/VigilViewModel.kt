@@ -67,7 +67,7 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedTab = MutableStateFlow(AppTab.TASKS)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
-    private val _selectedSmartList = MutableStateFlow(SmartList.TODAY)
+    private val _selectedSmartList = MutableStateFlow(SmartList.ALL)
     val selectedSmartList: StateFlow<SmartList> = _selectedSmartList.asStateFlow()
 
     private val _selectedCustomListId = MutableStateFlow<Long?>(null)

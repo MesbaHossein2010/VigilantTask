@@ -126,6 +126,7 @@ class FocusLockActivity : ComponentActivity() {
                 currentSession = session
                 if (session.isActive) {
                     VigilGuardBridge.syncFocusSession(this@FocusLockActivity, session)
+                    com.example.guard.VigilGuardAccessibilityService.notifyStateChanged()
                 }
                 val shouldPin = session.isActive &&
                     session.focusMode == FocusMode.STRICT_LOCKDOWN &&
@@ -263,6 +264,9 @@ class FocusLockActivity : ComponentActivity() {
         super.onResume()
         // Any time the user lands back in Focus Lock, revoke temporary external app permission immediately
         VigilGuardBridge.clearActiveAllowedApp(this)
+        if (currentSession.isActive) {
+            com.example.guard.VigilGuardAccessibilityService.notifyStateChanged()
+        }
         if (expectingExternalResult) {
             expectingExternalResult = false
             VigilGuardBridge.clearCallBypass(this)
@@ -276,6 +280,38 @@ class FocusLockActivity : ComponentActivity() {
             !completedShown
         ) {
             runCatching { startLockTask() }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // On Android 12–16 gesture navigation, swiping Home or tapping a widget can bypass onUserLeaveHint().
+        val am = getSystemService(android.media.AudioManager::class.java)
+        val inCall = am != null && (
+            am.mode == android.media.AudioManager.MODE_RINGTONE ||
+                am.mode == android.media.AudioManager.MODE_IN_CALL ||
+                am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+            )
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        val screenOn = pm?.isInteractive ?: true
+        if (
+            currentSession.isActive &&
+            currentSession.strictGuard &&
+            !userUnlocked &&
+            !completedShown &&
+            !expectingExternalResult &&
+            !inCall &&
+            screenOn &&
+            !isFinishing
+        ) {
+            FocusNotificationHelper.postOngoingFocusNotification(this, currentSession)
+            val relaunch = Intent(this, FocusLockActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            runCatching { startActivity(relaunch) }
         }
     }
 

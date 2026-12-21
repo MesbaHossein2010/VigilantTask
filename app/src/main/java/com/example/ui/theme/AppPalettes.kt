@@ -28,37 +28,30 @@ internal object AppPalettes {
         }
         val alarmAccent = when (palette) {
             AppPalette.CLASSIC -> SignalCoral
-            AppPalette.OCEAN -> Color(0xFF38BDF8)
+            AppPalette.OCEAN -> Color(0xFFFF8C61)
             AppPalette.FOREST -> Color(0xFFF4B942)
             AppPalette.SUNSET -> Color(0xFFFF7B54)
             AppPalette.PLUM -> Color(0xFFFF6B9E)
-            AppPalette.MONO -> Color(0xFFE2E7EE)
+            AppPalette.MONO -> Color(0xFFFF6B4A)
         }
         return if (darkTheme) {
             VigilSemanticColors(
-                critical = PriorityCriticalDark,
-                high = PriorityHighDark,
-                medium = PriorityMediumDark,
-                low = PriorityLowDark,
-                success = when (palette) {
-                    AppPalette.FOREST -> Color(0xFF74C69D)
-                    AppPalette.OCEAN -> Color(0xFF38BDF8)
-                    else -> MintTeal
-                },
+                critical = PriorityCriticalDark, // Unmistakable Crimson Red (#FF5A5F) in every palette
+                high = PriorityHighDark,         // Distinct Warm Coral-Orange (#FF7A59)
+                medium = PriorityMediumDark,     // Distinct Amber (#FFB547)
+                low = Color(0xFF7B93B2),         // Calm Muted Slate-Blue (never competes with warnings)
+                success = Color(0xFF34D399),     // True Emerald Green (never blue!)
                 alarmBanner = alarmBanner,
                 alarmAccent = alarmAccent,
                 isDark = true,
             )
         } else {
             VigilSemanticColors(
-                critical = PriorityCriticalLight,
-                high = PriorityHighLight,
-                medium = PriorityMediumLight,
-                low = PriorityLowLight,
-                success = when (palette) {
-                    AppPalette.FOREST -> Color(0xFF2D6A4F)
-                    else -> TealTertiary
-                },
+                critical = PriorityCriticalLight, // Unmistakable Crimson Red (#C82828) in every palette
+                high = PriorityHighLight,         // Distinct Warm Coral-Orange (#D94E28)
+                medium = PriorityMediumLight,     // Distinct Amber (#C98216)
+                low = Color(0xFF4A667E),          // Calm Muted Slate-Blue
+                success = Color(0xFF15803D),      // True Emerald Green (never blue!)
                 alarmBanner = alarmBanner,
                 alarmAccent = alarmAccent,
                 isDark = false,
@@ -95,6 +88,8 @@ internal object AppPalettes {
         outlineVariant = PaperOutlineVariant,
         error = PriorityCriticalLight,
         onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
     )
 
     private val ClassicDark = darkColorScheme(
@@ -125,22 +120,24 @@ internal object AppPalettes {
         outlineVariant = ObsidianOutlineVariant,
         error = PriorityCriticalDark,
         onError = Color(0xFF3E0006),
+        errorContainer = Color(0xFF5C1519),
+        onErrorContainer = Color(0xFFFFDAD6),
     )
 
-    // 2. Ocean Slate (cool mist, deep cobalt & crisp cyan)
+    // 2. Ocean Slate (cool mist & deep cobalt with warm coral accent so alerts still pop)
     private val OceanLight = lightColorScheme(
         primary = Color(0xFF0B4F6C),
         onPrimary = Color.White,
         primaryContainer = Color(0xFFCDE9F6),
         onPrimaryContainer = Color(0xFF052B3B),
-        secondary = Color(0xFF0089A7),
+        secondary = Color(0xFFD95D39),
         onSecondary = Color.White,
-        secondaryContainer = Color(0xFFCCF0F7),
-        onSecondaryContainer = Color(0xFF003642),
-        tertiary = Color(0xFF0E7C7B),
+        secondaryContainer = Color(0xFFFFE1D8),
+        onSecondaryContainer = Color(0xFF471506),
+        tertiary = Color(0xFF15803D),
         onTertiary = Color.White,
-        tertiaryContainer = Color(0xFFCDEEEB),
-        onTertiaryContainer = Color(0xFF032D2C),
+        tertiaryContainer = Color(0xFFD1F2DC),
+        onTertiaryContainer = Color(0xFF053318),
         background = Color(0xFFF2F6FA),
         onBackground = Color(0xFF10202C),
         surface = Color(0xFFFFFFFF),
@@ -156,21 +153,23 @@ internal object AppPalettes {
         outlineVariant = Color(0xFFDCE6EE),
         error = PriorityCriticalLight,
         onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
     )
 
     private val OceanDark = darkColorScheme(
-        primary = Color(0xFF64B5F6),
+        primary = Color(0xFF7EC8F2),
         onPrimary = Color(0xFF062640),
         primaryContainer = Color(0xFF143C5E),
         onPrimaryContainer = Color(0xFFD6ECFF),
-        secondary = Color(0xFF38BDF8),
-        onSecondary = Color(0xFF042B3E),
-        secondaryContainer = Color(0xFF0D445C),
-        onSecondaryContainer = Color(0xFFCCF0FF),
-        tertiary = Color(0xFF2EC4B6),
-        onTertiary = Color(0xFF003733),
-        tertiaryContainer = Color(0xFF0E4440),
-        onTertiaryContainer = Color(0xFFB3F2EB),
+        secondary = Color(0xFFFF8C61),
+        onSecondary = Color(0xFF431203),
+        secondaryContainer = Color(0xFF5C2412),
+        onSecondaryContainer = Color(0xFFFFDBCF),
+        tertiary = Color(0xFF34D399),
+        onTertiary = Color(0xFF023823),
+        tertiaryContainer = Color(0xFF0C4A33),
+        onTertiaryContainer = Color(0xFFBDF5DF),
         background = Color(0xFF09131C),
         onBackground = Color(0xFFEBF3FA),
         surface = Color(0xFF111E2B),
@@ -186,6 +185,8 @@ internal object AppPalettes {
         outlineVariant = Color(0xFF1F3346),
         error = PriorityCriticalDark,
         onError = Color(0xFF3E0006),
+        errorContainer = Color(0xFF5C1519),
+        onErrorContainer = Color(0xFFFFDAD6),
     )
 
     // 3. Forest Sage (botanical pine, alabaster & warm ochre)
@@ -217,6 +218,8 @@ internal object AppPalettes {
         outlineVariant = Color(0xFFDDE5D8),
         error = PriorityCriticalLight,
         onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
     )
 
     private val ForestDark = darkColorScheme(
@@ -247,6 +250,8 @@ internal object AppPalettes {
         outlineVariant = Color(0xFF22362D),
         error = PriorityCriticalDark,
         onError = Color(0xFF3E0006),
+        errorContainer = Color(0xFF5C1519),
+        onErrorContainer = Color(0xFFFFDAD6),
     )
 
     // 4. Sunset Amber (warm espresso, sand & terracotta)
@@ -278,6 +283,8 @@ internal object AppPalettes {
         outlineVariant = Color(0xFFE9DDD1),
         error = PriorityCriticalLight,
         onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
     )
 
     private val SunsetDark = darkColorScheme(
@@ -308,6 +315,8 @@ internal object AppPalettes {
         outlineVariant = Color(0xFF382A24),
         error = PriorityCriticalDark,
         onError = Color(0xFF3E0006),
+        errorContainer = Color(0xFF5C1519),
+        onErrorContainer = Color(0xFFFFDAD6),
     )
 
     // 5. Royal Plum (deep indigo plum, pearl & rose)
@@ -339,6 +348,8 @@ internal object AppPalettes {
         outlineVariant = Color(0xFFE5DCEB),
         error = PriorityCriticalLight,
         onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
     )
 
     private val PlumDark = darkColorScheme(
@@ -369,22 +380,24 @@ internal object AppPalettes {
         outlineVariant = Color(0xFF302442),
         error = PriorityCriticalDark,
         onError = Color(0xFF3E0006),
+        errorContainer = Color(0xFF5C1519),
+        onErrorContainer = Color(0xFFFFDAD6),
     )
 
-    // 6. Mono Ink (architectural graphite, crisp silver & steel)
+    // 6. Mono Ink (architectural graphite, crisp silver & signal coral-red for unmistakable urgency)
     private val MonoLight = lightColorScheme(
         primary = Color(0xFF171A1F),
         onPrimary = Color.White,
         primaryContainer = Color(0xFFE1E4E9),
         onPrimaryContainer = Color(0xFF111317),
-        secondary = Color(0xFF4A5568),
+        secondary = Color(0xFFD94E28),
         onSecondary = Color.White,
-        secondaryContainer = Color(0xFFE2E8F0),
-        onSecondaryContainer = Color(0xFF1A202C),
-        tertiary = Color(0xFF2F6690),
+        secondaryContainer = Color(0xFFFFE1D8),
+        onSecondaryContainer = Color(0xFF471203),
+        tertiary = Color(0xFF15803D),
         onTertiary = Color.White,
-        tertiaryContainer = Color(0xFFD5E6F3),
-        onTertiaryContainer = Color(0xFF0D273B),
+        tertiaryContainer = Color(0xFFD1F2DC),
+        onTertiaryContainer = Color(0xFF053318),
         background = Color(0xFFF4F5F6),
         onBackground = Color(0xFF141619),
         surface = Color(0xFFFFFFFF),
@@ -400,6 +413,8 @@ internal object AppPalettes {
         outlineVariant = Color(0xFFE0E2E6),
         error = PriorityCriticalLight,
         onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
     )
 
     private val MonoDark = darkColorScheme(
@@ -407,14 +422,14 @@ internal object AppPalettes {
         onPrimary = Color(0xFF121519),
         primaryContainer = Color(0xFF2C313A),
         onPrimaryContainer = Color(0xFFEDF1F6),
-        secondary = Color(0xFF94A3B8),
-        onSecondary = Color(0xFF0F172A),
-        secondaryContainer = Color(0xFF252D38),
-        onSecondaryContainer = Color(0xFFE2E8F0),
-        tertiary = Color(0xFF64B5F6),
-        onTertiary = Color(0xFF062640),
-        tertiaryContainer = Color(0xFF163B5C),
-        onTertiaryContainer = Color(0xFFD6ECFF),
+        secondary = Color(0xFFFF6B4A),
+        onSecondary = Color(0xFF3A0C02),
+        secondaryContainer = Color(0xFF531E12),
+        onSecondaryContainer = Color(0xFFFFDAD0),
+        tertiary = Color(0xFF34D399),
+        onTertiary = Color(0xFF023823),
+        tertiaryContainer = Color(0xFF0C4A33),
+        onTertiaryContainer = Color(0xFFBDF5DF),
         background = Color(0xFF0D0E10),
         onBackground = Color(0xFFF0F2F5),
         surface = Color(0xFF17191D),
@@ -430,5 +445,7 @@ internal object AppPalettes {
         outlineVariant = Color(0xFF292D35),
         error = PriorityCriticalDark,
         onError = Color(0xFF3E0006),
+        errorContainer = Color(0xFF5C1519),
+        onErrorContainer = Color(0xFFFFDAD6),
     )
 }

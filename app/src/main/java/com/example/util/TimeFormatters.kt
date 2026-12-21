@@ -123,6 +123,17 @@ object TimeFormatters {
         }.timeInMillis
     }
 
+    fun endOfTomorrowMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, 1)
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+    }
+
     fun isToday(millis: Long, nowMillis: Long = System.currentTimeMillis()): Boolean {
         val t = Calendar.getInstance().apply { timeInMillis = millis }
         val n = Calendar.getInstance().apply { timeInMillis = nowMillis }

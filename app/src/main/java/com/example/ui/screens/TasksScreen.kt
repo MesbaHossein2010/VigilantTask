@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,12 +24,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -36,7 +45,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,23 +53,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.alarm.VigilNotificationHelper
-import com.example.data.local.DeliveryMode
 import com.example.data.local.SmartList
 import com.example.data.local.SortOption
 import com.example.data.local.TaskEntity
@@ -74,8 +85,18 @@ import com.example.ui.theme.VigilThemeTokens
 import com.example.util.TimeFormatters
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private enum class TaskFlapKey {
+    OVERDUE,
+    TODAY,
+    TOMORROW,
+    UPCOMING,
+    ANYTIME,
+    COMPLETED,
+}
 
 @Composable
 fun TasksScreen(
@@ -109,15 +130,37 @@ fun TasksScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
+    // Default flap expansion state inspired by Todoist Upcoming / Things 3
+    val flapExpanded = remember {
+        mutableStateMapOf(
+            TaskFlapKey.OVERDUE to true,
+            TaskFlapKey.TODAY to true,
+            TaskFlapKey.TOMORROW to true,
+            TaskFlapKey.UPCOMING to false,
+            TaskFlapKey.ANYTIME to false,
+            TaskFlapKey.COMPLETED to false,
+        )
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
-            delay(15_000L)
+            delay(30_000L)
             now = System.currentTimeMillis()
         }
     }
 
     val dateEyebrow = remember(now) {
         SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(now)).uppercase()
+    }
+    val todayShort = remember(now) {
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(now))
+    }
+    val tomorrowShort = remember(now) {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = now
+            add(Calendar.DAY_OF_YEAR, 1)
+        }
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(cal.time)
     }
 
     val hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context)
@@ -126,50 +169,36 @@ fun TasksScreen(
     val batteryOk = VigilNotificationHelper.isIgnoringBatteryOptimizations(context)
     val needsPermissionAttention = !hasNotifPerm || !canExact || !canFsi || !batteryOk
 
-    // Live counts for pulse strip & filter chips
-    val countsBySmart = remember(allTasks, now) {
-        val endToday = TimeFormatters.endOfTodayMillis(now)
-        mapOf(
-            SmartList.TODAY to allTasks.count { !it.task.isCompleted && (it.task.effectiveTriggerMillis == null || it.task.effectiveTriggerMillis!! <= endToday) },
-            SmartList.ALARMS to allTasks.count { !it.task.isCompleted && it.task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM },
-            SmartList.OVERDUE to allTasks.count { !it.task.isCompleted && (it.task.effectiveTriggerMillis ?: Long.MAX_VALUE) < now },
-            SmartList.UPCOMING to allTasks.count { !it.task.isCompleted && it.task.effectiveTriggerMillis != null && TimeFormatters.isFutureAfterToday(it.task.effectiveTriggerMillis!!, now) },
-            SmartList.STARRED to allTasks.count { !it.task.isCompleted && (it.task.isStarred || it.task.priorityLevel >= 2) },
-            SmartList.ALL to allTasks.count { !it.task.isCompleted },
-            SmartList.COMPLETED to allTasks.count { it.task.isCompleted },
-        )
+    // Minimal top-level quick filter bar (unified Tasks model — no separate Alarms concept)
+    val quickFilters = remember {
+        listOf(SmartList.ALL, SmartList.PRIORITY, SmartList.STARRED)
     }
 
-    val nextUpcomingAlarm = remember(allTasks, now) {
-        allTasks
-            .map { it.task }
-            .filter { !it.isCompleted && it.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM && it.effectiveTriggerMillis != null }
-            .sortedBy { it.effectiveTriggerMillis }
-            .firstOrNull { (it.effectiveTriggerMillis ?: 0L) >= now - 60_000L }
-            ?: allTasks
-                .map { it.task }
-                .filter { !it.isCompleted && it.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM && it.effectiveTriggerMillis != null }
-                .minByOrNull { it.effectiveTriggerMillis ?: Long.MAX_VALUE }
-    }
-
-    val filteredTasks = remember(allTasks, selectedSmartList, activeCustomList, searchQuery, sortOption, now) {
-        val endToday = TimeFormatters.endOfTodayMillis(now)
+    // Apply custom list, quick filter, search, and sort BEFORE grouping into horizontal flaps
+    val filteredAll = remember(allTasks, selectedSmartList, activeCustomList, searchQuery, sortOption, now) {
         val base = allTasks.filter { details ->
             val t = details.task
-            if (activeCustomList != null) {
-                t.listId == activeCustomList.id && !t.isCompleted
-            } else {
-                val trig = t.effectiveTriggerMillis
-                when (selectedSmartList) {
-                    SmartList.TODAY -> !t.isCompleted && (trig == null || trig <= endToday)
-                    SmartList.ALARMS -> !t.isCompleted && t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM
-                    SmartList.OVERDUE -> !t.isCompleted && trig != null && trig < now
-                    SmartList.UPCOMING -> !t.isCompleted && trig != null && TimeFormatters.isFutureAfterToday(trig, now)
-                    SmartList.STARRED -> !t.isCompleted && (t.isStarred || t.priorityLevel >= 2)
-                    SmartList.ALL -> !t.isCompleted
-                    SmartList.COMPLETED -> t.isCompleted
+            val matchesList = if (activeCustomList != null) t.listId == activeCustomList.id else true
+            val matchesSmart = when {
+                activeCustomList != null -> true
+                selectedSmartList == SmartList.PRIORITY -> t.priorityLevel >= TaskPriority.HIGH.level
+                selectedSmartList == SmartList.STARRED -> t.isStarred
+                selectedSmartList == SmartList.TODAY -> {
+                    val trig = t.effectiveTriggerMillis
+                    !t.isCompleted && (trig == null || trig <= TimeFormatters.endOfTodayMillis(now))
                 }
+                selectedSmartList == SmartList.OVERDUE -> {
+                    val trig = t.effectiveTriggerMillis
+                    !t.isCompleted && trig != null && trig < now
+                }
+                selectedSmartList == SmartList.UPCOMING -> {
+                    val trig = t.effectiveTriggerMillis
+                    !t.isCompleted && trig != null && TimeFormatters.isFutureAfterToday(trig, now)
+                }
+                selectedSmartList == SmartList.COMPLETED -> t.isCompleted
+                else -> true // ALL: show everything in horizontal collapsible flaps
             }
+            matchesList && matchesSmart
         }
 
         val searched = if (searchQuery.isBlank()) base else {
@@ -196,16 +225,55 @@ fun TasksScreen(
         }
     }
 
-    val showHomeOverview = activeCustomList == null &&
-        searchQuery.isBlank() &&
-        (selectedSmartList == SmartList.TODAY || selectedSmartList == SmartList.ALL)
+    val endOfToday = remember(now) { TimeFormatters.endOfTodayMillis(now) }
+    val endOfTomorrow = remember(now) { TimeFormatters.endOfTomorrowMillis(now) }
+
+    val overdueTasks = remember(filteredAll, now) {
+        filteredAll.filter { !it.task.isCompleted && (it.task.effectiveTriggerMillis ?: Long.MAX_VALUE) < now }
+    }
+    val todayTasks = remember(filteredAll, now, endOfToday) {
+        filteredAll.filter {
+            val trig = it.task.effectiveTriggerMillis
+            !it.task.isCompleted && trig != null && trig in now..endOfToday
+        }
+    }
+    val tomorrowTasks = remember(filteredAll, endOfToday, endOfTomorrow) {
+        filteredAll.filter {
+            val trig = it.task.effectiveTriggerMillis
+            !it.task.isCompleted && trig != null && trig > endOfToday && trig <= endOfTomorrow
+        }
+    }
+    val upcomingTasks = remember(filteredAll, endOfTomorrow) {
+        filteredAll.filter {
+            val trig = it.task.effectiveTriggerMillis
+            !it.task.isCompleted && trig != null && trig > endOfTomorrow
+        }
+    }
+    val anytimeTasks = remember(filteredAll) {
+        filteredAll.filter { !it.task.isCompleted && it.task.effectiveTriggerMillis == null }
+    }
+    val completedTasks = remember(filteredAll) {
+        filteredAll.filter { it.task.isCompleted }
+    }
+
+    // If user only has Anytime tasks (no scheduled ones), auto-expand Anytime so page never feels blank
+    val hasScheduledActive = overdueTasks.isNotEmpty() || todayTasks.isNotEmpty() ||
+        tomorrowTasks.isNotEmpty() || upcomingTasks.isNotEmpty()
+    val forceExpandForSearch = searchQuery.isNotBlank()
+
+    val highPriorityCount = remember(allTasks) {
+        allTasks.count { !it.task.isCompleted && it.task.priorityLevel >= TaskPriority.HIGH.level }
+    }
+    val starredCount = remember(allTasks) {
+        allTasks.count { !it.task.isCompleted && it.task.isStarred }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Top Header
+        // Minimal Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -215,14 +283,14 @@ fun TasksScreen(
                     color = MaterialTheme.colorScheme.secondary,
                 )
                 Text(
-                    text = activeCustomList?.name ?: selectedSmartList.label,
+                    text = activeCustomList?.name ?: "Tasks",
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
             }
             if (activeCustomList != null) {
                 IconButton(onClick = onClearCustomList) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Back to smart lists")
+                    Icon(Icons.Rounded.Close, contentDescription = "Back to all tasks")
                 }
             }
             IconButton(
@@ -257,10 +325,12 @@ fun TasksScreen(
                             },
                         )
                     }
-                    if (selectedSmartList == SmartList.COMPLETED) {
+                    if (completedTasks.isNotEmpty()) {
                         DropdownMenuItem(
-                            text = { Text("Clear all completed", color = semantic.critical) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = semantic.critical) },
+                            text = { Text("Clear completed", color = semantic.critical) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = semantic.critical)
+                            },
                             onClick = {
                                 onClearCompleted()
                                 sortMenuExpanded = false
@@ -285,37 +355,82 @@ fun TasksScreen(
             )
         }
 
+        // Clean single-row quick filter bar (All · High Priority · Starred)
+        if (activeCustomList == null) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(quickFilters) { smart ->
+                    val selected = selectedSmartList == smart ||
+                        (smart == SmartList.ALL && selectedSmartList !in quickFilters)
+                    val label = when (smart) {
+                        SmartList.PRIORITY -> if (highPriorityCount > 0) "High Priority · $highPriorityCount" else "High Priority"
+                        SmartList.STARRED -> if (starredCount > 0) "Starred · $starredCount" else "Starred"
+                        else -> "All Tasks"
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectSmartList(smart) },
+                        leadingIcon = when (smart) {
+                            SmartList.PRIORITY -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PriorityHigh,
+                                        contentDescription = null,
+                                        tint = if (selected) semantic.critical else semantic.high,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            SmartList.STARRED -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = semantic.medium,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            else -> null
+                        },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("smart_chip_${smart.name.lowercase()}"),
+                    )
+                }
+            }
+        }
+
+        // Single-page vertical stack of collapsible horizontal flaps
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 148.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Permission attention banner
+            // Permission attention banner (unmistakable warning amber/red)
             if (needsPermissionAttention) {
                 item(key = "perm_banner") {
                     Surface(
                         color = semantic.medium.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.5f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(semantic.medium.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = semantic.medium)
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = semantic.medium,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Unlock Full-Screen Alarms",
+                                    text = "Permissions Needed for Urgent Alerts",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -324,8 +439,8 @@ fun TasksScreen(
                                         val missing = mutableListOf<String>()
                                         if (!hasNotifPerm) missing.add("Notifications")
                                         if (!canExact) missing.add("Exact Alarms")
-                                        if (!canFsi) missing.add("Full-Screen Intent")
-                                        if (!batteryOk) missing.add("Unrestricted Battery")
+                                        if (!canFsi) missing.add("Full-Screen")
+                                        if (!batteryOk) missing.add("Battery")
                                         append("Enable: ${missing.joinToString(", ")}")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -336,59 +451,16 @@ fun TasksScreen(
                                 onClick = {
                                     if (!hasNotifPerm) onRequestNotificationPermission()
                                     else onOpenAlarmSettings()
-                                }
+                                },
                             ) {
-                                Text("Fix")
+                                Text("Fix", color = semantic.critical)
                             }
                         }
                     }
                 }
             }
 
-            // Consolidated Next Alarm hero card & daily summary strip (replaces old Alarms tab overview)
-            if (showHomeOverview) {
-                item(key = "next_alarm_hero") {
-                    NextAlarmHeroCard(
-                        nextAlarm = nextUpcomingAlarm,
-                        totalAlarmCount = countsBySmart[SmartList.ALARMS] ?: 0,
-                        nowMillis = now,
-                        onEditAlarm = onTaskClick,
-                        onViewAllAlarms = { onSelectSmartList(SmartList.ALARMS) },
-                        onAddAlarm = { onAddTask(TaskPriority.HIGH) },
-                    )
-                }
-                item(key = "daily_pulse_strip") {
-                    DailyPulseStrip(
-                        todayCount = countsBySmart[SmartList.TODAY] ?: 0,
-                        alarmCount = countsBySmart[SmartList.ALARMS] ?: 0,
-                        overdueCount = countsBySmart[SmartList.OVERDUE] ?: 0,
-                        selectedSmartList = selectedSmartList,
-                        onSelect = onSelectSmartList,
-                    )
-                }
-            }
-
-            // Smart List Filter Chips with live counts
-            item(key = "smart_chips_row") {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    items(SmartList.entries) { smart ->
-                        val selected = activeCustomList == null && selectedSmartList == smart
-                        val count = countsBySmart[smart] ?: 0
-                        val label = if (count > 0) "${smart.label} · $count" else smart.label
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onSelectSmartList(smart) },
-                            label = { Text(label) },
-                            modifier = Modifier.testTag("smart_chip_${smart.name.lowercase()}"),
-                        )
-                    }
-                }
-            }
-
-            if (filteredTasks.isEmpty()) {
+            if (filteredAll.isEmpty()) {
                 item(key = "empty_state") {
                     TasksEmptyState(
                         searchQuery = searchQuery,
@@ -396,79 +468,312 @@ fun TasksScreen(
                         onAddTask = onAddTask,
                     )
                 }
-            } else if (activeCustomList == null && selectedSmartList == SmartList.TODAY) {
-                val overdue = filteredTasks.filter {
-                    (it.task.effectiveTriggerMillis ?: Long.MAX_VALUE) < now
-                }
-                val scheduledToday = filteredTasks.filter {
-                    val trig = it.task.effectiveTriggerMillis
-                    trig != null && trig >= now
-                }
-                val anytime = filteredTasks.filter { it.task.effectiveTriggerMillis == null }
-
-                if (overdue.isNotEmpty()) {
-                    item(key = "hdr_overdue") {
-                        SectionLabel("Overdue (${overdue.size})", semantic.critical)
-                    }
-                    items(overdue, key = { it.task.id }) { details ->
-                        TaskCard(
-                            item = details,
-                            list = listsById[details.task.listId],
-                            isSelected = selectedTaskId == details.task.id,
-                            onClick = { onTaskClick(details.task.id) },
-                            onToggleComplete = { onToggleComplete(details.task) },
-                            onToggleStar = { onToggleStar(details.task) },
-                            onQuickReschedule = { onQuickReschedule(details.task) },
-                        )
-                    }
-                }
-
-                if (scheduledToday.isNotEmpty()) {
-                    item(key = "hdr_scheduled") {
-                        SectionLabel("Alarms & Timed (${scheduledToday.size})", MaterialTheme.colorScheme.primary)
-                    }
-                    items(scheduledToday, key = { it.task.id }) { details ->
-                        TaskCard(
-                            item = details,
-                            list = listsById[details.task.listId],
-                            isSelected = selectedTaskId == details.task.id,
-                            onClick = { onTaskClick(details.task.id) },
-                            onToggleComplete = { onToggleComplete(details.task) },
-                            onToggleStar = { onToggleStar(details.task) },
-                            onQuickReschedule = { onQuickReschedule(details.task) },
-                        )
-                    }
-                }
-
-                if (anytime.isNotEmpty()) {
-                    item(key = "hdr_anytime") {
-                        SectionLabel("Anytime (${anytime.size})", MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    items(anytime, key = { it.task.id }) { details ->
-                        TaskCard(
-                            item = details,
-                            list = listsById[details.task.listId],
-                            isSelected = selectedTaskId == details.task.id,
-                            onClick = { onTaskClick(details.task.id) },
-                            onToggleComplete = { onToggleComplete(details.task) },
-                            onToggleStar = { onToggleStar(details.task) },
-                            onQuickReschedule = { onQuickReschedule(details.task) },
-                        )
-                    }
-                }
             } else {
-                items(filteredTasks, key = { it.task.id }) { details ->
-                    TaskCard(
-                        item = details,
-                        list = listsById[details.task.listId],
-                        isSelected = selectedTaskId == details.task.id,
-                        onClick = { onTaskClick(details.task.id) },
-                        onToggleComplete = { onToggleComplete(details.task) },
-                        onToggleStar = { onToggleStar(details.task) },
-                        onQuickReschedule = { onQuickReschedule(details.task) },
+                // 1. OVERDUE Flap (always red accent for instant danger hierarchy)
+                if (overdueTasks.isNotEmpty()) {
+                    val expanded = forceExpandForSearch || (flapExpanded[TaskFlapKey.OVERDUE] ?: true)
+                    item(key = "flap_overdue") {
+                        CollapsibleSectionFlap(
+                            title = "Overdue",
+                            subtitle = null,
+                            count = overdueTasks.size,
+                            urgentCount = overdueTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
+                            accent = semantic.critical,
+                            icon = Icons.Rounded.ErrorOutline,
+                            expanded = expanded,
+                            onToggle = { flapExpanded[TaskFlapKey.OVERDUE] = !expanded },
+                            testTag = "flap_overdue",
+                        )
+                    }
+                    if (expanded) {
+                        items(overdueTasks, key = { "ov_${it.task.id}" }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                }
+
+                // 2. TODAY Flap
+                if (todayTasks.isNotEmpty()) {
+                    val expanded = forceExpandForSearch || (flapExpanded[TaskFlapKey.TODAY] ?: true)
+                    item(key = "flap_today") {
+                        CollapsibleSectionFlap(
+                            title = "Today",
+                            subtitle = todayShort,
+                            count = todayTasks.size,
+                            urgentCount = todayTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
+                            accent = MaterialTheme.colorScheme.primary,
+                            icon = Icons.Rounded.Today,
+                            expanded = expanded,
+                            onToggle = { flapExpanded[TaskFlapKey.TODAY] = !expanded },
+                            testTag = "flap_today",
+                        )
+                    }
+                    if (expanded) {
+                        items(todayTasks, key = { "td_${it.task.id}" }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                }
+
+                // 3. TOMORROW Flap
+                if (tomorrowTasks.isNotEmpty()) {
+                    val expanded = forceExpandForSearch || (flapExpanded[TaskFlapKey.TOMORROW] ?: true)
+                    item(key = "flap_tomorrow") {
+                        CollapsibleSectionFlap(
+                            title = "Tomorrow",
+                            subtitle = tomorrowShort,
+                            count = tomorrowTasks.size,
+                            urgentCount = tomorrowTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
+                            accent = MaterialTheme.colorScheme.secondary,
+                            icon = Icons.Rounded.WbTwilight,
+                            expanded = expanded,
+                            onToggle = { flapExpanded[TaskFlapKey.TOMORROW] = !expanded },
+                            testTag = "flap_tomorrow",
+                        )
+                    }
+                    if (expanded) {
+                        items(tomorrowTasks, key = { "tm_${it.task.id}" }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                }
+
+                // 4. UPCOMING (Later) Flap
+                if (upcomingTasks.isNotEmpty()) {
+                    val expanded = forceExpandForSearch || (flapExpanded[TaskFlapKey.UPCOMING] ?: false)
+                    item(key = "flap_upcoming") {
+                        CollapsibleSectionFlap(
+                            title = "Upcoming",
+                            subtitle = "Later days",
+                            count = upcomingTasks.size,
+                            urgentCount = upcomingTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
+                            accent = semantic.low,
+                            icon = Icons.Rounded.CalendarMonth,
+                            expanded = expanded,
+                            onToggle = { flapExpanded[TaskFlapKey.UPCOMING] = !expanded },
+                            testTag = "flap_upcoming",
+                        )
+                    }
+                    if (expanded) {
+                        items(upcomingTasks, key = { "up_${it.task.id}" }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                }
+
+                // 5. ANYTIME (No Date) Flap
+                if (anytimeTasks.isNotEmpty()) {
+                    val expanded = forceExpandForSearch || !hasScheduledActive || (flapExpanded[TaskFlapKey.ANYTIME] ?: false)
+                    item(key = "flap_anytime") {
+                        CollapsibleSectionFlap(
+                            title = "Anytime",
+                            subtitle = "No due date",
+                            count = anytimeTasks.size,
+                            urgentCount = anytimeTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
+                            icon = Icons.Rounded.Inbox,
+                            expanded = expanded,
+                            onToggle = { flapExpanded[TaskFlapKey.ANYTIME] = !expanded },
+                            testTag = "flap_anytime",
+                        )
+                    }
+                    if (expanded) {
+                        items(anytimeTasks, key = { "an_${it.task.id}" }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                }
+
+                // 6. COMPLETED Flap (collapsed by default so active tasks stay crisp)
+                if (completedTasks.isNotEmpty()) {
+                    val expanded = forceExpandForSearch || (flapExpanded[TaskFlapKey.COMPLETED] ?: false)
+                    item(key = "flap_completed") {
+                        CollapsibleSectionFlap(
+                            title = "Completed",
+                            subtitle = null,
+                            count = completedTasks.size,
+                            urgentCount = 0,
+                            accent = semantic.success,
+                            icon = Icons.Rounded.CheckCircle,
+                            expanded = expanded,
+                            onToggle = { flapExpanded[TaskFlapKey.COMPLETED] = !expanded },
+                            trailingActionLabel = if (expanded) "Clear" else null,
+                            onTrailingAction = if (expanded) onClearCompleted else null,
+                            testTag = "flap_completed",
+                        )
+                    }
+                    if (expanded) {
+                        items(completedTasks, key = { "dn_${it.task.id}" }) { details ->
+                            TaskCard(
+                                item = details,
+                                list = listsById[details.task.listId],
+                                isSelected = selectedTaskId == details.task.id,
+                                onClick = { onTaskClick(details.task.id) },
+                                onToggleComplete = { onToggleComplete(details.task) },
+                                onToggleStar = { onToggleStar(details.task) },
+                                onQuickReschedule = { onQuickReschedule(details.task) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSectionFlap(
+    title: String,
+    subtitle: String?,
+    count: Int,
+    urgentCount: Int,
+    accent: Color,
+    icon: ImageVector,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+    trailingActionLabel: String? = null,
+    onTrailingAction: (() -> Unit)? = null,
+) {
+    val semantic = VigilThemeTokens.colors
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 0f else -90f,
+        label = "flap_chevron",
+    )
+
+    Surface(
+        onClick = onToggle,
+        color = if (title == "Overdue") accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (title == "Overdue") accent.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(accent),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (title == "Overdue") accent else MaterialTheme.colorScheme.onSurface,
+            )
+            if (subtitle != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "· $subtitle",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                color = accent.copy(alpha = 0.14f),
+                shape = CircleShape,
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
+                    color = accent,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+            if (urgentCount > 0 && title != "Overdue" && !expanded) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    color = semantic.critical.copy(alpha = 0.14f),
+                    shape = CircleShape,
+                ) {
+                    Text(
+                        text = "$urgentCount urgent",
+                        style = MonoTimeStyle,
+                        color = semantic.critical,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
             }
+            Spacer(modifier = Modifier.weight(1f))
+            if (trailingActionLabel != null && onTrailingAction != null) {
+                TextButton(
+                    onClick = onTrailingAction,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = trailingActionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantic.critical,
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(22.dp)
+                    .rotate(rotation),
+            )
         }
     }
 }
@@ -479,19 +784,18 @@ private fun TasksEmptyState(
     selectedSmartList: SmartList,
     onAddTask: (TaskPriority) -> Unit,
 ) {
-    val isAlarmsView = selectedSmartList == SmartList.ALARMS
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 24.dp, bottom = 16.dp),
+            .padding(top = 28.dp, bottom = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Image(
             painter = painterResource(id = R.drawable.img_empty_today),
-            contentDescription = if (isAlarmsView) "No alarms scheduled" else "No tasks scheduled",
+            contentDescription = "No tasks scheduled",
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .fillMaxWidth(0.82f)
+                .fillMaxWidth(0.8f)
                 .height(176.dp)
                 .clip(RoundedCornerShape(24.dp)),
         )
@@ -499,7 +803,8 @@ private fun TasksEmptyState(
         Text(
             text = when {
                 searchQuery.isNotBlank() -> "No matching tasks"
-                isAlarmsView -> "No full-screen alarms yet"
+                selectedSmartList == SmartList.PRIORITY -> "No high priority tasks"
+                selectedSmartList == SmartList.STARRED -> "No starred tasks yet"
                 else -> stringResource(R.string.empty_today_title)
             },
             style = MaterialTheme.typography.headlineMedium,
@@ -510,46 +815,27 @@ private fun TasksEmptyState(
         Text(
             text = when {
                 searchQuery.isNotBlank() -> "Try another keyword or clear your search filter."
-                isAlarmsView -> "Create a task with Full-Screen Alarm delivery so it wakes your screen and demands dismissal."
-                else -> stringResource(R.string.empty_today_subtitle)
+                selectedSmartList == SmartList.PRIORITY -> "Create a task and mark it High or Critical priority when it cannot be missed."
+                selectedSmartList == SmartList.STARRED -> "Star any task to keep it handy here."
+                else -> "Tap New Task to add your first item. Mark urgent ones High or Critical for full-screen alerts."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = 20.dp),
         )
-        if (searchQuery.isBlank() && selectedSmartList != SmartList.COMPLETED) {
+        if (searchQuery.isBlank()) {
             Spacer(modifier = Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { onAddTask(TaskPriority.HIGH) },
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Rounded.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isAlarmsView) "Set Full-Screen Alarm" else "Priority Alarm")
-                }
-                if (!isAlarmsView) {
-                    OutlinedButton(
-                        onClick = { onAddTask(TaskPriority.MEDIUM) },
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Quick Task")
-                    }
-                }
+            Button(
+                onClick = {
+                    onAddTask(if (selectedSmartList == SmartList.PRIORITY) TaskPriority.HIGH else TaskPriority.MEDIUM)
+                },
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (selectedSmartList == SmartList.PRIORITY) "Add High Priority Task" else "New Task")
             }
         }
     }
-}
-
-@Composable
-private fun SectionLabel(text: String, color: Color) {
-    Text(
-        text = text.uppercase(),
-        style = MonoTimeStyle,
-        color = color,
-        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-    )
 }

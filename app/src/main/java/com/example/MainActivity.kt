@@ -53,7 +53,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -405,29 +404,15 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                 },
                 floatingActionButton = {
                     if (selectedTab == AppTab.TASKS) {
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.openNewTaskEditor(TaskPriority.HIGH) },
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.testTag("fab_add_alarm"),
-                            ) {
-                                Icon(Icons.Rounded.Alarm, contentDescription = "New Alarm")
-                            }
-                            ExtendedFloatingActionButton(
-                                onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
-                                containerColor = MaterialTheme.colorScheme.secondary,
-                                contentColor = MaterialTheme.colorScheme.onSecondary,
-                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                                text = { Text("New Task") },
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.testTag("fab_add_task"),
-                            )
-                        }
+                        ExtendedFloatingActionButton(
+                            onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary,
+                            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                            text = { Text("New Task") },
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.testTag("fab_add_task"),
+                        )
                     }
                 },
             ) { innerPadding ->
