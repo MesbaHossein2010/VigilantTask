@@ -53,6 +53,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -73,12 +74,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alarm.CustomMinutesSnoozeDialog
 import com.example.alarm.VigilNotificationHelper
+import com.example.data.local.TaskPriority
 import com.example.data.local.ThemeMode
 import com.example.ui.AppTab
 import com.example.ui.SnackbarMessage
 import com.example.ui.VigilViewModel
 import com.example.ui.components.TaskEditorContent
-import com.example.ui.screens.AlarmsScreen
 import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.ListsScreen
 import com.example.ui.screens.SettingsScreen
@@ -98,11 +99,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
-            LaunchedEffect(settings.themeMode, settings.dynamicColor) {
+            LaunchedEffect(settings.themeMode, settings.dynamicColor, settings.appPalette) {
                 com.example.widget.WidgetConfigStore.saveAppThemeSnapshot(
                     this@MainActivity,
                     settings.themeMode.name,
                     settings.dynamicColor,
+                    settings.appPalette.name,
                 )
                 com.example.widget.WidgetUpdater.updateAllWidgets(this@MainActivity)
             }
@@ -115,6 +117,7 @@ class MainActivity : ComponentActivity() {
             VigilTheme(
                 darkTheme = darkTheme,
                 dynamicColor = settings.dynamicColor,
+                appPalette = settings.appPalette,
             ) {
                 VigilRootApp(viewModel = viewModel)
             }
@@ -257,21 +260,6 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                     onResumeActiveSession = viewModel::resumeFocusSession,
                     modifier = mod,
                 )
-                AppTab.ALARMS -> AlarmsScreen(
-                    allTasks = allTasks,
-                    lists = lists,
-                    onTaskClick = viewModel::openTaskEditor,
-                    onQuickReschedule = viewModel::openRescheduleDialog,
-                    onAddAlarmTask = { viewModel.openNewTaskEditor(com.example.data.local.TaskPriority.HIGH) },
-                    onTestFullScreenAlarm = { viewModel.triggerTestAlarm() },
-                    onTestPersistentNotif = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            requestNotifPerm()
-                        }
-                        viewModel.triggerTestPersistentNotification()
-                    },
-                    modifier = mod,
-                )
                 AppTab.SETTINGS -> SettingsScreen(
                     settings = settings,
                     existingTasks = allTasks,
@@ -335,7 +323,7 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                     )
                 }
 
-                if (isExpanded && (selectedTab == AppTab.TASKS || selectedTab == AppTab.ALARMS || editingTaskId != null)) {
+                if (isExpanded && (selectedTab == AppTab.TASKS || editingTaskId != null)) {
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
@@ -416,23 +404,30 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                     }
                 },
                 floatingActionButton = {
-                    if (selectedTab == AppTab.TASKS || selectedTab == AppTab.ALARMS) {
-                        ExtendedFloatingActionButton(
-                            onClick = {
-                                val defPrio = if (selectedTab == AppTab.ALARMS) {
-                                    com.example.data.local.TaskPriority.HIGH
-                                } else {
-                                    com.example.data.local.TaskPriority.MEDIUM
-                                }
-                                viewModel.openNewTaskEditor(defPrio)
-                            },
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary,
-                            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                            text = { Text(if (selectedTab == AppTab.ALARMS) "New Alarm" else "New Task") },
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.testTag("fab_add_task"),
-                        )
+                    if (selectedTab == AppTab.TASKS) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            SmallFloatingActionButton(
+                                onClick = { viewModel.openNewTaskEditor(TaskPriority.HIGH) },
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("fab_add_alarm"),
+                            ) {
+                                Icon(Icons.Rounded.Alarm, contentDescription = "New Alarm")
+                            }
+                            ExtendedFloatingActionButton(
+                                onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary,
+                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                text = { Text("New Task") },
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.testTag("fab_add_task"),
+                            )
+                        }
                     }
                 },
             ) { innerPadding ->
@@ -477,6 +472,5 @@ private fun tabIcon(tab: AppTab, selected: Boolean) = when (tab) {
     AppTab.TASKS -> if (selected) Icons.Rounded.Checklist else Icons.Outlined.Checklist
     AppTab.LISTS -> if (selected) Icons.Rounded.Folder else Icons.Outlined.Folder
     AppTab.FOCUS -> if (selected) Icons.Rounded.Timer else Icons.Outlined.Timer
-    AppTab.ALARMS -> if (selected) Icons.Rounded.Alarm else Icons.Outlined.Alarm
     AppTab.SETTINGS -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
 }

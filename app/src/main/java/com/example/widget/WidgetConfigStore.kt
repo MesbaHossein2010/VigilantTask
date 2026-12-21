@@ -63,20 +63,30 @@ object WidgetConfigStore {
 
     // Shared snapshot of the app's active theme settings for instant sync reads from RemoteViews
     private const val KEY_APP_THEME_MODE = "app_theme_mode"
+    private const val KEY_APP_PALETTE = "app_palette"
     private const val KEY_APP_DYNAMIC_COLOR = "app_dynamic_color"
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun saveAppThemeSnapshot(context: Context, themeModeName: String, dynamicColor: Boolean) {
+    fun saveAppThemeSnapshot(
+        context: Context,
+        themeModeName: String,
+        dynamicColor: Boolean,
+        appPaletteName: String = "CLASSIC",
+    ) {
         prefs(context).edit()
             .putString(KEY_APP_THEME_MODE, themeModeName)
+            .putString(KEY_APP_PALETTE, appPaletteName)
             .putBoolean(KEY_APP_DYNAMIC_COLOR, dynamicColor)
             .apply()
     }
 
     fun getAppThemeMode(context: Context): String =
         prefs(context).getString(KEY_APP_THEME_MODE, "SYSTEM") ?: "SYSTEM"
+
+    fun getAppPalette(context: Context): String =
+        prefs(context).getString(KEY_APP_PALETTE, "CLASSIC") ?: "CLASSIC"
 
     fun getAppDynamicColor(context: Context): Boolean =
         prefs(context).getBoolean(KEY_APP_DYNAMIC_COLOR, false)

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.local.AlarmSettings
+import com.example.data.local.AppPalette
 import com.example.data.local.DeliveryMode
 import com.example.data.local.DismissMode
 import com.example.data.local.ThemeMode
@@ -24,6 +25,7 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APP_PALETTE = stringPreferencesKey("app_palette")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val DEFAULT_ALARM_SOUND = stringPreferencesKey("default_alarm_sound")
         val DEFAULT_NOTIF_SOUND = stringPreferencesKey("default_notif_sound")
@@ -51,6 +53,7 @@ class SettingsRepository(private val context: Context) {
         val defaultSettings = AlarmSettings()
         AlarmSettings(
             themeMode = ThemeMode.fromName(prefs[Keys.THEME_MODE] ?: defaultSettings.themeMode.name),
+            appPalette = AppPalette.fromName(prefs[Keys.APP_PALETTE] ?: defaultSettings.appPalette.name),
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: defaultSettings.dynamicColor,
             defaultAlarmSoundKey = prefs[Keys.DEFAULT_ALARM_SOUND] ?: defaultSettings.defaultAlarmSoundKey,
             defaultNotifSoundKey = prefs[Keys.DEFAULT_NOTIF_SOUND] ?: defaultSettings.defaultNotifSoundKey,
@@ -97,6 +100,7 @@ class SettingsRepository(private val context: Context) {
         val updated = transform(current)
         context.vigilDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = updated.themeMode.name
+            prefs[Keys.APP_PALETTE] = updated.appPalette.name
             prefs[Keys.DYNAMIC_COLOR] = updated.dynamicColor
             prefs[Keys.DEFAULT_ALARM_SOUND] = updated.defaultAlarmSoundKey
             prefs[Keys.DEFAULT_NOTIF_SOUND] = updated.defaultNotifSoundKey

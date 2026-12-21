@@ -59,18 +59,58 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         val shouldBlock = when {
             snap.blockSettingsDuringFocus && isSettingsPackage(pkg) -> true
             snap.focusMode == FocusMode.STRICT_LOCKDOWN -> true
-            snap.focusMode == FocusMode.BLOCK_SELECTED_APPS -> snap.blockedPackages.contains(pkg)
+            snap.focusMode == FocusMode.BLOCK_SELECTED_APPS -> {
+                val allowed = snap.activeAllowedPackage
+                val isCurrentlyAllowed = allowed != null &&
+                    pkg == allowed &&
+                    !snap.blockedPackages.contains(pkg)
+                val isGmsSupport = allowed != null &&
+                    pkg == "com.google.android.gms" &&
+                    !snap.blockedPackages.contains(pkg)
+                when {
+                    isCurrentlyAllowed || isGmsSupport -> false
+                    else -> true
+                }
+            }
             else -> false
         }
 
         if (!shouldBlock) return
-        if (now - lastRedirectMs < 420L) return
+        if (now - lastRedirectMs < 380L) return
         lastRedirectMs = now
 
+        val wasHome = isHomeLauncherPackage(pkg)
+        if (snap.focusMode == FocusMode.BLOCK_SELECTED_APPS) {
+            // Leaving the permitted app via Home, Recents, or switching apps revokes permission immediately
+            VigilGuardBridge.clearActiveAllowedApp(this)
+        }
+
         val lockIntent = FocusLockActivity.createIntent(this).apply {
-            putExtra(FocusLockActivity.EXTRA_BLOCKED_PACKAGE_ATTEMPT, pkg)
+            putExtra(
+                FocusLockActivity.EXTRA_BLOCKED_PACKAGE_ATTEMPT,
+                if (wasHome) FocusLockActivity.BLOCKED_HOME_SENTINEL else pkg,
+            )
         }
         runCatching { startActivity(lockIntent) }
+    }
+
+    private var cachedLauncherPackages: Set<String> = emptySet()
+    private var cachedLauncherTimestampMs = 0L
+
+    private fun isHomeLauncherPackage(pkg: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (cachedLauncherPackages.isEmpty() || now - cachedLauncherTimestampMs > 60_000L) {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            cachedLauncherPackages = runCatching {
+                packageManager.queryIntentActivities(homeIntent, 0)
+                    .mapNotNull { it.activityInfo?.packageName }
+                    .toSet()
+            }.getOrDefault(emptySet())
+            cachedLauncherTimestampMs = now
+        }
+        if (pkg in cachedLauncherPackages) return true
+        val lower = pkg.lowercase()
+        return lower.contains("launcher") || lower == "com.miui.home" || lower.contains("trebuchet")
     }
 
     override fun onInterrupt() {

@@ -24,6 +24,7 @@ object VigilGuardBridge {
     private const val KEY_FOCUS_LABEL = "focus_label"
     private const val KEY_CAMERA_BYPASS_UNTIL = "camera_bypass_until"
     private const val KEY_CALL_BYPASS_UNTIL = "call_bypass_until"
+    private const val KEY_ACTIVE_ALLOWED_PKG = "active_allowed_pkg"
 
     private const val KEY_ALARM_ACTIVE = "alarm_active"
     private const val KEY_ALARM_STRICT = "alarm_strict"
@@ -49,7 +50,20 @@ object VigilGuardBridge {
             .putLong(KEY_FOCUS_END_MS, 0L)
             .putLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
             .putLong(KEY_CALL_BYPASS_UNTIL, 0L)
+            .remove(KEY_ACTIVE_ALLOWED_PKG)
             .apply()
+    }
+
+    fun setActiveAllowedApp(context: Context, packageName: String) {
+        prefs(context).edit()
+            .putString(KEY_ACTIVE_ALLOWED_PKG, packageName)
+            .commit()
+    }
+
+    fun clearActiveAllowedApp(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_ACTIVE_ALLOWED_PKG)
+            .commit()
     }
 
     fun allowTemporaryCameraBypass(context: Context, durationMillis: Long = 120_000L) {
@@ -98,6 +112,7 @@ object VigilGuardBridge {
         val focusLabel: String,
         val cameraBypassActive: Boolean,
         val callBypassActive: Boolean,
+        val activeAllowedPackage: String?,
         val alarmActive: Boolean,
         val alarmStrict: Boolean,
     )
@@ -109,6 +124,7 @@ object VigilGuardBridge {
         val focusStillActive = focusFlag && focusEnd > nowMillis
         val bypassUntil = p.getLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
         val callBypassUntil = p.getLong(KEY_CALL_BYPASS_UNTIL, 0L)
+        val activeAllowed = p.getString(KEY_ACTIVE_ALLOWED_PKG, null)?.takeIf { it.isNotBlank() }
         return Snapshot(
             focusActive = focusStillActive,
             focusEndMillis = focusEnd,
@@ -118,6 +134,7 @@ object VigilGuardBridge {
             focusLabel = p.getString(KEY_FOCUS_LABEL, "Deep Focus") ?: "Deep Focus",
             cameraBypassActive = bypassUntil > nowMillis,
             callBypassActive = callBypassUntil > nowMillis,
+            activeAllowedPackage = activeAllowed,
             alarmActive = p.getBoolean(KEY_ALARM_ACTIVE, false),
             alarmStrict = p.getBoolean(KEY_ALARM_STRICT, true) || p.getBoolean(KEY_GUARD_ALARM_ENABLED, true),
         )

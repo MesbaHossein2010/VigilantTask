@@ -76,10 +76,13 @@ object WidgetPaletteResolver {
                     if (dark) android.R.color.system_accent1_300 else android.R.color.system_accent1_600
                 )
                 Triple(dynBg, dynAccent, dark)
-            } else if (dark) {
-                Triple(0xFF141A24.toInt(), 0xFFFF6B4A.toInt(), true)
             } else {
-                Triple(0xFFFFFFFF.toInt(), 0xFFD94E28.toInt(), false)
+                val palette = com.example.data.local.AppPalette.fromName(WidgetConfigStore.getAppPalette(context))
+                if (dark) {
+                    Triple(palette.widgetDarkBg, palette.widgetDarkAccent, true)
+                } else {
+                    Triple(palette.widgetLightBg, palette.widgetLightAccent, false)
+                }
             }
         } else {
             val luminance = ColorUtils.calculateLuminance(config.customBgColor)

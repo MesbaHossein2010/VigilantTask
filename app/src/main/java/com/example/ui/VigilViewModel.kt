@@ -35,7 +35,6 @@ enum class AppTab(val label: String) {
     TASKS("Tasks"),
     LISTS("Lists"),
     FOCUS("Focus"),
-    ALARMS("Alarms"),
     SETTINGS("Settings"),
 }
 
@@ -254,11 +253,15 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
             if (prev.strictAlarmGuard != updated.strictAlarmGuard) {
                 com.example.guard.VigilGuardBridge.setGuardAlarmSetting(app, updated.strictAlarmGuard)
             }
-            if (prev.themeMode != updated.themeMode || prev.dynamicColor != updated.dynamicColor) {
+            if (prev.themeMode != updated.themeMode ||
+                prev.dynamicColor != updated.dynamicColor ||
+                prev.appPalette != updated.appPalette
+            ) {
                 com.example.widget.WidgetConfigStore.saveAppThemeSnapshot(
                     app,
                     updated.themeMode.name,
                     updated.dynamicColor,
+                    updated.appPalette.name,
                 )
                 com.example.widget.WidgetUpdater.updateAllWidgets(app)
             }

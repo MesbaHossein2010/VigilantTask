@@ -10,7 +10,7 @@ enum class FocusMode(
     ),
     BLOCK_SELECTED_APPS(
         label = "Block Selected Apps",
-        description = "Use study tools & notes normally while Accessibility blocks your chosen social media & distracting apps.",
+        description = "Stays in Focus Lock. Launch one unblocked app at a time from the menu; Home or switching apps bounces you right back.",
     );
 
     companion object {

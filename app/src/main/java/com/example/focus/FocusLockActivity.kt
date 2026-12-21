@@ -94,13 +94,12 @@ class FocusLockActivity : ComponentActivity() {
         val app = application as VigilApplication
         consumeBlockedAttemptExtra(intent)
 
-        // Block hardware/gesture Back during strict lockdown session
+        // Block hardware/gesture Back during active Focus Lock (both STRICT_LOCKDOWN & BLOCK_SELECTED_APPS)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val allowBack = completedShown ||
                     userUnlocked ||
-                    !currentSession.isActive ||
-                    currentSession.focusMode == FocusMode.BLOCK_SELECTED_APPS
+                    !currentSession.isActive
                 if (allowBack) finish()
             }
         })
@@ -149,6 +148,7 @@ class FocusLockActivity : ComponentActivity() {
             VigilTheme(
                 darkTheme = darkTheme,
                 dynamicColor = settings.dynamicColor,
+                appPalette = settings.appPalette,
             ) {
                 FocusLockScreen(
                     session = session,
@@ -209,9 +209,22 @@ class FocusLockActivity : ComponentActivity() {
                         FocusNotificationHelper.cancelAllFocusNotifications(this@FocusLockActivity)
                         finish()
                     },
-                    onMinimizeInAppBlockMode = {
-                        // In BLOCK_SELECTED_APPS mode user is free to go use allowed apps
-                        finish()
+                    onLaunchAllowedApp = { pkg ->
+                        if (currentSession.blockedPackages.contains(pkg)) return@FocusLockScreen
+                        val launchIntent = packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (launchIntent != null) {
+                            expectingExternalResult = true
+                            // Commit synchronously BEFORE startActivity so Accessibility Guard permits this exact app
+                            VigilGuardBridge.setActiveAllowedApp(this@FocusLockActivity, pkg)
+                            releaseLockTaskSafely()
+                            val launched = runCatching { startActivity(launchIntent) }.isSuccess
+                            if (!launched) {
+                                expectingExternalResult = false
+                                VigilGuardBridge.clearActiveAllowedApp(this@FocusLockActivity)
+                            }
+                        }
                     },
                     onOpenDialer = {
                         expectingExternalResult = true
@@ -239,11 +252,17 @@ class FocusLockActivity : ComponentActivity() {
     private fun consumeBlockedAttemptExtra(intent: Intent?) {
         val pkg = intent?.getStringExtra(EXTRA_BLOCKED_PACKAGE_ATTEMPT) ?: return
         intent.removeExtra(EXTRA_BLOCKED_PACKAGE_ATTEMPT)
-        blockedAppLabelState.value = InstalledAppsHelper.getAppLabel(this, pkg)
+        blockedAppLabelState.value = if (pkg == BLOCKED_HOME_SENTINEL) {
+            "Home screen / switching apps"
+        } else {
+            InstalledAppsHelper.getAppLabel(this, pkg)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        // Any time the user lands back in Focus Lock, revoke temporary external app permission immediately
+        VigilGuardBridge.clearActiveAllowedApp(this)
         if (expectingExternalResult) {
             expectingExternalResult = false
             VigilGuardBridge.clearCallBypass(this)
@@ -270,7 +289,6 @@ class FocusLockActivity : ComponentActivity() {
             )
         if (
             currentSession.isActive &&
-            currentSession.focusMode == FocusMode.STRICT_LOCKDOWN &&
             currentSession.strictGuard &&
             !userUnlocked &&
             !completedShown &&
@@ -294,6 +312,7 @@ class FocusLockActivity : ComponentActivity() {
         const val EXTRA_COMPLETE_LABEL = "extra_complete_label"
         const val EXTRA_COMPLETE_MINUTES = "extra_complete_minutes"
         const val EXTRA_BLOCKED_PACKAGE_ATTEMPT = "extra_blocked_package_attempt"
+        const val BLOCKED_HOME_SENTINEL = "__vigil_home_launcher__"
 
         fun createIntent(context: Context): Intent =
             Intent(context, FocusLockActivity::class.java).apply {
@@ -315,11 +334,12 @@ private fun FocusLockScreen(
     onBeforeLaunchExternal: () -> Unit,
     onAfterExternalReturn: () -> Unit,
     onCloseAfterComplete: () -> Unit,
-    onMinimizeInAppBlockMode: () -> Unit,
+    onLaunchAllowedApp: (String) -> Unit,
     onOpenDialer: () -> Unit,
 ) {
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showChallenge by remember { mutableStateOf(false) }
+    var showAllowedAppsDialog by remember { mutableStateOf(false) }
     var naturalComplete by remember { mutableStateOf(forcedComplete) }
 
     LaunchedEffect(session.isActive, session.endTimeMillis, forcedComplete) {
@@ -376,7 +396,11 @@ private fun FocusLockScreen(
                                 tint = MaterialTheme.colorScheme.onErrorContainer,
                             )
                             Text(
-                                text = "$appName blocked during Focus Lock. Finish your timer or pass the challenge to unlock.",
+                                text = if (appName == "Home screen / switching apps") {
+                                    "Returned to Focus Lock. Pick another allowed app from the menu below, or finish your timer to unlock."
+                                } else {
+                                    "$appName blocked during Focus Lock. Finish your timer or pass the challenge to unlock."
+                                },
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )
@@ -622,14 +646,14 @@ private fun FocusLockScreen(
 
                 if (session.focusMode == FocusMode.BLOCK_SELECTED_APPS) {
                     Button(
-                        onClick = onMinimizeInAppBlockMode,
+                        onClick = { showAllowedAppsDialog = true },
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
                             .testTag("focus_use_allowed_apps_button"),
                     ) {
-                        Text("Use Allowed Apps (Blocker Stays Active)")
+                        Text("Open an Allowed App")
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                 }
@@ -649,6 +673,19 @@ private fun FocusLockScreen(
                 }
             }
         }
+    }
+
+    if (showAllowedAppsDialog) {
+        AllowedAppsLauncherDialog(
+            blockedPackages = session.blockedPackages,
+            blockSettingsDuringFocus = session.blockSettingsDuringFocus,
+            accessibilityActive = accessibilityActive,
+            onLaunchApp = { pkg ->
+                showAllowedAppsDialog = false
+                onLaunchAllowedApp(pkg)
+            },
+            onDismiss = { showAllowedAppsDialog = false },
+        )
     }
 }
 
