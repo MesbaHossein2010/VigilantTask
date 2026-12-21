@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.local.FocusLimits
 import com.example.data.local.FocusMode
 import com.example.data.local.FocusSessionState
 import com.example.data.local.FocusStats
@@ -69,13 +70,13 @@ class FocusRepository(private val context: Context) {
             blockedPackages = p[Keys.BLOCKED_PKGS] ?: emptySet(),
             blockSettingsDuringFocus = p[Keys.BLOCK_SETTINGS] ?: true,
             challengeType = UnlockChallengeType.fromName(p[Keys.CHALLENGE_TYPE] ?: UnlockChallengeType.WALK_STEPS.name),
-            stepTarget = p[Keys.STEP_TARGET] ?: 150,
-            mathProblemCount = p[Keys.MATH_COUNT] ?: 5,
+            stepTarget = (p[Keys.STEP_TARGET] ?: 150).coerceAtLeast(FocusLimits.MIN_STEPS),
+            mathProblemCount = (p[Keys.MATH_COUNT] ?: 6).coerceAtLeast(FocusLimits.MIN_MATH_PROBLEMS),
             mathDifficulty = MathDifficulty.fromName(p[Keys.MATH_DIFFICULTY] ?: MathDifficulty.HARD.name),
-            photoCountTarget = p[Keys.PHOTO_COUNT] ?: 2,
-            photoMinBrightnessPct = p[Keys.PHOTO_MIN_BRIGHTNESS] ?: 45,
-            photoMinDetailPct = p[Keys.PHOTO_MIN_DETAIL] ?: 18,
-            pledgeSentenceCount = p[Keys.PLEDGE_SENTENCES] ?: 3,
+            photoCountTarget = (p[Keys.PHOTO_COUNT] ?: 2).coerceIn(1, 4),
+            photoMinBrightnessPct = (p[Keys.PHOTO_MIN_BRIGHTNESS] ?: 50).coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS),
+            photoMinDetailPct = (p[Keys.PHOTO_MIN_DETAIL] ?: 20).coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL),
+            pledgeSentenceCount = (p[Keys.PLEDGE_SENTENCES] ?: 3).coerceIn(FocusLimits.MIN_PLEDGE_SENTENCES, FocusLimits.MAX_PLEDGE_SENTENCES),
             customPledgeText = p[Keys.CUSTOM_PLEDGE] ?: "",
             strictPledgeResetOnTypo = p[Keys.STRICT_PLEDGE_RESET] ?: true,
             pinScreen = p[Keys.PIN_SCREEN] ?: true,
@@ -115,12 +116,12 @@ class FocusRepository(private val context: Context) {
             startTimeMillis = now,
             endTimeMillis = end,
             durationMinutes = safeMinutes,
-            stepTarget = config.stepTarget.coerceIn(50, 1000),
-            mathProblemCount = config.mathProblemCount.coerceIn(3, 20),
-            photoCountTarget = config.photoCountTarget.coerceIn(1, 5),
-            photoMinBrightnessPct = config.photoMinBrightnessPct.coerceIn(25, 80),
-            photoMinDetailPct = config.photoMinDetailPct.coerceIn(8, 45),
-            pledgeSentenceCount = config.pledgeSentenceCount.coerceIn(1, 5),
+            stepTarget = config.stepTarget.coerceIn(FocusLimits.MIN_STEPS, 1500),
+            mathProblemCount = config.mathProblemCount.coerceIn(FocusLimits.MIN_MATH_PROBLEMS, 25),
+            photoCountTarget = config.photoCountTarget.coerceIn(1, 4),
+            photoMinBrightnessPct = config.photoMinBrightnessPct.coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS),
+            photoMinDetailPct = config.photoMinDetailPct.coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL),
+            pledgeSentenceCount = config.pledgeSentenceCount.coerceIn(FocusLimits.MIN_PLEDGE_SENTENCES, FocusLimits.MAX_PLEDGE_SENTENCES),
         )
         context.focusDataStore.edit { p ->
             p[Keys.IS_ACTIVE] = true

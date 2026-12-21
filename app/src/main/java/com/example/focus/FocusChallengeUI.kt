@@ -119,29 +119,27 @@ private fun WalkStepsChallengePanel(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var currentSteps by remember { mutableIntStateOf(0) }
-    var hasActivityPerm by remember {
+    val hasActivityPerm = remember {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACTIVITY_RECOGNITION,
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+    var trackerState by remember {
         mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.ACTIVITY_RECOGNITION,
-                ) == PackageManager.PERMISSION_GRANTED
+            StepTrackerUpdate(
+                totalSteps = 0,
+                mode = if (hasActivityPerm) StepSensorMode.HARDWARE_DETECTOR else StepSensorMode.MOTION_GAIT_FALLBACK,
+            )
         )
     }
     var unlockedTriggered by remember { mutableStateOf(false) }
 
     val tracker = remember {
-        StepChallengeTracker(context) { steps ->
-            currentSteps = steps
+        StepChallengeTracker(context) { update ->
+            trackerState = update
         }
-    }
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasActivityPerm = granted
-        tracker.start(useHardwareFirst = granted)
     }
 
     DisposableEffect(Unit) {
@@ -149,8 +147,8 @@ private fun WalkStepsChallengePanel(
         onDispose { tracker.stop() }
     }
 
-    LaunchedEffect(currentSteps, targetSteps) {
-        if (currentSteps >= targetSteps && !unlockedTriggered) {
+    LaunchedEffect(trackerState.totalSteps, targetSteps) {
+        if (trackerState.totalSteps >= targetSteps && !unlockedTriggered) {
             unlockedTriggered = true
             tracker.stop()
             onUnlocked()
@@ -158,7 +156,7 @@ private fun WalkStepsChallengePanel(
     }
 
     val progress by animateFloatAsState(
-        targetValue = (currentSteps.toFloat() / targetSteps.coerceAtLeast(1)).coerceIn(0f, 1f),
+        targetValue = (trackerState.totalSteps.toFloat() / targetSteps.coerceAtLeast(1)).coerceIn(0f, 1f),
         animationSpec = tween(250),
         label = "step_progress",
     )
@@ -186,13 +184,13 @@ private fun WalkStepsChallengePanel(
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Get up and walk until the counter hits your target. Unlocks automatically.",
+            text = "Real rhythmic walking only — hand twists and shakes are rejected.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Box(
             contentAlignment = Alignment.Center,
@@ -217,7 +215,7 @@ private fun WalkStepsChallengePanel(
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "$currentSteps",
+                    text = "${trackerState.totalSteps}",
                     style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -229,36 +227,60 @@ private fun WalkStepsChallengePanel(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        val sensorModeText = when {
-            hasActivityPerm && tracker.hasHardwareStepSensor -> "Using hardware step counter"
-            else -> "Using accelerometer motion fallback"
-        }
-        Surface(
-            shape = RoundedCornerShape(99.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Text(
-                text = sensorModeText,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        if (trackerState.pendingGaitSteps > 0) {
+            Spacer(modifier = Modifier.height(12.dp))
+            LinearProgressIndicator(
+                progress = { trackerState.pendingGaitSteps.toFloat() / StepChallengeTracker.GAIT_LOCK_THRESHOLD },
+                modifier = Modifier
+                    .fillMaxWidth(0.75f)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(99.dp)),
             )
         }
 
-        if (!hasActivityPerm && tracker.hasHardwareStepSensor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = {
-                    permissionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                },
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("focus_grant_activity_perm"),
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (trackerState.warningActive) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text("Enable Hardware Step Counter")
+                Text(
+                    text = trackerState.statusHint,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = if (trackerState.warningActive) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = trackerState.mode.label,
+                    style = MonoTimeStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
+        }
+
+        if (!hasActivityPerm && tracker.hasHardwareStepSensor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Tip: Enable Physical Activity in Settings or Focus before starting your next session for hardware step sensor tracking.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

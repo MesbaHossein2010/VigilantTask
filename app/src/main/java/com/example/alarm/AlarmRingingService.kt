@@ -132,6 +132,10 @@ class AlarmRingingService : Service() {
             val dismissMode = task?.customDismissModeName ?: settings.dismissMode.name
             val startedAt = System.currentTimeMillis()
 
+            // Test Alarm always mirrors full real alarm lockdown so users can verify lock behavior
+            val effectiveStrictGuard = if (isTest) true else settings.strictAlarmGuard
+            val effectivePinScreen = if (isTest) true else settings.pinScreenOnAlarm
+
             val state = RingingAlarmState(
                 taskId = taskId,
                 title = title,
@@ -154,14 +158,14 @@ class AlarmRingingService : Service() {
                 snoozePresets = settings.snoozePresets,
                 defaultSnoozeMinutes = settings.defaultSnoozeMinutes,
                 keepScreenOn = settings.keepScreenOn,
-                strictAlarmGuard = settings.strictAlarmGuard,
-                pinScreenOnAlarm = settings.pinScreenOnAlarm,
+                strictAlarmGuard = effectiveStrictGuard,
+                pinScreenOnAlarm = effectivePinScreen,
             )
             _ringingState.value = state
             com.example.guard.VigilGuardBridge.setAlarmRinging(
                 this@AlarmRingingService,
                 active = true,
-                strict = settings.strictAlarmGuard,
+                strict = effectiveStrictGuard,
             )
 
             // Update foreground notification with real title and default snooze duration
@@ -400,7 +404,7 @@ class AlarmRingingService : Service() {
         val state = _ringingState.value ?: return
         if (!state.strictAlarmGuard) return
         scope.launch {
-            delay(350L)
+            delay(180L)
             val current = _ringingState.value ?: return@launch
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
             val notif = VigilNotificationHelper.buildRingingAlarmNotification(

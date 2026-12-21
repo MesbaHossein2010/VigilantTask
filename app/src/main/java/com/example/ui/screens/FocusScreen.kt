@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,9 +71,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.local.FocusLimits
 import com.example.data.local.FocusMode
 import com.example.data.local.FocusSessionState
 import com.example.data.local.FocusStats
@@ -99,10 +106,30 @@ fun FocusScreen(
     var accessibilityEnabled by remember {
         mutableStateOf(VigilGuardBridge.isAccessibilityServiceEnabled(context))
     }
+    var activityRecognitionGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACTIVITY_RECOGNITION,
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val activityPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        activityRecognitionGranted = granted
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 accessibilityEnabled = VigilGuardBridge.isAccessibilityServiceEnabled(context)
+                activityRecognitionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.ACTIVITY_RECOGNITION,
+                    ) == PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -120,13 +147,13 @@ fun FocusScreen(
     var blockSettingsDuringFocus by remember { mutableStateOf(focusSession.blockSettingsDuringFocus) }
 
     var selectedChallenge by remember { mutableStateOf(focusSession.challengeType) }
-    var stepTarget by remember { mutableIntStateOf(focusSession.stepTarget.coerceIn(50, 500)) }
-    var mathCount by remember { mutableIntStateOf(focusSession.mathProblemCount.coerceIn(3, 15)) }
+    var stepTarget by remember { mutableIntStateOf(focusSession.stepTarget.coerceIn(FocusLimits.MIN_STEPS, FocusLimits.MAX_STEPS)) }
+    var mathCount by remember { mutableIntStateOf(focusSession.mathProblemCount.coerceIn(FocusLimits.MIN_MATH_PROBLEMS, FocusLimits.MAX_MATH_PROBLEMS)) }
     var mathDifficulty by remember { mutableStateOf(focusSession.mathDifficulty) }
-    var photoCountTarget by remember { mutableIntStateOf(focusSession.photoCountTarget.coerceIn(1, 3)) }
-    var photoMinBrightness by remember { mutableIntStateOf(focusSession.photoMinBrightnessPct.coerceIn(30, 75)) }
-    var photoMinDetail by remember { mutableIntStateOf(focusSession.photoMinDetailPct.coerceIn(10, 40)) }
-    var pledgeSentences by remember { mutableIntStateOf(focusSession.pledgeSentenceCount.coerceIn(2, 5)) }
+    var photoCountTarget by remember { mutableIntStateOf(focusSession.photoCountTarget.coerceIn(1, 4)) }
+    var photoMinBrightness by remember { mutableIntStateOf(focusSession.photoMinBrightnessPct.coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS)) }
+    var photoMinDetail by remember { mutableIntStateOf(focusSession.photoMinDetailPct.coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL)) }
+    var pledgeSentences by remember { mutableIntStateOf(focusSession.pledgeSentenceCount.coerceIn(FocusLimits.MIN_PLEDGE_SENTENCES, FocusLimits.MAX_PLEDGE_SENTENCES)) }
     var customPledgeText by remember { mutableStateOf(focusSession.customPledgeText) }
     var strictPledgeReset by remember { mutableStateOf(focusSession.strictPledgeResetOnTypo) }
 
@@ -286,6 +313,86 @@ fun FocusScreen(
                                 style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
                                 color = okColor,
                             )
+                        }
+                    }
+                }
+            }
+
+            // Hardware Step Sensor permission card (must be granted BEFORE pinning!)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                item {
+                    val okColor = VigilThemeTokens.colors.success
+                    val warnColor = VigilThemeTokens.colors.medium
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (activityRecognitionGranted) okColor.copy(alpha = 0.10f) else warnColor.copy(alpha = 0.10f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (activityRecognitionGranted) okColor.copy(alpha = 0.4f) else warnColor.copy(alpha = 0.45f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .background(
+                                        color = if (activityRecognitionGranted) okColor.copy(alpha = 0.2f) else warnColor.copy(alpha = 0.2f),
+                                        shape = CircleShape,
+                                    ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.DirectionsWalk,
+                                    contentDescription = null,
+                                    tint = if (activityRecognitionGranted) okColor else warnColor,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (activityRecognitionGranted) {
+                                        "Hardware Step Sensor Ready"
+                                    } else {
+                                        "Enable Hardware Step Sensor"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = if (activityRecognitionGranted) {
+                                        "Anti-cheat DSP step detection is active for Walk Steps challenges."
+                                    } else {
+                                        "Grant Physical Activity here before starting — it can't be enabled while pinned."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (!activityRecognitionGranted) {
+                                Button(
+                                    onClick = {
+                                        activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = warnColor),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("focus_enable_step_sensor_button"),
+                                ) {
+                                    Text("Allow")
+                                }
+                            } else {
+                                Text(
+                                    text = "ON",
+                                    style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
+                                    color = okColor,
+                                )
+                            }
                         }
                     }
                 }
@@ -832,17 +939,17 @@ private fun HardChallengeCard(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Target steps", style = MaterialTheme.typography.titleSmall)
+                            Text("Target steps (min 100)", style = MaterialTheme.typography.titleSmall)
                             Text("$stepTarget steps", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
                         }
                         Slider(
                             value = stepTarget.toFloat(),
-                            onValueChange = { onStepTargetChange((it / 25f).roundToInt() * 25) },
-                            valueRange = 50f..500f,
+                            onValueChange = { onStepTargetChange(((it / 25f).roundToInt() * 25).coerceIn(FocusLimits.MIN_STEPS, FocusLimits.MAX_STEPS)) },
+                            valueRange = FocusLimits.MIN_STEPS.toFloat()..FocusLimits.MAX_STEPS.toFloat(),
                             modifier = Modifier.testTag("focus_steps_slider"),
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(100, 150, 250, 400, 500).forEach { count ->
+                            listOf(100, 150, 250, 400, 600).forEach { count ->
                                 FilterChip(
                                     selected = stepTarget == count,
                                     onClick = { onStepTargetChange(count) },
@@ -857,7 +964,7 @@ private fun HardChallengeCard(
                         Text("Distinct daylight photos required", style = MaterialTheme.typography.titleSmall)
                         Spacer(modifier = Modifier.height(6.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1, 2, 3).forEach { count ->
+                            listOf(1, 2, 3, 4).forEach { count ->
                                 FilterChip(
                                     selected = photoCountTarget == count,
                                     onClick = { onPhotoCountChange(count) },
@@ -872,8 +979,8 @@ private fun HardChallengeCard(
                         }
                         Slider(
                             value = photoMinBrightness.toFloat(),
-                            onValueChange = { onPhotoBrightnessChange(it.roundToInt().coerceIn(30, 75)) },
-                            valueRange = 30f..75f,
+                            onValueChange = { onPhotoBrightnessChange(it.roundToInt().coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS)) },
+                            valueRange = FocusLimits.MIN_PHOTO_BRIGHTNESS.toFloat()..FocusLimits.MAX_PHOTO_BRIGHTNESS.toFloat(),
                         )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Min color/scene detail", style = MaterialTheme.typography.labelLarge)
@@ -881,8 +988,8 @@ private fun HardChallengeCard(
                         }
                         Slider(
                             value = photoMinDetail.toFloat(),
-                            onValueChange = { onPhotoDetailChange(it.roundToInt().coerceIn(10, 40)) },
-                            valueRange = 10f..40f,
+                            onValueChange = { onPhotoDetailChange(it.roundToInt().coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL)) },
+                            valueRange = FocusLimits.MIN_PHOTO_DETAIL.toFloat()..FocusLimits.MAX_PHOTO_DETAIL.toFloat(),
                         )
                     }
 
@@ -905,16 +1012,16 @@ private fun HardChallengeCard(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Consecutive streak needed", style = MaterialTheme.typography.titleSmall)
+                            Text("Consecutive streak (min 5)", style = MaterialTheme.typography.titleSmall)
                             Text("$mathCount in a row", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
                         }
                         Slider(
                             value = mathCount.toFloat(),
-                            onValueChange = { onMathCountChange(it.roundToInt().coerceIn(3, 15)) },
-                            valueRange = 3f..15f,
+                            onValueChange = { onMathCountChange(it.roundToInt().coerceIn(FocusLimits.MIN_MATH_PROBLEMS, FocusLimits.MAX_MATH_PROBLEMS)) },
+                            valueRange = FocusLimits.MIN_MATH_PROBLEMS.toFloat()..FocusLimits.MAX_MATH_PROBLEMS.toFloat(),
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(3, 5, 8, 10, 15).forEach { count ->
+                            listOf(5, 8, 10, 15, 20).forEach { count ->
                                 FilterChip(
                                     selected = mathCount == count,
                                     onClick = { onMathCountChange(count) },
@@ -926,10 +1033,10 @@ private fun HardChallengeCard(
                     }
 
                     UnlockChallengeType.TYPING_PLEDGE -> {
-                        Text("Pledge length", style = MaterialTheme.typography.titleSmall)
+                        Text("Pledge length (min 3 sentences)", style = MaterialTheme.typography.titleSmall)
                         Spacer(modifier = Modifier.height(6.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(2, 3, 4, 5).forEach { count ->
+                            listOf(3, 4, 5).forEach { count ->
                                 FilterChip(
                                     selected = customPledgeText.isBlank() && pledgeSentences == count,
                                     onClick = {
@@ -943,8 +1050,8 @@ private fun HardChallengeCard(
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = customPledgeText,
-                            onValueChange = { onCustomPledgeChange(it.take(500)) },
-                            label = { Text("Custom pledge (optional, ≥40 chars)") },
+                            onValueChange = { onCustomPledgeChange(it.take(600)) },
+                            label = { Text("Custom pledge (optional, ≥${FocusLimits.MIN_CUSTOM_PLEDGE_CHARS} chars)") },
                             minLines = 2,
                             modifier = Modifier.fillMaxWidth(),
                         )

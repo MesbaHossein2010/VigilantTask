@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -98,10 +102,29 @@ fun SettingsScreen(
     var accessibilityEnabled by remember {
         mutableStateOf(com.example.guard.VigilGuardBridge.isAccessibilityServiceEnabled(context))
     }
+    var activityGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACTIVITY_RECOGNITION,
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val activityPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        activityGranted = granted
+    }
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 accessibilityEnabled = com.example.guard.VigilGuardBridge.isAccessibilityServiceEnabled(context)
+                activityGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.ACTIVITY_RECOGNITION,
+                    ) == PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -201,14 +224,25 @@ fun SettingsScreen(
                     description = "Makes ringing alarms non-exitable & blocks distracting apps during Focus Lock",
                     onFix = { showAccessibilityDialog = true },
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DiagnosticRow(
+                        label = "Physical Activity (Steps)",
+                        isGranted = activityGranted,
+                        description = "Enables accurate hardware step sensor for Focus Walk Steps unlock challenges",
+                        onFix = {
+                            activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                        },
+                    )
+                }
                 Text(
-                    text = "Tip: Even if you swipe Vigil from Recents, exact alarms still fire via Android's AlarmClock scheduler. Set Battery to Unrestricted and disable \"Pause app activity if unused\" in App Info for peak reliability.",
+                    text = "Tip: Test Alarm always runs full real alarm lockdown (Back/Home/Recents guard + Screen Pinning) so you can verify your lock setup before relying on a real alarm.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onTestAlarm, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                        Text("Test Alarm", maxLines = 1)
+                        Text("Test Alarm Lock", maxLines = 1)
                     }
                     OutlinedButton(onClick = onTestPersistent, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
                         Text("Test Pin", maxLines = 1)

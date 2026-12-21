@@ -41,22 +41,22 @@ enum class UnlockChallengeType(
     WALK_STEPS(
         label = "Walk Steps",
         shortLabel = "Steps",
-        description = "Walk 50–500 real steps tracked by your motion sensor. Hard to fake, forces movement.",
+        description = "Walk 100–600 real verified steps. Twists & shakes are rejected by the gait tracker.",
     ),
     OUTDOOR_PHOTO(
         label = "Outdoor / Daylight Photos",
         shortLabel = "Photos",
-        description = "Take 1–3 real bright photos verified for daylight luminance and scene texture.",
+        description = "Take 1–4 distinct bright photos verified for daylight luminance and scene texture.",
     ),
     MATH_GAUNTLET(
         label = "Math Gauntlet",
         shortLabel = "Math",
-        description = "Solve 3–15 Hard, Brutal, or Insane arithmetic problems in a row. One mistake resets streak.",
+        description = "Solve 5–20 Hard, Brutal, or Insane problems in a row. One mistake resets streak to 0.",
     ),
     TYPING_PLEDGE(
         label = "Strict Typing Pledge",
         shortLabel = "Pledge",
-        description = "Type a multi-sentence commitment accurately (no paste; optional reset on 3 typos).",
+        description = "Type a 3–5 sentence commitment accurately (no paste; optional reset on 3 typos).",
     );
 
     companion object {
@@ -76,11 +76,11 @@ data class FocusSessionState(
     val blockSettingsDuringFocus: Boolean = true,
     val challengeType: UnlockChallengeType = UnlockChallengeType.WALK_STEPS,
     val stepTarget: Int = 150,
-    val mathProblemCount: Int = 5,
+    val mathProblemCount: Int = 6,
     val mathDifficulty: MathDifficulty = MathDifficulty.HARD,
     val photoCountTarget: Int = 2,
-    val photoMinBrightnessPct: Int = 45,
-    val photoMinDetailPct: Int = 18,
+    val photoMinBrightnessPct: Int = 50,
+    val photoMinDetailPct: Int = 20,
     val pledgeSentenceCount: Int = 3,
     val customPledgeText: String = "",
     val strictPledgeResetOnTypo: Boolean = true,
@@ -97,9 +97,23 @@ data class FocusSessionState(
 
     fun buildTargetPledgeText(): String {
         val custom = customPledgeText.trim()
-        if (custom.length >= 40) return custom
-        return FocusPledges.buildMultiSentencePledge(pledgeSentenceCount)
+        if (custom.length >= FocusLimits.MIN_CUSTOM_PLEDGE_CHARS) return custom
+        return FocusPledges.buildMultiSentencePledge(pledgeSentenceCount.coerceAtLeast(FocusLimits.MIN_PLEDGE_SENTENCES))
     }
+}
+
+object FocusLimits {
+    const val MIN_STEPS = 100
+    const val MAX_STEPS = 600
+    const val MIN_MATH_PROBLEMS = 5
+    const val MAX_MATH_PROBLEMS = 20
+    const val MIN_PHOTO_BRIGHTNESS = 40
+    const val MAX_PHOTO_BRIGHTNESS = 80
+    const val MIN_PHOTO_DETAIL = 14
+    const val MAX_PHOTO_DETAIL = 45
+    const val MIN_PLEDGE_SENTENCES = 3
+    const val MAX_PLEDGE_SENTENCES = 5
+    const val MIN_CUSTOM_PLEDGE_CHARS = 100
 }
 
 data class FocusStats(
@@ -120,5 +134,5 @@ object FocusPledges {
     )
 
     fun buildMultiSentencePledge(count: Int): String =
-        sentences.take(count.coerceIn(1, sentences.size)).joinToString(" ")
+        sentences.take(count.coerceIn(FocusLimits.MIN_PLEDGE_SENTENCES, sentences.size)).joinToString(" ")
 }

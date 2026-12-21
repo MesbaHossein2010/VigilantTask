@@ -148,6 +148,7 @@ class AlarmActivity : ComponentActivity() {
                         state = state,
                         onSnooze = { minutes ->
                             userHandledAlarm = true
+                            com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
                             lifecycleScope.launch {
                                 AlarmRingingService.stop(this@AlarmActivity)
@@ -159,6 +160,7 @@ class AlarmActivity : ComponentActivity() {
                         },
                         onComplete = {
                             userHandledAlarm = true
+                            com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
                             lifecycleScope.launch {
                                 AlarmRingingService.stop(this@AlarmActivity)
@@ -170,6 +172,7 @@ class AlarmActivity : ComponentActivity() {
                         },
                         onDismiss = {
                             userHandledAlarm = true
+                            com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
                             AlarmRingingService.stop(this@AlarmActivity)
                             finish()
@@ -349,7 +352,11 @@ private fun FullScreenAlarmUI(
                 if (state.strictAlarmGuard) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (state.pinScreenOnAlarm) "STRICT LOCK · PINNED UNTIL HANDLED" else "STRICT GUARD · MUST SNOOZE OR DISMISS",
+                        text = when {
+                            state.isTest && state.pinScreenOnAlarm -> "TEST LOCKDOWN · TRY HOME OR RECENTS"
+                            state.pinScreenOnAlarm -> "STRICT LOCK · PINNED UNTIL HANDLED"
+                            else -> "STRICT GUARD · MUST SNOOZE OR DISMISS"
+                        },
                         style = MonoTimeStyle.copy(fontSize = 10.sp),
                         color = priorityColor,
                     )
