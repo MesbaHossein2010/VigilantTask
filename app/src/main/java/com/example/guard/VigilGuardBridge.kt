@@ -12,6 +12,7 @@ import com.example.data.local.FocusSessionState
 /**
  * Synchronous SharedPreferences-backed bridge so VigilGuardAccessibilityService can inspect
  * active Alarm & Focus lock state immediately with zero DataStore latency, even after reboot.
+ * Uses commit() on state transitions to eliminate cross-component race conditions.
  */
 object VigilGuardBridge {
     private const val PREFS_NAME = "vigil_guard_bridge"
@@ -25,6 +26,7 @@ object VigilGuardBridge {
     private const val KEY_CAMERA_BYPASS_UNTIL = "camera_bypass_until"
     private const val KEY_CALL_BYPASS_UNTIL = "call_bypass_until"
     private const val KEY_ACTIVE_ALLOWED_PKG = "active_allowed_pkg"
+    private const val KEY_ALLOWED_GRACE_UNTIL = "allowed_grace_until"
 
     private const val KEY_ALARM_ACTIVE = "alarm_active"
     private const val KEY_ALARM_STRICT = "alarm_strict"
@@ -34,14 +36,21 @@ object VigilGuardBridge {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun syncFocusSession(context: Context, session: FocusSessionState) {
-        prefs(context).edit()
+        val p = prefs(context)
+        val blockedSet = session.blockedPackages.toSet()
+        val currentAllowed = p.getString(KEY_ACTIVE_ALLOWED_PKG, null)
+        val editor = p.edit()
             .putBoolean(KEY_FOCUS_ACTIVE, session.isActive)
             .putLong(KEY_FOCUS_END_MS, session.endTimeMillis)
             .putString(KEY_FOCUS_MODE, session.focusMode.name)
-            .putStringSet(KEY_FOCUS_BLOCKED_PKGS, session.blockedPackages.toSet())
+            .putStringSet(KEY_FOCUS_BLOCKED_PKGS, blockedSet)
             .putBoolean(KEY_FOCUS_BLOCK_SETTINGS, session.blockSettingsDuringFocus)
             .putString(KEY_FOCUS_LABEL, session.label)
-            .apply()
+        if (!session.isActive || (currentAllowed != null && blockedSet.contains(currentAllowed))) {
+            editor.remove(KEY_ACTIVE_ALLOWED_PKG)
+            editor.putLong(KEY_ALLOWED_GRACE_UNTIL, 0L)
+        }
+        editor.commit()
     }
 
     fun clearFocusSession(context: Context) {
@@ -51,56 +60,60 @@ object VigilGuardBridge {
             .putLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
             .putLong(KEY_CALL_BYPASS_UNTIL, 0L)
             .remove(KEY_ACTIVE_ALLOWED_PKG)
-            .apply()
+            .putLong(KEY_ALLOWED_GRACE_UNTIL, 0L)
+            .commit()
     }
 
-    fun setActiveAllowedApp(context: Context, packageName: String) {
+    fun setActiveAllowedApp(context: Context, packageName: String, graceMillis: Long = 1800L) {
+        val graceUntil = System.currentTimeMillis() + graceMillis
         prefs(context).edit()
             .putString(KEY_ACTIVE_ALLOWED_PKG, packageName)
+            .putLong(KEY_ALLOWED_GRACE_UNTIL, graceUntil)
             .commit()
     }
 
     fun clearActiveAllowedApp(context: Context) {
         prefs(context).edit()
             .remove(KEY_ACTIVE_ALLOWED_PKG)
+            .putLong(KEY_ALLOWED_GRACE_UNTIL, 0L)
             .commit()
     }
 
     fun allowTemporaryCameraBypass(context: Context, durationMillis: Long = 120_000L) {
         prefs(context).edit()
             .putLong(KEY_CAMERA_BYPASS_UNTIL, System.currentTimeMillis() + durationMillis)
-            .apply()
+            .commit()
     }
 
     fun clearCameraBypass(context: Context) {
         prefs(context).edit()
             .putLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
-            .apply()
+            .commit()
     }
 
     fun allowTemporaryCallBypass(context: Context, durationMillis: Long = 180_000L) {
         prefs(context).edit()
             .putLong(KEY_CALL_BYPASS_UNTIL, System.currentTimeMillis() + durationMillis)
-            .apply()
+            .commit()
     }
 
     fun clearCallBypass(context: Context) {
         prefs(context).edit()
             .putLong(KEY_CALL_BYPASS_UNTIL, 0L)
-            .apply()
+            .commit()
     }
 
     fun setAlarmRinging(context: Context, active: Boolean, strict: Boolean) {
         prefs(context).edit()
             .putBoolean(KEY_ALARM_ACTIVE, active)
             .putBoolean(KEY_ALARM_STRICT, strict)
-            .apply()
+            .commit()
     }
 
     fun setGuardAlarmSetting(context: Context, enabled: Boolean) {
         prefs(context).edit()
             .putBoolean(KEY_GUARD_ALARM_ENABLED, enabled)
-            .apply()
+            .commit()
     }
 
     data class Snapshot(
@@ -113,9 +126,13 @@ object VigilGuardBridge {
         val cameraBypassActive: Boolean,
         val callBypassActive: Boolean,
         val activeAllowedPackage: String?,
+        val allowedGraceUntilMillis: Long,
         val alarmActive: Boolean,
         val alarmStrict: Boolean,
-    )
+    ) {
+        fun isInAllowedLaunchGrace(nowMillis: Long): Boolean =
+            activeAllowedPackage != null && nowMillis < allowedGraceUntilMillis
+    }
 
     fun readSnapshot(context: Context, nowMillis: Long = System.currentTimeMillis()): Snapshot {
         val p = prefs(context)
@@ -125,16 +142,20 @@ object VigilGuardBridge {
         val bypassUntil = p.getLong(KEY_CAMERA_BYPASS_UNTIL, 0L)
         val callBypassUntil = p.getLong(KEY_CALL_BYPASS_UNTIL, 0L)
         val activeAllowed = p.getString(KEY_ACTIVE_ALLOWED_PKG, null)?.takeIf { it.isNotBlank() }
+        val allowedGraceUntil = p.getLong(KEY_ALLOWED_GRACE_UNTIL, 0L)
         return Snapshot(
             focusActive = focusStillActive,
             focusEndMillis = focusEnd,
-            focusMode = FocusMode.fromName(p.getString(KEY_FOCUS_MODE, FocusMode.STRICT_LOCKDOWN.name) ?: FocusMode.STRICT_LOCKDOWN.name),
+            focusMode = FocusMode.fromName(
+                p.getString(KEY_FOCUS_MODE, FocusMode.STRICT_LOCKDOWN.name) ?: FocusMode.STRICT_LOCKDOWN.name
+            ),
             blockedPackages = p.getStringSet(KEY_FOCUS_BLOCKED_PKGS, emptySet())?.toSet() ?: emptySet(),
             blockSettingsDuringFocus = p.getBoolean(KEY_FOCUS_BLOCK_SETTINGS, true),
             focusLabel = p.getString(KEY_FOCUS_LABEL, "Deep Focus") ?: "Deep Focus",
             cameraBypassActive = bypassUntil > nowMillis,
             callBypassActive = callBypassUntil > nowMillis,
             activeAllowedPackage = activeAllowed,
+            allowedGraceUntilMillis = allowedGraceUntil,
             alarmActive = p.getBoolean(KEY_ALARM_ACTIVE, false),
             alarmStrict = p.getBoolean(KEY_ALARM_STRICT, true) || p.getBoolean(KEY_GUARD_ALARM_ENABLED, true),
         )

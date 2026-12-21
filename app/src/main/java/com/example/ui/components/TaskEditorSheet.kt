@@ -175,25 +175,64 @@ fun TaskEditorContent(
     var showAdvancedAlarm by remember { mutableStateOf(false) }
     var confirmDeleteDialog by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        // Header Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = if (isNew) "New Task" else "Edit Task",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+    val submitTask: () -> Unit = {
+        val safeTitle = title.trim()
+        if (safeTitle.isNotEmpty()) {
+            val entity = TaskEntity(
+                id = initialTask?.id ?: 0L,
+                listId = selectedListId,
+                title = safeTitle,
+                notes = notes.trim(),
+                priorityLevel = priority.level,
+                isStarred = isStarred,
+                isCompleted = initialTask?.isCompleted ?: false,
+                completedAt = initialTask?.completedAt,
+                dueTimeMillis = dueTimeMillis,
+                hasExactTime = hasExactTime,
+                deliveryModeName = deliveryMode.name,
+                preRemindersCsv = preReminders.distinct().sortedDescending().joinToString(","),
+                soundKey = soundKey,
+                customSoundUri = customSoundUri,
+                customSoundLabel = customSoundLabel,
+                customAlarmTimeoutSec = customTimeoutSec,
+                customDismissModeName = customDismissModeName,
+                recurrenceName = recurrence.name,
+                recurrenceIntervalDays = recurrenceIntervalDays,
+                snoozedUntilMillis = null,
+                snoozeCount = 0,
+                createdAt = initialTask?.createdAt ?: System.currentTimeMillis(),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            onSave(entity, subtasks.toList())
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        // Sticky Floating Top Action Bar — always reachable without scrolling
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close editor",
+                    )
+                }
+                Text(
+                    text = if (isNew) "New Task" else "Edit Task",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(onClick = { isStarred = !isStarred }) {
                     Icon(
                         imageVector = if (isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
@@ -215,15 +254,42 @@ fun TaskEditorContent(
                         )
                     }
                 }
-                IconButton(onClick = onClose) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Button(
+                    onClick = submitTask,
+                    enabled = title.isNotBlank(),
+                    shape = RoundedCornerShape(99.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("editor_save_button"),
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close editor",
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isNew) "Create" else "Save",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     )
                 }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
         // Title & Notes
         OutlinedTextField(
             value = title,
@@ -693,7 +759,6 @@ fun TaskEditorContent(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Action Buttons
         if (!isNew && deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
             OutlinedButton(
                 onClick = { onTestAlarm(initialTask!!.id) },
@@ -706,54 +771,8 @@ fun TaskEditorContent(
             }
         }
 
-        Button(
-            onClick = {
-                val safeTitle = title.trim()
-                if (safeTitle.isEmpty()) return@Button
-                val entity = TaskEntity(
-                    id = initialTask?.id ?: 0L,
-                    listId = selectedListId,
-                    title = safeTitle,
-                    notes = notes.trim(),
-                    priorityLevel = priority.level,
-                    isStarred = isStarred,
-                    isCompleted = initialTask?.isCompleted ?: false,
-                    completedAt = initialTask?.completedAt,
-                    dueTimeMillis = dueTimeMillis,
-                    hasExactTime = hasExactTime,
-                    deliveryModeName = deliveryMode.name,
-                    preRemindersCsv = preReminders.distinct().sortedDescending().joinToString(","),
-                    soundKey = soundKey,
-                    customSoundUri = customSoundUri,
-                    customSoundLabel = customSoundLabel,
-                    customAlarmTimeoutSec = customTimeoutSec,
-                    customDismissModeName = customDismissModeName,
-                    recurrenceName = recurrence.name,
-                    recurrenceIntervalDays = recurrenceIntervalDays,
-                    snoozedUntilMillis = null,
-                    snoozeCount = 0,
-                    createdAt = initialTask?.createdAt ?: System.currentTimeMillis(),
-                )
-                onSave(entity, subtasks.toList())
-            },
-            enabled = title.isNotBlank(),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("editor_save_button"),
-        ) {
-            Text(
-                text = if (isNew) "Create Task" else "Save Changes",
-                style = MaterialTheme.typography.titleMedium,
-            )
+        Spacer(modifier = Modifier.height(28.dp))
         }
-
-        Spacer(modifier = Modifier.height(24.dp))
     }
 
     if (showDatePicker) {

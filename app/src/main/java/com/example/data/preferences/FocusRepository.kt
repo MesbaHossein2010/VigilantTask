@@ -103,6 +103,7 @@ class FocusRepository(private val context: Context) {
         val current = getSession()
         if (current.isActive) {
             VigilGuardBridge.syncFocusSession(context, current.copy(blockedPackages = packages))
+            com.example.guard.VigilGuardAccessibilityService.notifyStateChanged()
         }
     }
 
@@ -146,12 +147,14 @@ class FocusRepository(private val context: Context) {
             p[Keys.STRICT_GUARD] = state.strictGuard
         }
         VigilGuardBridge.syncFocusSession(context, state)
+        com.example.guard.VigilGuardAccessibilityService.notifyStateChanged()
         return state
     }
 
     suspend fun finishSession(completedNaturally: Boolean) {
         val current = getSession()
         VigilGuardBridge.clearFocusSession(context)
+        com.example.guard.VigilGuardAccessibilityService.onFocusSessionStopped()
         if (!current.isActive) return
         val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val todayKey = dayFmt.format(Date())

@@ -11,8 +11,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,36 +21,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
-import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Calculate
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -79,8 +65,6 @@ import com.example.data.local.FocusLimits
 import com.example.data.local.FocusMode
 import com.example.data.local.FocusSessionState
 import com.example.data.local.FocusStats
-import com.example.data.local.MathDifficulty
-import com.example.data.local.UnlockChallengeType
 import com.example.focus.formatCountdown
 import com.example.guard.VigilGuardBridge
 import com.example.ui.components.AccessibilityDisclosureDialog
@@ -88,9 +72,14 @@ import com.example.ui.components.BlockedAppsPickerSheet
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+internal enum class FocusSectionTab(val label: String, val icon: ImageVector) {
+    SESSION("Session", Icons.Rounded.Timer),
+    APPS("Apps", Icons.Rounded.Apps),
+    UNLOCK("Unlock", Icons.Rounded.Shield),
+    SHIELD("Guard", Icons.Rounded.VerifiedUser),
+}
+
 @Composable
 fun FocusScreen(
     focusSession: FocusSessionState,
@@ -102,6 +91,7 @@ fun FocusScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val semantic = VigilThemeTokens.colors
 
     var accessibilityEnabled by remember {
         mutableStateOf(VigilGuardBridge.isAccessibilityServiceEnabled(context))
@@ -136,6 +126,7 @@ fun FocusScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var activeTab by remember { mutableStateOf(FocusSectionTab.SESSION) }
     var showAccessibilityDialog by remember { mutableStateOf(false) }
     var promptBeforeStart by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
@@ -175,8 +166,6 @@ fun FocusScreen(
     }
 
     val isCurrentlyActive = focusSession.isActive && focusSession.endTimeMillis > nowMillis
-    val durationPresets = listOf(15, 25, 45, 60, 90, 120, 180)
-    val labelPresets = listOf("Deep Study", "Work Sprint", "Exam Prep", "No Social")
 
     val buildConfig: () -> FocusSessionState = {
         FocusSessionState(
@@ -201,55 +190,219 @@ fun FocusScreen(
         )
     }
 
-    Box(
+    val triggerStart: () -> Unit = {
+        if (!accessibilityEnabled) {
+            promptBeforeStart = true
+            showAccessibilityDialog = true
+        } else if (focusMode == FocusMode.BLOCK_SELECTED_APPS && blockedPackages.isEmpty()) {
+            activeTab = FocusSectionTab.APPS
+            showAppPicker = true
+        } else {
+            onStartFocus(buildConfig())
+        }
+    }
+
+    Column(
         modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        // Sticky Floating Top Header with always-visible Start / Restart button
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            // Header
-            item {
-                Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "FOCUS LOCK",
+                            style = MonoTimeStyle,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                        val guardOk = accessibilityEnabled
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = if (guardOk) semantic.success.copy(alpha = 0.14f) else semantic.high.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .clickable {
+                                    if (!guardOk) {
+                                        promptBeforeStart = false
+                                        showAccessibilityDialog = true
+                                    } else {
+                                        activeTab = FocusSectionTab.SHIELD
+                                    }
+                                },
+                        ) {
+                            Text(
+                                text = if (guardOk) "Guard ON" else "Guard OFF",
+                                style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
+                                color = if (guardOk) semantic.success else semantic.high,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     Text(
-                        text = "FOCUS LOCK",
-                        style = MonoTimeStyle,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Stay On Task",
-                        style = MaterialTheme.typography.displaySmall,
+                        text = "Focus",
+                        style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Button(
+                    onClick = triggerStart,
+                    shape = RoundedCornerShape(99.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("focus_start_button"),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Lock out distractions with Accessibility Guard. Leaving early requires passing your preselected hard challenge.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (isCurrentlyActive) "Restart" else "Start",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     )
                 }
             }
+        }
 
-            // Accessibility Guard live status card
-            item {
-                val okColor = VigilThemeTokens.colors.success
-                val warnColor = VigilThemeTokens.colors.high
+        // Clean Segmented Category Tabs — always pinned beneath header
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FocusSectionTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    Surface(
+                        onClick = { activeTab = tab },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("focus_tab_${tab.name.lowercase()}"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Scrollable body for the selected category tab only
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .widthIn(max = 720.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (!accessibilityEnabled) {
+                val warnColor = semantic.high
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (accessibilityEnabled) {
-                        okColor.copy(alpha = 0.12f)
-                    } else {
-                        warnColor.copy(alpha = 0.12f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (accessibilityEnabled) okColor.copy(alpha = 0.45f) else warnColor.copy(alpha = 0.5f),
-                    ),
+                    shape = RoundedCornerShape(18.dp),
+                    color = warnColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, warnColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(warnColor.copy(alpha = 0.2f), CircleShape),
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = warnColor, modifier = Modifier.size(20.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Enable Accessibility Guard",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            )
+                            Text(
+                                text = "Needed for the instant Focus Shield that stops app & Home escapes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                promptBeforeStart = false
+                                showAccessibilityDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = warnColor),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("focus_enable_accessibility_button"),
+                        ) {
+                            Text("Enable")
+                        }
+                    }
+                }
+            }
+
+            if (isCurrentlyActive) {
+                val accent = MaterialTheme.colorScheme.secondary
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -257,197 +410,16 @@ fun FocusScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .background(
-                                    color = if (accessibilityEnabled) okColor.copy(alpha = 0.2f) else warnColor.copy(alpha = 0.2f),
-                                    shape = CircleShape,
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = if (accessibilityEnabled) Icons.Rounded.AccessibilityNew else Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = if (accessibilityEnabled) okColor else warnColor,
-                            )
-                        }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (accessibilityEnabled) {
-                                    "Accessibility Guard Active"
-                                } else {
-                                    "Enable Accessibility Guard"
-                                },
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = if (accessibilityEnabled) {
-                                    "Blocking apps during Focus & locking ringing alarms on screen."
-                                } else {
-                                    "Required to block distracting apps & keep Focus/Alarms non-exitable."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (!accessibilityEnabled) {
-                            Button(
-                                onClick = {
-                                    promptBeforeStart = false
-                                    showAccessibilityDialog = true
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = warnColor),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("focus_enable_accessibility_button"),
-                            ) {
-                                Text("Enable")
-                            }
-                        } else {
-                            Text(
-                                text = "ON",
-                                style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
-                                color = okColor,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Hardware Step Sensor permission card (must be granted BEFORE pinning!)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                item {
-                    val okColor = VigilThemeTokens.colors.success
-                    val warnColor = VigilThemeTokens.colors.medium
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (activityRecognitionGranted) okColor.copy(alpha = 0.10f) else warnColor.copy(alpha = 0.10f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (activityRecognitionGranted) okColor.copy(alpha = 0.4f) else warnColor.copy(alpha = 0.45f),
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .background(
-                                        color = if (activityRecognitionGranted) okColor.copy(alpha = 0.2f) else warnColor.copy(alpha = 0.2f),
-                                        shape = CircleShape,
-                                    ),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.DirectionsWalk,
-                                    contentDescription = null,
-                                    tint = if (activityRecognitionGranted) okColor else warnColor,
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (activityRecognitionGranted) {
-                                        "Hardware Step Sensor Ready"
-                                    } else {
-                                        "Enable Hardware Step Sensor"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = if (activityRecognitionGranted) {
-                                        "Anti-cheat DSP step detection is active for Walk Steps challenges."
-                                    } else {
-                                        "Grant Physical Activity here before starting — it can't be enabled while pinned."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (!activityRecognitionGranted) {
-                                Button(
-                                    onClick = {
-                                        activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = warnColor),
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("focus_enable_step_sensor_button"),
-                                ) {
-                                    Text("Allow")
-                                }
-                            } else {
-                                Text(
-                                    text = "ON",
-                                    style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
-                                    color = okColor,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Stats row
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    FocusStatCard(
-                        icon = Icons.Rounded.Verified,
-                        value = "${focusStats.completedSessions}",
-                        label = "Completed",
-                        modifier = Modifier.weight(1f),
-                    )
-                    val hrs = focusStats.totalFocusedMinutes / 60
-                    val mins = focusStats.totalFocusedMinutes % 60
-                    val focusedText = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
-                    FocusStatCard(
-                        icon = Icons.Rounded.Schedule,
-                        value = focusedText,
-                        label = "Focused",
-                        modifier = Modifier.weight(1f),
-                    )
-                    FocusStatCard(
-                        icon = Icons.Rounded.LocalFireDepartment,
-                        value = "${focusStats.currentStreakDays}d",
-                        label = "Streak",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            // Active session banner
-            if (isCurrentlyActive) {
-                item {
-                    val accent = MaterialTheme.colorScheme.secondary
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = "ACTIVE · ${focusSession.label.uppercase()}",
@@ -455,343 +427,98 @@ fun FocusScreen(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = formatCountdown(focusSession.remainingMillis(nowMillis)),
-                                style = MaterialTheme.typography.displayMedium,
+                                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
-                            Text(
-                                text = "${focusSession.focusMode.label} · Unlock: ${focusSession.challengeType.label}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = onResumeActiveSession,
-                                colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("focus_return_active_button"),
-                            ) {
-                                Text("Return to Locked Session")
-                            }
                         }
-                    }
-                }
-            }
-
-            // Focus Mode & Blocked Apps Card
-            item {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "BLOCKING MODE",
-                            style = MonoTimeStyle,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-
-                        FocusMode.entries.forEach { mode ->
-                            val selected = focusMode == mode
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                border = BorderStroke(
-                                    if (selected) 1.5.dp else 1.dp,
-                                    if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable { focusMode = mode }
-                                    .testTag("focus_mode_${mode.name.lowercase()}"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = mode.label,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        )
-                                        Text(
-                                            text = mode.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                        contentDescription = null,
-                                        tint = if (selected) VigilThemeTokens.colors.success else MaterialTheme.colorScheme.outline,
-                                    )
-                                }
-                            }
-                        }
-
-                        if (focusMode == FocusMode.BLOCK_SELECTED_APPS) {
-                            OutlinedButton(
-                                onClick = { showAppPicker = true },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("focus_pick_blocked_apps_button"),
-                            ) {
-                                Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    if (blockedPackages.isEmpty()) "Choose Distracting Apps to Block"
-                                    else "Manage Blocked Apps (${blockedPackages.size} selected)"
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Anti-Cheat Settings Shield", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Blocks Android Settings during Focus so Accessibility can't be turned off to cheat.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = blockSettingsDuringFocus,
-                                onCheckedChange = { blockSettingsDuringFocus = it },
-                                modifier = Modifier.testTag("focus_settings_shield_switch"),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Session Timer Builder
-            item {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Text(
-                            text = "SESSION TIMER",
-                            style = MonoTimeStyle,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        OutlinedTextField(
-                            value = sessionLabel,
-                            onValueChange = { sessionLabel = it.take(40) },
-                            label = { Text("Focus label") },
-                            singleLine = true,
+                        Button(
+                            onClick = onResumeActiveSession,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("focus_label_input"),
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                .height(48.dp)
+                                .testTag("focus_return_active_button"),
                         ) {
-                            labelPresets.forEach { preset ->
-                                FilterChip(
-                                    selected = sessionLabel == preset,
-                                    onClick = { sessionLabel = preset },
-                                    label = { Text(preset) },
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Duration", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = if (durationMinutes >= 60) {
-                                    val h = durationMinutes / 60
-                                    val m = durationMinutes % 60
-                                    if (m == 0) "${h}h" else "${h}h ${m}m"
-                                } else "$durationMinutes min",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
-                        }
-                        Slider(
-                            value = durationMinutes.toFloat(),
-                            onValueChange = { durationMinutes = it.roundToInt().coerceIn(5, 240) },
-                            valueRange = 5f..240f,
-                            modifier = Modifier.testTag("focus_duration_slider"),
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            durationPresets.forEach { min ->
-                                FilterChip(
-                                    selected = durationMinutes == min,
-                                    onClick = { durationMinutes = min },
-                                    label = { Text(if (min >= 60) "${min / 60}h" else "${min}m") },
-                                    modifier = Modifier.testTag("focus_preset_${min}m"),
-                                )
-                            }
+                            Text("Resume")
                         }
                     }
                 }
             }
 
-            // Customizable Hard Unlock Challenges
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "PRESELECTED HARD UNLOCK CHALLENGE",
-                        style = MonoTimeStyle,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                    Text(
-                        text = "Pick ONE challenge below and customize how hard it should be. You can't change it after starting.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
+            when (activeTab) {
+                FocusSectionTab.SESSION -> FocusSessionTabContent(
+                    sessionLabel = sessionLabel,
+                    durationMinutes = durationMinutes,
+                    focusMode = focusMode,
+                    blockedCount = blockedPackages.size,
+                    selectedChallenge = selectedChallenge,
+                    stepTarget = stepTarget,
+                    mathCount = mathCount,
+                    mathDifficulty = mathDifficulty,
+                    photoCountTarget = photoCountTarget,
+                    pledgeSentences = pledgeSentences,
+                    focusStats = focusStats,
+                    onLabelChange = { sessionLabel = it },
+                    onDurationChange = { durationMinutes = it },
+                    onJumpToTab = { activeTab = it },
+                )
 
-                    UnlockChallengeType.entries.forEach { challenge ->
-                        val selected = selectedChallenge == challenge
-                        HardChallengeCard(
-                            challenge = challenge,
-                            selected = selected,
-                            stepTarget = stepTarget,
-                            mathCount = mathCount,
-                            mathDifficulty = mathDifficulty,
-                            photoCountTarget = photoCountTarget,
-                            photoMinBrightness = photoMinBrightness,
-                            photoMinDetail = photoMinDetail,
-                            pledgeSentences = pledgeSentences,
-                            customPledgeText = customPledgeText,
-                            strictPledgeReset = strictPledgeReset,
-                            onSelect = { selectedChallenge = challenge },
-                            onStepTargetChange = { stepTarget = it },
-                            onMathCountChange = { mathCount = it },
-                            onMathDifficultyChange = { mathDifficulty = it },
-                            onPhotoCountChange = { photoCountTarget = it },
-                            onPhotoBrightnessChange = { photoMinBrightness = it },
-                            onPhotoDetailChange = { photoMinDetail = it },
-                            onPledgeSentencesChange = { pledgeSentences = it },
-                            onCustomPledgeChange = { customPledgeText = it },
-                            onStrictPledgeResetChange = { strictPledgeReset = it },
-                        )
-                    }
-                }
-            }
+                FocusSectionTab.APPS -> FocusAppsTabContent(
+                    focusMode = focusMode,
+                    blockedPackages = blockedPackages,
+                    blockSettingsDuringFocus = blockSettingsDuringFocus,
+                    onSelectMode = { focusMode = it },
+                    onOpenAppPicker = { showAppPicker = true },
+                    onRemoveBlockedApp = { pkg ->
+                        val updated = blockedPackages - pkg
+                        blockedPackages = updated
+                        onSaveBlockedPackages(updated)
+                    },
+                    onBlockSettingsChange = { blockSettingsDuringFocus = it },
+                )
 
-            // Extra Fallback Lock Protection
-            item {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            Text("EXTRA LOCK LAYERS", style = MonoTimeStyle, color = MaterialTheme.colorScheme.primary)
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Pin Screen (Lockdown Mode)", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Also activates Android Screen Pinning during Full Phone Lockdown.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = pinScreen,
-                                onCheckedChange = { pinScreen = it },
-                                modifier = Modifier.testTag("focus_pin_screen_switch"),
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Strict Re-Surface Guard", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Immediately restores Focus Lock if you try to leave Vigil in Lockdown Mode.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = strictGuard,
-                                onCheckedChange = { strictGuard = it },
-                                modifier = Modifier.testTag("focus_strict_guard_switch"),
-                            )
-                        }
-                    }
-                }
-            }
+                FocusSectionTab.UNLOCK -> FocusUnlockTabContent(
+                    selectedChallenge = selectedChallenge,
+                    stepTarget = stepTarget,
+                    mathCount = mathCount,
+                    mathDifficulty = mathDifficulty,
+                    photoCountTarget = photoCountTarget,
+                    photoMinBrightness = photoMinBrightness,
+                    photoMinDetail = photoMinDetail,
+                    pledgeSentences = pledgeSentences,
+                    customPledgeText = customPledgeText,
+                    strictPledgeReset = strictPledgeReset,
+                    onSelectChallenge = { selectedChallenge = it },
+                    onStepTargetChange = { stepTarget = it },
+                    onMathCountChange = { mathCount = it },
+                    onMathDifficultyChange = { mathDifficulty = it },
+                    onPhotoCountChange = { photoCountTarget = it },
+                    onPhotoBrightnessChange = { photoMinBrightness = it },
+                    onPhotoDetailChange = { photoMinDetail = it },
+                    onPledgeSentencesChange = { pledgeSentences = it },
+                    onCustomPledgeChange = { customPledgeText = it },
+                    onStrictPledgeResetChange = { strictPledgeReset = it },
+                )
 
-            // Primary Commit Button
-            item {
-                Button(
-                    onClick = {
-                        if (!accessibilityEnabled) {
-                            promptBeforeStart = true
-                            showAccessibilityDialog = true
-                        } else if (focusMode == FocusMode.BLOCK_SELECTED_APPS && blockedPackages.isEmpty()) {
-                            showAppPicker = true
-                        } else {
-                            onStartFocus(buildConfig())
+                FocusSectionTab.SHIELD -> FocusShieldTabContent(
+                    accessibilityEnabled = accessibilityEnabled,
+                    activityRecognitionGranted = activityRecognitionGranted,
+                    pinScreen = pinScreen,
+                    strictGuard = strictGuard,
+                    onOpenAccessibilityGuide = {
+                        promptBeforeStart = false
+                        showAccessibilityDialog = true
+                    },
+                    onRequestStepSensor = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                         }
                     },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .testTag("focus_start_button"),
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isCurrentlyActive) "Restart Focus Session" else "Commit & Start Focus",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
+                    onPinScreenChange = { pinScreen = it },
+                    onStrictGuardChange = { strictGuard = it },
+                )
             }
         }
     }
@@ -824,252 +551,5 @@ fun FocusScreen(
             },
             onDismiss = { showAppPicker = false },
         )
-    }
-}
-
-@Composable
-private fun FocusStatCard(
-    icon: ImageVector,
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(value, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HardChallengeCard(
-    challenge: UnlockChallengeType,
-    selected: Boolean,
-    stepTarget: Int,
-    mathCount: Int,
-    mathDifficulty: MathDifficulty,
-    photoCountTarget: Int,
-    photoMinBrightness: Int,
-    photoMinDetail: Int,
-    pledgeSentences: Int,
-    customPledgeText: String,
-    strictPledgeReset: Boolean,
-    onSelect: () -> Unit,
-    onStepTargetChange: (Int) -> Unit,
-    onMathCountChange: (Int) -> Unit,
-    onMathDifficultyChange: (MathDifficulty) -> Unit,
-    onPhotoCountChange: (Int) -> Unit,
-    onPhotoBrightnessChange: (Int) -> Unit,
-    onPhotoDetailChange: (Int) -> Unit,
-    onPledgeSentencesChange: (Int) -> Unit,
-    onCustomPledgeChange: (String) -> Unit,
-    onStrictPledgeResetChange: (Boolean) -> Unit,
-) {
-    val icon = when (challenge) {
-        UnlockChallengeType.WALK_STEPS -> Icons.AutoMirrored.Rounded.DirectionsWalk
-        UnlockChallengeType.OUTDOOR_PHOTO -> Icons.Rounded.CameraAlt
-        UnlockChallengeType.MATH_GAUNTLET -> Icons.Rounded.Calculate
-        UnlockChallengeType.TYPING_PLEDGE -> Icons.Rounded.Keyboard
-    }
-    val borderColor = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
-    val bgColor = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surfaceContainerLow
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = bgColor,
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onSelect)
-            .testTag("focus_challenge_${challenge.name.lowercase()}"),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(
-                            color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = CircleShape,
-                        ),
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(challenge.label, style = MaterialTheme.typography.titleMedium)
-                    Text(challenge.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Icon(
-                    imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                    contentDescription = null,
-                    tint = if (selected) VigilThemeTokens.colors.success else MaterialTheme.colorScheme.outline,
-                )
-            }
-
-            if (selected) {
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Spacer(modifier = Modifier.height(10.dp))
-
-                when (challenge) {
-                    UnlockChallengeType.WALK_STEPS -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Target steps (min 100)", style = MaterialTheme.typography.titleSmall)
-                            Text("$stepTarget steps", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
-                        }
-                        Slider(
-                            value = stepTarget.toFloat(),
-                            onValueChange = { onStepTargetChange(((it / 25f).roundToInt() * 25).coerceIn(FocusLimits.MIN_STEPS, FocusLimits.MAX_STEPS)) },
-                            valueRange = FocusLimits.MIN_STEPS.toFloat()..FocusLimits.MAX_STEPS.toFloat(),
-                            modifier = Modifier.testTag("focus_steps_slider"),
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(100, 150, 250, 400, 600).forEach { count ->
-                                FilterChip(
-                                    selected = stepTarget == count,
-                                    onClick = { onStepTargetChange(count) },
-                                    label = { Text("$count") },
-                                    modifier = Modifier.testTag("focus_steps_$count"),
-                                )
-                            }
-                        }
-                    }
-
-                    UnlockChallengeType.OUTDOOR_PHOTO -> {
-                        Text("Distinct daylight photos required", style = MaterialTheme.typography.titleSmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1, 2, 3, 4).forEach { count ->
-                                FilterChip(
-                                    selected = photoCountTarget == count,
-                                    onClick = { onPhotoCountChange(count) },
-                                    label = { Text(if (count == 1) "1 photo" else "$count photos") },
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Min brightness", style = MaterialTheme.typography.labelLarge)
-                            Text("$photoMinBrightness%", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
-                        }
-                        Slider(
-                            value = photoMinBrightness.toFloat(),
-                            onValueChange = { onPhotoBrightnessChange(it.roundToInt().coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS)) },
-                            valueRange = FocusLimits.MIN_PHOTO_BRIGHTNESS.toFloat()..FocusLimits.MAX_PHOTO_BRIGHTNESS.toFloat(),
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Min color/scene detail", style = MaterialTheme.typography.labelLarge)
-                            Text("$photoMinDetail%", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
-                        }
-                        Slider(
-                            value = photoMinDetail.toFloat(),
-                            onValueChange = { onPhotoDetailChange(it.roundToInt().coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL)) },
-                            valueRange = FocusLimits.MIN_PHOTO_DETAIL.toFloat()..FocusLimits.MAX_PHOTO_DETAIL.toFloat(),
-                        )
-                    }
-
-                    UnlockChallengeType.MATH_GAUNTLET -> {
-                        Text("Difficulty", style = MaterialTheme.typography.titleSmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MathDifficulty.entries.forEach { diff ->
-                                FilterChip(
-                                    selected = mathDifficulty == diff,
-                                    onClick = { onMathDifficultyChange(diff) },
-                                    label = { Text(diff.label) },
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Example: ${mathDifficulty.example}",
-                            style = MonoTimeStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Consecutive streak (min 5)", style = MaterialTheme.typography.titleSmall)
-                            Text("$mathCount in a row", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
-                        }
-                        Slider(
-                            value = mathCount.toFloat(),
-                            onValueChange = { onMathCountChange(it.roundToInt().coerceIn(FocusLimits.MIN_MATH_PROBLEMS, FocusLimits.MAX_MATH_PROBLEMS)) },
-                            valueRange = FocusLimits.MIN_MATH_PROBLEMS.toFloat()..FocusLimits.MAX_MATH_PROBLEMS.toFloat(),
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(5, 8, 10, 15, 20).forEach { count ->
-                                FilterChip(
-                                    selected = mathCount == count,
-                                    onClick = { onMathCountChange(count) },
-                                    label = { Text("${count}×") },
-                                    modifier = Modifier.testTag("focus_math_$count"),
-                                )
-                            }
-                        }
-                    }
-
-                    UnlockChallengeType.TYPING_PLEDGE -> {
-                        Text("Pledge length (min 3 sentences)", style = MaterialTheme.typography.titleSmall)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(3, 4, 5).forEach { count ->
-                                FilterChip(
-                                    selected = customPledgeText.isBlank() && pledgeSentences == count,
-                                    onClick = {
-                                        onCustomPledgeChange("")
-                                        onPledgeSentencesChange(count)
-                                    },
-                                    label = { Text("$count sentences") },
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = customPledgeText,
-                            onValueChange = { onCustomPledgeChange(it.take(600)) },
-                            label = { Text("Custom pledge (optional, ≥${FocusLimits.MIN_CUSTOM_PLEDGE_CHARS} chars)") },
-                            minLines = 2,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Reset pledge after 3 typos", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Clears typed text on your 3rd mistake.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(checked = strictPledgeReset, onCheckedChange = onStrictPledgeResetChange)
-                        }
-                    }
-                }
-            }
-        }
     }
 }

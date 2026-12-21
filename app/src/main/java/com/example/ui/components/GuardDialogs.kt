@@ -200,25 +200,31 @@ fun BlockedAppsPickerSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Block,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close")
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Blocked Apps",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     )
                     Text(
-                        text = "${selected.size} selected to block during Focus",
+                        text = "${selected.size} selected to block",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close")
+                Spacer(modifier = Modifier.width(6.dp))
+                Button(
+                    onClick = { onSave(selected) },
+                    shape = RoundedCornerShape(99.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("blocked_apps_save"),
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save (${selected.size})")
                 }
             }
 
@@ -305,33 +311,7 @@ fun BlockedAppsPickerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp),
-                ) {
-                    Text("Cancel")
-                }
-                Button(
-                    onClick = { onSave(selected) },
-                    modifier = Modifier
-                        .weight(1.4f)
-                        .height(50.dp)
-                        .testTag("blocked_apps_save"),
-                ) {
-                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save (${selected.size})")
-                }
-            }
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }

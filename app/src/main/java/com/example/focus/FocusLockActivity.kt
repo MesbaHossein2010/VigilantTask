@@ -85,6 +85,7 @@ class FocusLockActivity : ComponentActivity() {
     private var expectingExternalResult = false
     private var currentSession = FocusSessionState()
     private val blockedAppLabelState = mutableStateOf<String?>(null)
+    private val openAllowedAppsSignal = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,6 +108,10 @@ class FocusLockActivity : ComponentActivity() {
         val showCompleteExtra = intent.getBooleanExtra(EXTRA_SHOW_COMPLETE, false)
         val completeLabelExtra = intent.getStringExtra(EXTRA_COMPLETE_LABEL)
         val completeMinutesExtra = intent.getIntExtra(EXTRA_COMPLETE_MINUTES, 0)
+        if (intent.getBooleanExtra(EXTRA_OPEN_ALLOWED_APPS, false)) {
+            openAllowedAppsSignal.value = true
+            intent.removeExtra(EXTRA_OPEN_ALLOWED_APPS)
+        }
 
         setContent {
             val settings by app.settingsRepository.settingsFlow.collectAsStateWithLifecycle(
@@ -158,11 +163,14 @@ class FocusLockActivity : ComponentActivity() {
                     forcedCompleteLabel = completeLabelExtra ?: session.label,
                     forcedCompleteMinutes = completeMinutesExtra.takeIf { it > 0 } ?: session.durationMinutes,
                     accessibilityActive = VigilGuardBridge.isAccessibilityServiceEnabled(this@FocusLockActivity),
+                    openAllowedAppsInitially = openAllowedAppsSignal.value,
+                    onConsumedOpenAllowedApps = { openAllowedAppsSignal.value = false },
                     onTimerFinishedNaturally = {
                         if (!completedShown) {
                             completedShown = true
                             releaseLockTaskSafely()
                             VigilGuardBridge.clearFocusSession(this@FocusLockActivity)
+                            com.example.guard.VigilGuardAccessibilityService.onFocusSessionStopped()
                             lifecycleScope.launch {
                                 app.focusRepository.finishSession(completedNaturally = true)
                                 FocusNotificationHelper.cancelFocusEnd(this@FocusLockActivity)
@@ -179,6 +187,7 @@ class FocusLockActivity : ComponentActivity() {
                         userUnlocked = true
                         releaseLockTaskSafely()
                         VigilGuardBridge.clearFocusSession(this@FocusLockActivity)
+                        com.example.guard.VigilGuardAccessibilityService.onFocusSessionStopped()
                         lifecycleScope.launch {
                             FocusNotificationHelper.cancelFocusEnd(this@FocusLockActivity)
                             FocusNotificationHelper.cancelAllFocusNotifications(this@FocusLockActivity)
@@ -217,8 +226,9 @@ class FocusLockActivity : ComponentActivity() {
                         }
                         if (launchIntent != null) {
                             expectingExternalResult = true
-                            // Commit synchronously BEFORE startActivity so Accessibility Guard permits this exact app
-                            VigilGuardBridge.setActiveAllowedApp(this@FocusLockActivity, pkg)
+                            // Commit synchronously + grace window BEFORE startActivity so splash transitions never bounce
+                            VigilGuardBridge.setActiveAllowedApp(this@FocusLockActivity, pkg, graceMillis = 1800L)
+                            com.example.guard.VigilGuardAccessibilityService.onAllowedAppLaunched()
                             releaseLockTaskSafely()
                             val launched = runCatching { startActivity(launchIntent) }.isSuccess
                             if (!launched) {
@@ -230,6 +240,7 @@ class FocusLockActivity : ComponentActivity() {
                     onOpenDialer = {
                         expectingExternalResult = true
                         VigilGuardBridge.allowTemporaryCallBypass(this@FocusLockActivity, 180_000L)
+                        com.example.guard.VigilGuardAccessibilityService.hideFocusOverlay()
                         releaseLockTaskSafely()
                         runCatching {
                             startActivity(
@@ -248,6 +259,10 @@ class FocusLockActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeBlockedAttemptExtra(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_ALLOWED_APPS, false)) {
+            openAllowedAppsSignal.value = true
+            intent.removeExtra(EXTRA_OPEN_ALLOWED_APPS)
+        }
     }
 
     private fun consumeBlockedAttemptExtra(intent: Intent?) {
@@ -262,7 +277,8 @@ class FocusLockActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Any time the user lands back in Focus Lock, revoke temporary external app permission immediately
+        // Any time the user lands back in Focus Lock, hide overlay and revoke temporary external app pass
+        com.example.guard.VigilGuardAccessibilityService.hideFocusOverlay()
         VigilGuardBridge.clearActiveAllowedApp(this)
         if (currentSession.isActive) {
             com.example.guard.VigilGuardAccessibilityService.notifyStateChanged()
@@ -289,8 +305,7 @@ class FocusLockActivity : ComponentActivity() {
         val am = getSystemService(android.media.AudioManager::class.java)
         val inCall = am != null && (
             am.mode == android.media.AudioManager.MODE_RINGTONE ||
-                am.mode == android.media.AudioManager.MODE_IN_CALL ||
-                am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+                am.mode == android.media.AudioManager.MODE_IN_CALL
             )
         val pm = getSystemService(android.os.PowerManager::class.java)
         val screenOn = pm?.isInteractive ?: true
@@ -320,8 +335,7 @@ class FocusLockActivity : ComponentActivity() {
         val am = getSystemService(android.media.AudioManager::class.java)
         val inCall = am != null && (
             am.mode == android.media.AudioManager.MODE_RINGTONE ||
-                am.mode == android.media.AudioManager.MODE_IN_CALL ||
-                am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+                am.mode == android.media.AudioManager.MODE_IN_CALL
             )
         if (
             currentSession.isActive &&
@@ -335,7 +349,7 @@ class FocusLockActivity : ComponentActivity() {
             val relaunch = Intent(this, FocusLockActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
-            startActivity(relaunch)
+            runCatching { startActivity(relaunch) }
         }
     }
 
@@ -348,6 +362,7 @@ class FocusLockActivity : ComponentActivity() {
         const val EXTRA_COMPLETE_LABEL = "extra_complete_label"
         const val EXTRA_COMPLETE_MINUTES = "extra_complete_minutes"
         const val EXTRA_BLOCKED_PACKAGE_ATTEMPT = "extra_blocked_package_attempt"
+        const val EXTRA_OPEN_ALLOWED_APPS = "extra_open_allowed_apps"
         const val BLOCKED_HOME_SENTINEL = "__vigil_home_launcher__"
 
         fun createIntent(context: Context): Intent =
@@ -365,6 +380,8 @@ private fun FocusLockScreen(
     forcedCompleteLabel: String,
     forcedCompleteMinutes: Int,
     accessibilityActive: Boolean,
+    openAllowedAppsInitially: Boolean,
+    onConsumedOpenAllowedApps: () -> Unit,
     onTimerFinishedNaturally: () -> Unit,
     onEarlyUnlockCompleted: () -> Unit,
     onBeforeLaunchExternal: () -> Unit,
@@ -377,6 +394,13 @@ private fun FocusLockScreen(
     var showChallenge by remember { mutableStateOf(false) }
     var showAllowedAppsDialog by remember { mutableStateOf(false) }
     var naturalComplete by remember { mutableStateOf(forcedComplete) }
+
+    LaunchedEffect(openAllowedAppsInitially, session.focusMode) {
+        if (openAllowedAppsInitially && session.focusMode == FocusMode.BLOCK_SELECTED_APPS) {
+            showAllowedAppsDialog = true
+            onConsumedOpenAllowedApps()
+        }
+    }
 
     LaunchedEffect(session.isActive, session.endTimeMillis, forcedComplete) {
         if (forcedComplete) {

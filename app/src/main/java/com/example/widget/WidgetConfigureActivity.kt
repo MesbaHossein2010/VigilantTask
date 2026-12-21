@@ -109,7 +109,11 @@ class WidgetConfigureActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
-            VigilTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
+            VigilTheme(
+                darkTheme = darkTheme,
+                dynamicColor = settings.dynamicColor,
+                appPalette = settings.appPalette,
+            ) {
                 WidgetConfigureScreen(
                     initialConfig = initialConfig,
                     lists = lists,
@@ -156,21 +160,37 @@ private fun WidgetConfigureScreen(
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("WIDGET STUDIO", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
-                Text("Customize Widget", style = MaterialTheme.typography.headlineMedium)
-            }
-            IconButton(onClick = onCancel) {
-                Icon(Icons.Rounded.Close, contentDescription = "Cancel")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel")
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("WIDGET STUDIO", style = MonoTimeStyle, color = MaterialTheme.colorScheme.secondary)
+                    Text("Customize Widget", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { onSave(config) },
+                    shape = RoundedCornerShape(99.dp),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Column(
             modifier = Modifier
@@ -490,24 +510,7 @@ private fun WidgetConfigureScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 3.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Button(
-                onClick = { onSave(config) },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp)
-                    .height(52.dp),
-            ) {
-                Text("Save & Apply Widget", style = MaterialTheme.typography.titleMedium)
-            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
