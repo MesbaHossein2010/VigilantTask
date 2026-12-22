@@ -34,10 +34,14 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,7 +62,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -76,6 +82,8 @@ import com.example.ui.components.PermissionGuideSpec
 import com.example.ui.components.SoundPickerDialog
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
+import com.example.util.GitHubReleaseInfo
+import com.example.util.GitHubUpdateChecker
 import com.example.util.OemAutoStartHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -106,6 +114,11 @@ private enum class SettingsCategory(
         subtitle = "Google Tasks import & local JSON backup",
         icon = Icons.Rounded.CloudDownload,
     ),
+    ABOUT(
+        title = "About & Credits",
+        subtitle = "Developer BrightLantern, Open Source, GitHub & Telegram support",
+        icon = Icons.Rounded.Info,
+    ),
 }
 
 @Composable
@@ -124,6 +137,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val semantic = VigilThemeTokens.colors
+    val uriHandler = LocalUriHandler.current
 
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     var activeGuide by remember { mutableStateOf<PermissionGuideSpec?>(null) }
@@ -400,6 +414,7 @@ fun SettingsScreen(
                         SettingsCategory.ALARMS -> semantic.critical
                         SettingsCategory.APPEARANCE -> MaterialTheme.colorScheme.primary
                         SettingsCategory.DATA -> MaterialTheme.colorScheme.secondary
+                        SettingsCategory.ABOUT -> MaterialTheme.colorScheme.tertiary
                     }
                     SettingsCategoryHubCard(
                         category = category,
@@ -593,6 +608,155 @@ fun SettingsScreen(
                             onExport = { exportLauncher.launch("vigil-tasks-backup.json") },
                             onImport = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                         )
+                    }
+                }
+
+                SettingsCategory.ABOUT -> {
+                    item {
+                        SettingsCard(
+                            title = "About Vigil & Credits",
+                            icon = Icons.Rounded.Info,
+                            accent = MaterialTheme.colorScheme.tertiary,
+                        ) {
+                            Text(
+                                text = "Vigil is an uncompromising open-source focus lockdown and exact task alarm manager built to conquer distractions and protect your time.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Developer: BrightLantern\nRepository: github.com/MesbaHossain2010/VigilantTask\nSupport & Feedback: t.me/MesbaHossein",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { uriHandler.openUri("https://github.com/MesbaHossain2010/VigilantTask") },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("GitHub", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { uriHandler.openUri("https://t.me/MesbaHossein") },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Telegram", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        var updateStatus by remember { mutableStateOf<String?>(null) }
+                        var latestRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+                        var isCheckingUpdate by remember { mutableStateOf(false) }
+                        var isInstalling by remember { mutableStateOf(false) }
+
+                        DisposableEffect(Unit) {
+                            scope.launch {
+                                isCheckingUpdate = true
+                                val release = GitHubUpdateChecker.fetchLatestRelease()
+                                latestRelease = release
+                                isCheckingUpdate = false
+                                if (release != null) {
+                                    if (release.tagName != "v${BuildConfig.VERSION_NAME}" && release.tagName != BuildConfig.VERSION_NAME) {
+                                        updateStatus = "Update available: ${release.tagName}"
+                                    } else {
+                                        updateStatus = "You are on the latest version (${BuildConfig.VERSION_NAME})"
+                                    }
+                                } else {
+                                    updateStatus = "Could not check for updates"
+                                }
+                            }
+                            onDispose {}
+                        }
+
+                        SettingsCard(
+                            title = "In-App Updates",
+                            icon = Icons.Rounded.CloudDownload,
+                            accent = semantic.success,
+                        ) {
+                            Text(
+                                text = "Installed version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (updateStatus != null) {
+                                Text(
+                                    text = updateStatus!!,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (latestRelease != null && latestRelease?.tagName != "v${BuildConfig.VERSION_NAME}" && latestRelease?.tagName != BuildConfig.VERSION_NAME) semantic.success else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            if (latestRelease?.releaseNotes?.isNotBlank() == true) {
+                                Text(
+                                    text = latestRelease!!.releaseNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 4,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isCheckingUpdate = true
+                                            updateStatus = "Checking GitHub releases..."
+                                            val release = GitHubUpdateChecker.fetchLatestRelease()
+                                            latestRelease = release
+                                            isCheckingUpdate = false
+                                            if (release != null) {
+                                                if (release.tagName != "v${BuildConfig.VERSION_NAME}" && release.tagName != BuildConfig.VERSION_NAME) {
+                                                    updateStatus = "Update available: ${release.tagName}"
+                                                } else {
+                                                    updateStatus = "You are on the latest version (${BuildConfig.VERSION_NAME})"
+                                                }
+                                            } else {
+                                                updateStatus = "Failed to connect to GitHub releases"
+                                            }
+                                        }
+                                    },
+                                    enabled = !isCheckingUpdate && !isInstalling,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(if (isCheckingUpdate) "Checking..." else "Check for Updates")
+                                }
+
+                                val apkUrl = latestRelease?.apkDownloadUrl
+                                if (apkUrl != null && latestRelease?.tagName != "v${BuildConfig.VERSION_NAME}" && latestRelease?.tagName != BuildConfig.VERSION_NAME) {
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                isInstalling = true
+                                                GitHubUpdateChecker.downloadAndInstall(context, apkUrl) { msg ->
+                                                    updateStatus = msg
+                                                }
+                                                isInstalling = false
+                                            }
+                                        },
+                                        enabled = !isInstalling,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(if (isInstalling) "Downloading..." else "Install Update")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -342,6 +342,12 @@ class VigilGuardAccessibilityService : AccessibilityService() {
             )
         }
 
+        // CRITICAL ANTI-FLASH FIX: If the overlay is already showing, hold steady and DO NOT spam startActivity activity bounces.
+        // This eliminates screen flashing completely while keeping the focus shield locked in place.
+        if (overlayManager.isShowing) {
+            return
+        }
+
         if (suppressActivityRestart) return
 
         // Layer 2: Throttle Activity relaunch + BACK escalation so Android/OEM doesn't rate-limit us
