@@ -143,6 +143,7 @@ fun SettingsScreen(
     var activeGuide by remember { mutableStateOf<PermissionGuideSpec?>(null) }
     var showDefaultAlarmSoundPicker by remember { mutableStateOf(false) }
     var showDefaultNotifSoundPicker by remember { mutableStateOf(false) }
+    var showCompletionSoundPicker by remember { mutableStateOf(false) }
     var showGoogleTasksImport by remember { mutableStateOf(false) }
     var autoStartHint by remember { mutableStateOf<String?>(null) }
 
@@ -585,6 +586,13 @@ fun SettingsScreen(
                             onPickNotifSound = { showDefaultNotifSoundPicker = true },
                         )
                     }
+                    item {
+                        TaskCompletionSoundCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                            onPickCompletionSound = { showCompletionSoundPicker = true },
+                        )
+                    }
                 }
 
                 SettingsCategory.APPEARANCE -> {
@@ -625,7 +633,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Developer: BrightLantern\nRepository: github.com/MesbaHossain2010/VigilantTask\nSupport & Feedback: t.me/MesbaHossein",
+                                text = "Developer: BrightLantern\nRepository: github.com/MesbaHossein2010/VigilantTask\nSupport & Feedback: t.me/MesbaHossein",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -635,7 +643,7 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 OutlinedButton(
-                                    onClick = { uriHandler.openUri("https://github.com/MesbaHossain2010/VigilantTask") },
+                                    onClick = { uriHandler.openUri("https://github.com/MesbaHossein2010/VigilantTask") },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
                                 ) {
@@ -787,6 +795,16 @@ fun SettingsScreen(
             allowCustomDeviceAudio = false,
             onSelectBundled = { key -> onUpdateSettings { it.copy(defaultNotifSoundKey = key) } },
             onDismiss = { showDefaultNotifSoundPicker = false },
+        )
+    }
+
+    if (showCompletionSoundPicker) {
+        SoundPickerDialog(
+            title = "Task Completion Chime",
+            selectedSoundKey = settings.taskCompletionSoundKey,
+            allowCustomDeviceAudio = false,
+            onSelectBundled = { key -> onUpdateSettings { it.copy(taskCompletionSoundKey = key) } },
+            onDismiss = { showCompletionSoundPicker = false },
         )
     }
 

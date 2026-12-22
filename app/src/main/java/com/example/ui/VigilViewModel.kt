@@ -163,6 +163,10 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
             val newState = !task.isCompleted
             val nextId = repository.completeTask(task.id, newState)
             if (newState) {
+                val s = settings.value
+                if (s.taskCompletionSoundEnabled) {
+                    com.example.alarm.AlarmAudioPlayer.playCompletionChime(getApplication(), s.taskCompletionSoundKey)
+                }
                 _messages.emit(SnackbarMessage.TaskCompleted(task.id, task.title, nextId))
             }
         }

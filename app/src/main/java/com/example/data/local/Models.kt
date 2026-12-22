@@ -286,4 +286,6 @@ data class AlarmSettings(
     val repostOnSwipe: Boolean = true,
     val defaultDeliveryMode: DeliveryMode = DeliveryMode.PERSISTENT,
     val confirmDelete: Boolean = true,
+    val taskCompletionSoundEnabled: Boolean = true,
+    val taskCompletionSoundKey: String = "crystal_drop",
 )

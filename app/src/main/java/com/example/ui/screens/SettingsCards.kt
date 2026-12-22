@@ -674,3 +674,27 @@ private fun SwitchRow(
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
+
+@Composable
+internal fun TaskCompletionSoundCard(
+    settings: AlarmSettings,
+    onUpdateSettings: ((AlarmSettings) -> AlarmSettings) -> Unit,
+    onPickCompletionSound: () -> Unit,
+) {
+    val semantic = VigilThemeTokens.colors
+    SettingsCard(title = "Task Completion Chime", icon = Icons.Rounded.MusicNote, accent = semantic.success) {
+        SwitchRow(
+            title = "Delightful completion sound",
+            subtitle = "Play a satisfying chime when marking tasks complete",
+            checked = settings.taskCompletionSoundEnabled,
+            onCheckedChange = { c -> onUpdateSettings { it.copy(taskCompletionSoundEnabled = c) } },
+        )
+        if (settings.taskCompletionSoundEnabled) {
+            SoundSelectRow(
+                label = "Completion sound",
+                soundLabel = VigilSoundCatalog.byKey(settings.taskCompletionSoundKey).label,
+                onClick = onPickCompletionSound,
+            )
+        }
+    }
+}

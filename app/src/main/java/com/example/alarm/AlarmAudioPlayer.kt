@@ -57,4 +57,23 @@ object AlarmAudioPlayer {
         mediaPlayer = null
         _playingKey.value = null
     }
+
+    fun playCompletionChime(context: Context, soundKey: String) {
+        runCatching {
+            val uri = com.example.data.local.VigilSoundCatalog.byKey(soundKey).resolveUri(context)
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                setDataSource(context.applicationContext, uri)
+                setOnCompletionListener { it.release() }
+                setOnErrorListener { mp, _, _ -> mp.release(); true }
+                prepare()
+                start()
+            }
+        }
+    }
 }

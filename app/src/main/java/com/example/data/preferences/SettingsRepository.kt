@@ -47,6 +47,8 @@ class SettingsRepository(private val context: Context) {
         val REPOST_ON_SWIPE = booleanPreferencesKey("repost_on_swipe")
         val DEFAULT_DELIVERY = stringPreferencesKey("default_delivery")
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
+        val TASK_COMPLETION_ENABLED = booleanPreferencesKey("task_completion_enabled")
+        val TASK_COMPLETION_SOUND = stringPreferencesKey("task_completion_sound")
     }
 
     val settingsFlow: Flow<AlarmSettings> = context.vigilDataStore.data.map { prefs ->
@@ -90,6 +92,8 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.DEFAULT_DELIVERY] ?: defaultSettings.defaultDeliveryMode.name
             ),
             confirmDelete = prefs[Keys.CONFIRM_DELETE] ?: defaultSettings.confirmDelete,
+            taskCompletionSoundEnabled = prefs[Keys.TASK_COMPLETION_ENABLED] ?: defaultSettings.taskCompletionSoundEnabled,
+            taskCompletionSoundKey = prefs[Keys.TASK_COMPLETION_SOUND] ?: defaultSettings.taskCompletionSoundKey,
         )
     }
 
@@ -122,6 +126,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.REPOST_ON_SWIPE] = updated.repostOnSwipe
             prefs[Keys.DEFAULT_DELIVERY] = updated.defaultDeliveryMode.name
             prefs[Keys.CONFIRM_DELETE] = updated.confirmDelete
+            prefs[Keys.TASK_COMPLETION_ENABLED] = updated.taskCompletionSoundEnabled
+            prefs[Keys.TASK_COMPLETION_SOUND] = updated.taskCompletionSoundKey
         }
     }
 }

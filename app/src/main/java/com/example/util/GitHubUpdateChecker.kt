@@ -18,13 +18,14 @@ data class GitHubReleaseInfo(
 )
 
 object GitHubUpdateChecker {
-    private const val API_URL = "https://api.github.com/repos/MesbaHossain2010/VigilantTask/releases/latest"
+    private const val API_URL = "https://api.github.com/repos/MesbaHossein2010/VigilantTask/releases/latest"
 
     suspend fun fetchLatestRelease(): GitHubReleaseInfo? = withContext(Dispatchers.IO) {
         runCatching {
             val url = URL(API_URL)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Vigil-Android-App")
                 connectTimeout = 8000
                 readTimeout = 8000
             }
