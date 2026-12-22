@@ -58,22 +58,44 @@ object AlarmAudioPlayer {
         _playingKey.value = null
     }
 
+    private val activeChimes = java.util.Collections.synchronizedSet(mutableSetOf<MediaPlayer>())
+
     fun playCompletionChime(context: Context, soundKey: String) {
+        val appContext = context.applicationContext
         runCatching {
-            val uri = com.example.data.local.VigilSoundCatalog.byKey(soundKey).resolveUri(context)
-            val mp = MediaPlayer().apply {
+            val uri = com.example.data.local.VigilCompletionSounds.byKey(soundKey).resolveUri(appContext)
+            val mp = MediaPlayer()
+            activeChimes.add(mp)
+            mp.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
-                setDataSource(context.applicationContext, uri)
-                setOnCompletionListener { it.release() }
-                setOnErrorListener { mp, _, _ -> mp.release(); true }
+                setDataSource(appContext, uri)
+                setOnCompletionListener { player ->
+                    activeChimes.remove(player)
+                    runCatching { player.release() }
+                }
+                setOnErrorListener { player, _, _ ->
+                    activeChimes.remove(player)
+                    runCatching { player.release() }
+                    true
+                }
                 prepare()
                 start()
             }
+        }
+    }
+
+    suspend fun playCompletionChimeIfEnabled(
+        context: Context,
+        settingsRepository: com.example.data.preferences.SettingsRepository,
+    ) {
+        val settings = runCatching { settingsRepository.getSettings() }.getOrNull() ?: return
+        if (settings.taskCompletionSoundEnabled) {
+            playCompletionChime(context, settings.taskCompletionSoundKey)
         }
     }
 }

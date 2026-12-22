@@ -17,5 +17,6 @@ class VigilApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         VigilNotificationHelper.ensureBaseChannels(this)
+        com.example.util.UpdateNotifier.schedulePeriodicCheck(this)
     }
 }

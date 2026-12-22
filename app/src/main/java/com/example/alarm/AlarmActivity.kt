@@ -162,10 +162,15 @@ class AlarmActivity : ComponentActivity() {
                             userHandledAlarm = true
                             com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
+                            val appCtx = applicationContext
                             lifecycleScope.launch {
                                 AlarmRingingService.stop(this@AlarmActivity)
                                 if (!state.isTest && state.taskId > 0L) {
                                     app.repository.completeTask(state.taskId, completed = true)
+                                }
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    kotlinx.coroutines.delay(140L)
+                                    AlarmAudioPlayer.playCompletionChimeIfEnabled(appCtx, app.settingsRepository)
                                 }
                                 finish()
                             }
@@ -175,6 +180,11 @@ class AlarmActivity : ComponentActivity() {
                             com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
                             AlarmRingingService.stop(this@AlarmActivity)
+                            val appCtx = applicationContext
+                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                kotlinx.coroutines.delay(140L)
+                                AlarmAudioPlayer.playCompletionChimeIfEnabled(appCtx, app.settingsRepository)
+                            }
                             finish()
                         },
                     )

@@ -78,6 +78,10 @@ class TodayListWidgetProvider : AppWidgetProvider() {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         app.repository.completeTask(taskId, completed = true)
+                        com.example.alarm.AlarmAudioPlayer.playCompletionChimeIfEnabled(
+                            context,
+                            app.settingsRepository,
+                        )
                     } finally {
                         pending.finish()
                     }

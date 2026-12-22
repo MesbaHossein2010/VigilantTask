@@ -262,6 +262,21 @@ object VigilSoundCatalog {
     }
 }
 
+/** Dedicated sound effects designed specifically for completing or dismissing a task. */
+object VigilCompletionSounds {
+    val options: List<SoundOption> = listOf(
+        SoundOption("done_spark", "Ascending Spark", "Playful two-note pop · upbeat check-off", R.raw.sfx_done_spark),
+        SoundOption("done_ding", "Crisp Ding", "Bright glass bell ping · classic clean done", R.raw.sfx_done_ding),
+        SoundOption("done_bloom", "Warm Bloom", "Soft Major 9th harp roll · gentle reward", R.raw.sfx_done_bloom),
+        SoundOption("done_triumph", "Victory Triad", "Celebratory four-note flourish · big win", R.raw.sfx_done_triumph),
+        SoundOption("done_pop", "Velvet Pop", "Subtle tactile bubble pop · rapid checklists", R.raw.sfx_done_pop),
+        SoundOption("done_zen", "Zen Bowl", "Calm singing-bowl shimmer · mindful finish", R.raw.sfx_done_zen),
+    )
+
+    fun byKey(key: String?): SoundOption =
+        options.firstOrNull { it.key == key } ?: options.first()
+}
+
 data class AlarmSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appPalette: AppPalette = AppPalette.CLASSIC,
@@ -287,5 +302,10 @@ data class AlarmSettings(
     val defaultDeliveryMode: DeliveryMode = DeliveryMode.PERSISTENT,
     val confirmDelete: Boolean = true,
     val taskCompletionSoundEnabled: Boolean = true,
-    val taskCompletionSoundKey: String = "crystal_drop",
+    val taskCompletionSoundKey: String = "done_spark",
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val updateIgnoredVersionKey: String = "",
+    val updateRemindAfterMillis: Long = 0L,
+    val updateLastCheckMillis: Long = 0L,
+    val updateLastNotifiedVersionKey: String = "",
 )

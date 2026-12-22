@@ -44,11 +44,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alarm.AlarmAudioPlayer
+import com.example.data.local.SoundOption
 import com.example.data.local.VigilSoundCatalog
 
 @Composable
 fun SoundPickerDialog(
     title: String = "Choose Sound",
+    subtitle: String = "Tap play to preview. Each task keeps its own unique sound.",
+    soundOptions: List<SoundOption> = VigilSoundCatalog.bundledSounds,
     selectedSoundKey: String,
     customSoundUri: String? = null,
     customSoundLabel: String? = null,
@@ -101,7 +104,7 @@ fun SoundPickerDialog(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Tap play to preview. Each task keeps its own unique sound.",
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -113,7 +116,7 @@ fun SoundPickerDialog(
                         .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(VigilSoundCatalog.bundledSounds, key = { it.key }) { sound ->
+                    items(soundOptions, key = { it.key }) { sound ->
                         val isSelected = customSoundUri.isNullOrBlank() && selectedSoundKey == sound.key
                         val isPlaying = playingKey == sound.key
 

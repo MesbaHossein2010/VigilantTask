@@ -48,6 +48,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -108,7 +109,7 @@ private enum class SettingsCategory(
     ),
     APPEARANCE(
         title = "Appearance & Widgets",
-        subtitle = "Theme colors, Dynamic Color & widget corner shapes",
+        subtitle = "Theme colors, completion sound & widget shapes",
         icon = Icons.Rounded.Palette,
     ),
     DATA(
@@ -588,13 +589,6 @@ fun SettingsScreen(
                             onPickNotifSound = { showDefaultNotifSoundPicker = true },
                         )
                     }
-                    item {
-                        TaskCompletionSoundCard(
-                            settings = settings,
-                            onUpdateSettings = onUpdateSettings,
-                            onPickCompletionSound = { showCompletionSoundPicker = true },
-                        )
-                    }
                 }
 
                 SettingsCategory.APPEARANCE -> {
@@ -602,6 +596,13 @@ fun SettingsScreen(
                         AppearanceCard(
                             settings = settings,
                             onUpdateSettings = onUpdateSettings,
+                        )
+                    }
+                    item {
+                        TaskCompletionSoundCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                            onPickCompletionSound = { showCompletionSoundPicker = true },
                         )
                     }
                     item {
@@ -781,6 +782,43 @@ fun SettingsScreen(
                                     Text("Open GitHub Releases in Browser")
                                 }
                             }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("Automatic update checks", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Periodically check GitHub and notify you with what's new",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.autoCheckUpdatesEnabled,
+                                    onCheckedChange = { enabled ->
+                                        onUpdateSettings { it.copy(autoCheckUpdatesEnabled = enabled) }
+                                    },
+                                )
+                            }
+                            if (settings.updateIgnoredVersionKey.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                updateIgnoredVersionKey = "",
+                                                updateRemindAfterMillis = 0L,
+                                                updateLastNotifiedVersionKey = "",
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("Reset dismissed update prompt")
+                                }
+                            }
                         }
                     }
                 }
@@ -817,7 +855,9 @@ fun SettingsScreen(
 
     if (showCompletionSoundPicker) {
         SoundPickerDialog(
-            title = "Task Completion Chime",
+            title = "Task Completion Sound",
+            subtitle = "Tap play to preview. Played when you complete a task, dismiss an alarm, or tap the widget circle.",
+            soundOptions = com.example.data.local.VigilCompletionSounds.options,
             selectedSoundKey = settings.taskCompletionSoundKey,
             allowCustomDeviceAudio = false,
             onSelectBundled = { key -> onUpdateSettings { it.copy(taskCompletionSoundKey = key) } },

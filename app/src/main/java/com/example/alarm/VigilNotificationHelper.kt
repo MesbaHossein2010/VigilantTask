@@ -80,6 +80,8 @@ object VigilNotificationHelper {
             enableVibration(true)
         }
         nm.createNotificationChannel(defaultReminder)
+
+        com.example.util.UpdateNotifier.ensureChannel(context)
     }
 
     /**

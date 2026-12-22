@@ -42,6 +42,9 @@ data class GitHubReleaseInfo(
             versionCode != null -> "v$versionName (Build $versionCode)"
             else -> tagName
         }
+
+    val uniqueKey: String
+        get() = versionCode?.let { "code:$it" } ?: "tag:${tagName.lowercase()}"
 }
 
 sealed interface UpdateCheckResult {

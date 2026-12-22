@@ -26,6 +26,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     VigilNotificationHelper.ACTION_DISMISS -> {
                         if (notifId != 0) nm.cancel(notifId)
                         AlarmRingingService.stop(context)
+                        AlarmAudioPlayer.playCompletionChimeIfEnabled(context, app.settingsRepository)
                     }
                     VigilNotificationHelper.ACTION_DONE -> {
                         AlarmRingingService.stop(context)
@@ -34,6 +35,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             app.repository.completeTask(taskId, completed = true)
                             VigilNotificationHelper.cancelTaskNotifications(context, taskId)
                         }
+                        AlarmAudioPlayer.playCompletionChimeIfEnabled(context, app.settingsRepository)
                     }
                     VigilNotificationHelper.ACTION_SNOOZE -> {
                         AlarmRingingService.stop(context)

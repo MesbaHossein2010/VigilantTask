@@ -112,6 +112,14 @@
             android:exported="false" />
 
         <receiver
+            android:name=".util.UpdateCheckReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".util.UpdateActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".alarm.BootReceiver"
             android:exported="true">
             <intent-filter>

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.local.AlarmSettings
@@ -49,6 +50,11 @@ class SettingsRepository(private val context: Context) {
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         val TASK_COMPLETION_ENABLED = booleanPreferencesKey("task_completion_enabled")
         val TASK_COMPLETION_SOUND = stringPreferencesKey("task_completion_sound")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val UPDATE_IGNORED_KEY = stringPreferencesKey("update_ignored_version_key")
+        val UPDATE_REMIND_AFTER = longPreferencesKey("update_remind_after_millis")
+        val UPDATE_LAST_CHECK = longPreferencesKey("update_last_check_millis")
+        val UPDATE_LAST_NOTIFIED_KEY = stringPreferencesKey("update_last_notified_version_key")
     }
 
     val settingsFlow: Flow<AlarmSettings> = context.vigilDataStore.data.map { prefs ->
@@ -94,6 +100,11 @@ class SettingsRepository(private val context: Context) {
             confirmDelete = prefs[Keys.CONFIRM_DELETE] ?: defaultSettings.confirmDelete,
             taskCompletionSoundEnabled = prefs[Keys.TASK_COMPLETION_ENABLED] ?: defaultSettings.taskCompletionSoundEnabled,
             taskCompletionSoundKey = prefs[Keys.TASK_COMPLETION_SOUND] ?: defaultSettings.taskCompletionSoundKey,
+            autoCheckUpdatesEnabled = prefs[Keys.AUTO_CHECK_UPDATES] ?: defaultSettings.autoCheckUpdatesEnabled,
+            updateIgnoredVersionKey = prefs[Keys.UPDATE_IGNORED_KEY] ?: defaultSettings.updateIgnoredVersionKey,
+            updateRemindAfterMillis = prefs[Keys.UPDATE_REMIND_AFTER] ?: defaultSettings.updateRemindAfterMillis,
+            updateLastCheckMillis = prefs[Keys.UPDATE_LAST_CHECK] ?: defaultSettings.updateLastCheckMillis,
+            updateLastNotifiedVersionKey = prefs[Keys.UPDATE_LAST_NOTIFIED_KEY] ?: defaultSettings.updateLastNotifiedVersionKey,
         )
     }
 
@@ -128,6 +139,11 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.CONFIRM_DELETE] = updated.confirmDelete
             prefs[Keys.TASK_COMPLETION_ENABLED] = updated.taskCompletionSoundEnabled
             prefs[Keys.TASK_COMPLETION_SOUND] = updated.taskCompletionSoundKey
+            prefs[Keys.AUTO_CHECK_UPDATES] = updated.autoCheckUpdatesEnabled
+            prefs[Keys.UPDATE_IGNORED_KEY] = updated.updateIgnoredVersionKey
+            prefs[Keys.UPDATE_REMIND_AFTER] = updated.updateRemindAfterMillis
+            prefs[Keys.UPDATE_LAST_CHECK] = updated.updateLastCheckMillis
+            prefs[Keys.UPDATE_LAST_NOTIFIED_KEY] = updated.updateLastNotifiedVersionKey
         }
     }
 }

@@ -43,6 +43,12 @@ class BootReceiver : BroadcastReceiver() {
                         com.example.guard.VigilGuardBridge.clearFocusSession(context)
                     }
                     WidgetUpdater.updateAllWidgets(context)
+                    val appSettings = app.settingsRepository.getSettings()
+                    if (appSettings.autoCheckUpdatesEnabled) {
+                        com.example.util.UpdateNotifier.schedulePeriodicCheck(context)
+                    } else {
+                        com.example.util.UpdateNotifier.cancelPeriodicCheck(context)
+                    }
                 } finally {
                     pendingResult.finish()
                 }

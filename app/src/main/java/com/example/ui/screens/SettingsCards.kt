@@ -682,17 +682,17 @@ internal fun TaskCompletionSoundCard(
     onPickCompletionSound: () -> Unit,
 ) {
     val semantic = VigilThemeTokens.colors
-    SettingsCard(title = "Task Completion Chime", icon = Icons.Rounded.MusicNote, accent = semantic.success) {
+    SettingsCard(title = "Task Sound Effect", icon = Icons.Rounded.MusicNote, accent = semantic.success) {
         SwitchRow(
-            title = "Delightful completion sound",
-            subtitle = "Play a satisfying chime when marking tasks complete",
+            title = "Completion & dismiss sound",
+            subtitle = "Play a sound when completing or dismissing a task, or tapping the widget circle",
             checked = settings.taskCompletionSoundEnabled,
             onCheckedChange = { c -> onUpdateSettings { it.copy(taskCompletionSoundEnabled = c) } },
         )
         if (settings.taskCompletionSoundEnabled) {
             SoundSelectRow(
-                label = "Completion sound",
-                soundLabel = VigilSoundCatalog.byKey(settings.taskCompletionSoundKey).label,
+                label = "Completion soundtrack",
+                soundLabel = com.example.data.local.VigilCompletionSounds.byKey(settings.taskCompletionSoundKey).label,
                 onClick = onPickCompletionSound,
             )
         }

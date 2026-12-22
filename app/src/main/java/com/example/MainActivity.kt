@@ -64,7 +64,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -79,17 +81,24 @@ import com.example.ui.AppTab
 import com.example.ui.SnackbarMessage
 import com.example.ui.VigilViewModel
 import com.example.ui.components.TaskEditorContent
+import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.ListsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilTheme
+import com.example.util.GitHubReleaseInfo
+import com.example.util.GitHubUpdateChecker
+import com.example.util.UpdateCheckResult
+import com.example.util.UpdateNotifier
 import com.example.widget.TodayListWidgetProvider
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: VigilViewModel by viewModels()
+    private val pendingUpdateRelease = mutableStateOf<GitHubReleaseInfo?>(null)
+    private val pendingUpdateAutoStart = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,6 +116,29 @@ class MainActivity : ComponentActivity() {
                 )
                 com.example.widget.WidgetUpdater.updateAllWidgets(this@MainActivity)
             }
+            LaunchedEffect(settings.autoCheckUpdatesEnabled) {
+                if (settings.autoCheckUpdatesEnabled) {
+                    UpdateNotifier.schedulePeriodicCheck(this@MainActivity)
+                } else {
+                    UpdateNotifier.cancelPeriodicCheck(this@MainActivity)
+                }
+            }
+            LaunchedEffect(Unit) {
+                val current = (application as VigilApplication).settingsRepository.getSettings()
+                if (pendingUpdateRelease.value == null && UpdateNotifier.shouldRunAutoCheck(current)) {
+                    val now = System.currentTimeMillis()
+                    (application as VigilApplication).settingsRepository.update {
+                        it.copy(updateLastCheckMillis = now)
+                    }
+                    val result = GitHubUpdateChecker.fetchLatestRelease()
+                    if (result is UpdateCheckResult.Success &&
+                        UpdateNotifier.shouldPromptRelease(result.release, current, now)
+                    ) {
+                        pendingUpdateAutoStart.value = false
+                        pendingUpdateRelease.value = result.release
+                    }
+                }
+            }
             val darkTheme = when (settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -119,6 +151,40 @@ class MainActivity : ComponentActivity() {
                 appPalette = settings.appPalette,
             ) {
                 VigilRootApp(viewModel = viewModel)
+
+                pendingUpdateRelease.value?.let { release ->
+                    UpdateAvailableDialog(
+                        release = release,
+                        autoStartDownload = pendingUpdateAutoStart.value,
+                        onRemindLater = {
+                            UpdateNotifier.cancelNotification(this@MainActivity)
+                            val remindAt = System.currentTimeMillis() + UpdateNotifier.REMIND_LATER_MILLIS
+                            viewModel.updateSettings {
+                                it.copy(
+                                    updateRemindAfterMillis = remindAt,
+                                    updateLastNotifiedVersionKey = "",
+                                )
+                            }
+                            pendingUpdateRelease.value = null
+                            pendingUpdateAutoStart.value = false
+                        },
+                        onNeverShowAgain = {
+                            UpdateNotifier.cancelNotification(this@MainActivity)
+                            viewModel.updateSettings {
+                                it.copy(
+                                    updateIgnoredVersionKey = release.uniqueKey,
+                                    updateRemindAfterMillis = 0L,
+                                )
+                            }
+                            pendingUpdateRelease.value = null
+                            pendingUpdateAutoStart.value = false
+                        },
+                        onDismiss = {
+                            pendingUpdateRelease.value = null
+                            pendingUpdateAutoStart.value = false
+                        },
+                    )
+                }
             }
         }
     }
@@ -131,6 +197,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleDeepLinkIntent(intent: Intent?) {
         if (intent == null) return
+        val updateRelease = UpdateNotifier.releaseFromIntent(intent)
+        if (updateRelease != null) {
+            pendingUpdateAutoStart.value = intent.getBooleanExtra(UpdateNotifier.EXTRA_AUTO_START_UPDATE, false)
+            pendingUpdateRelease.value = updateRelease
+            intent.removeExtra(UpdateNotifier.EXTRA_OPEN_UPDATE_DIALOG)
+            intent.removeExtra(UpdateNotifier.EXTRA_AUTO_START_UPDATE)
+            return
+        }
         val openQuickAdd = intent.getBooleanExtra(TodayListWidgetProvider.EXTRA_OPEN_QUICK_ADD, false)
         if (openQuickAdd) {
             viewModel.selectTab(AppTab.TASKS)

@@ -8,6 +8,8 @@
     <string name="notif_channel_alarm_desc">Critical ringing alarms that wake the screen and require manual dismissal.</string>
     <string name="notif_channel_persistent_name">Persistent Task Reminders</string>
     <string name="notif_channel_persistent_desc">Sticky reminders that resist Clear All and include Done, Snooze, and Reschedule controls.</string>
+    <string name="notif_channel_updates_name">App Updates</string>
+    <string name="notif_channel_updates_desc">Notifications when a new version of Vigil is available on GitHub, with changelog and quick actions.</string>
     <string name="action_done">Done</string>
     <string name="action_snooze_5">Snooze 5m</string>
     <string name="action_snooze_10">Snooze 10m</string>
