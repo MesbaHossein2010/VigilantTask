@@ -25,8 +25,8 @@ android {
       ?.trim()
       ?.takeIf { it.isNotEmpty() }
 
-    versionCode = ciVersionCode ?: 201
-    versionName = ciVersionName ?: "2.1.0"
+    versionCode = ciVersionCode ?: 301
+    versionName = ciVersionName ?: "2.2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

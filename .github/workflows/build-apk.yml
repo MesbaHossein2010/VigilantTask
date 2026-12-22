@@ -46,13 +46,13 @@ jobs:
       - name: Compute monotonic app version
         id: version
         run: |
-          BASE_CODE=200
+          BASE_CODE=300
           VERSION_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW_TAG="${GITHUB_REF_NAME#v}"
             VERSION_NAME="${RAW_TAG}"
           else
-            VERSION_NAME="1.${GITHUB_RUN_NUMBER}.0"
+            VERSION_NAME="2.2.${GITHUB_RUN_NUMBER}"
           fi
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -137,20 +137,22 @@ jobs:
           APKSIGNER="${BUILD_TOOLS}/apksigner"
           AAPT2="${BUILD_TOOLS}/aapt2"
 
-          "$ZIPALIGN" -f -p 4 "$RAW_APK" dist/vigil-aligned.apk
+          # Preserve 16KB page alignment required by Android 15+/16+ when extractNativeLibs=false
+          "$ZIPALIGN" -f -P 16 4 "$RAW_APK" dist/vigil-aligned.apk
           "$APKSIGNER" sign \
             --ks debug.keystore \
             --ks-pass pass:android \
             --ks-key-alias androiddebugkey \
             --key-pass pass:android \
+            --v1-signing-enabled false \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
             --out dist/vigil-latest.apk \
             dist/vigil-aligned.apk
           rm -f dist/vigil-aligned.apk
 
-          "$ZIPALIGN" -c -p 4 dist/vigil-latest.apk
-          "$APKSIGNER" verify --verbose --print-certs dist/vigil-latest.apk
+          "$ZIPALIGN" -c -P 16 -v 4 dist/vigil-latest.apk | tail -n 12
+          "$APKSIGNER" verify --min-sdk-version 24 --verbose --print-certs dist/vigil-latest.apk
           unzip -t dist/vigil-latest.apk | tail -n 5
           "$AAPT2" dump badging dist/vigil-latest.apk | head -n 5
 

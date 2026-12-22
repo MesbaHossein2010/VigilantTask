@@ -669,6 +669,7 @@ fun SettingsScreen(
                         var latestRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
                         var isCheckingUpdate by remember { mutableStateOf(false) }
                         var isInstalling by remember { mutableStateOf(false) }
+                        val hasUpdate = latestRelease?.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) == true
 
                         DisposableEffect(Unit) {
                             scope.launch {
@@ -676,14 +677,11 @@ fun SettingsScreen(
                                 val release = GitHubUpdateChecker.fetchLatestRelease()
                                 latestRelease = release
                                 isCheckingUpdate = false
-                                if (release != null) {
-                                    if (release.tagName != "v${BuildConfig.VERSION_NAME}" && release.tagName != BuildConfig.VERSION_NAME) {
-                                        updateStatus = "Update available: ${release.tagName}"
-                                    } else {
-                                        updateStatus = "You are on the latest version (${BuildConfig.VERSION_NAME})"
-                                    }
-                                } else {
-                                    updateStatus = "Could not check for updates"
+                                updateStatus = when {
+                                    release == null -> "Could not check for updates"
+                                    release.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) ->
+                                        "Update available: ${release.displayLabel}"
+                                    else -> "You are on the latest version (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE})"
                                 }
                             }
                             onDispose {}
@@ -703,7 +701,7 @@ fun SettingsScreen(
                                 Text(
                                     text = updateStatus!!,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (latestRelease != null && latestRelease?.tagName != "v${BuildConfig.VERSION_NAME}" && latestRelease?.tagName != BuildConfig.VERSION_NAME) semantic.success else MaterialTheme.colorScheme.onSurface,
+                                    color = if (hasUpdate) semantic.success else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                             if (latestRelease?.releaseNotes?.isNotBlank() == true) {
@@ -726,14 +724,11 @@ fun SettingsScreen(
                                             val release = GitHubUpdateChecker.fetchLatestRelease()
                                             latestRelease = release
                                             isCheckingUpdate = false
-                                            if (release != null) {
-                                                if (release.tagName != "v${BuildConfig.VERSION_NAME}" && release.tagName != BuildConfig.VERSION_NAME) {
-                                                    updateStatus = "Update available: ${release.tagName}"
-                                                } else {
-                                                    updateStatus = "You are on the latest version (${BuildConfig.VERSION_NAME})"
-                                                }
-                                            } else {
-                                                updateStatus = "Failed to connect to GitHub releases"
+                                            updateStatus = when {
+                                                release == null -> "Failed to connect to GitHub releases"
+                                                release.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) ->
+                                                    "Update available: ${release.displayLabel}"
+                                                else -> "You are on the latest version (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE})"
                                             }
                                         }
                                     },
@@ -745,7 +740,7 @@ fun SettingsScreen(
                                 }
 
                                 val apkUrl = latestRelease?.apkDownloadUrl
-                                if (apkUrl != null && latestRelease?.tagName != "v${BuildConfig.VERSION_NAME}" && latestRelease?.tagName != BuildConfig.VERSION_NAME) {
+                                if (apkUrl != null && hasUpdate) {
                                     Button(
                                         onClick = {
                                             scope.launch {
