@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +86,7 @@ import com.example.ui.theme.VigilThemeTokens
 import com.example.util.GitHubReleaseInfo
 import com.example.util.GitHubUpdateChecker
 import com.example.util.OemAutoStartHelper
+import com.example.util.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -666,25 +668,36 @@ fun SettingsScreen(
 
                     item {
                         var updateStatus by remember { mutableStateOf<String?>(null) }
+                        var updateError by remember { mutableStateOf(false) }
                         var latestRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
                         var isCheckingUpdate by remember { mutableStateOf(false) }
                         var isInstalling by remember { mutableStateOf(false) }
                         val hasUpdate = latestRelease?.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) == true
 
-                        DisposableEffect(Unit) {
-                            scope.launch {
-                                isCheckingUpdate = true
-                                val release = GitHubUpdateChecker.fetchLatestRelease()
-                                latestRelease = release
-                                isCheckingUpdate = false
-                                updateStatus = when {
-                                    release == null -> "Could not check for updates"
-                                    release.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) ->
-                                        "Update available: ${release.displayLabel}"
-                                    else -> "You are on the latest version (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE})"
+                        fun applyResult(result: UpdateCheckResult) {
+                            when (result) {
+                                is UpdateCheckResult.Success -> {
+                                    latestRelease = result.release
+                                    updateError = false
+                                    updateStatus = if (result.release.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
+                                        "Update available: ${result.release.displayLabel}"
+                                    } else {
+                                        "You are on the latest version (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE})"
+                                    }
+                                }
+                                is UpdateCheckResult.Error -> {
+                                    latestRelease = null
+                                    updateError = true
+                                    updateStatus = result.message
                                 }
                             }
-                            onDispose {}
+                        }
+
+                        LaunchedEffect(Unit) {
+                            isCheckingUpdate = true
+                            val result = GitHubUpdateChecker.fetchLatestRelease()
+                            isCheckingUpdate = false
+                            applyResult(result)
                         }
 
                         SettingsCard(
@@ -701,7 +714,11 @@ fun SettingsScreen(
                                 Text(
                                     text = updateStatus!!,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (hasUpdate) semantic.success else MaterialTheme.colorScheme.onSurface,
+                                    color = when {
+                                        updateError -> semantic.critical
+                                        hasUpdate -> semantic.success
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
                                 )
                             }
                             if (latestRelease?.releaseNotes?.isNotBlank() == true) {
@@ -720,23 +737,18 @@ fun SettingsScreen(
                                     onClick = {
                                         scope.launch {
                                             isCheckingUpdate = true
+                                            updateError = false
                                             updateStatus = "Checking GitHub releases..."
-                                            val release = GitHubUpdateChecker.fetchLatestRelease()
-                                            latestRelease = release
+                                            val result = GitHubUpdateChecker.fetchLatestRelease()
                                             isCheckingUpdate = false
-                                            updateStatus = when {
-                                                release == null -> "Failed to connect to GitHub releases"
-                                                release.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) ->
-                                                    "Update available: ${release.displayLabel}"
-                                                else -> "You are on the latest version (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE})"
-                                            }
+                                            applyResult(result)
                                         }
                                     },
                                     enabled = !isCheckingUpdate && !isInstalling,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
                                 ) {
-                                    Text(if (isCheckingUpdate) "Checking..." else "Check for Updates")
+                                    Text(if (isCheckingUpdate) "Checking..." else "Check for Updates", maxLines = 1)
                                 }
 
                                 val apkUrl = latestRelease?.apkDownloadUrl
@@ -745,9 +757,10 @@ fun SettingsScreen(
                                         onClick = {
                                             scope.launch {
                                                 isInstalling = true
-                                                GitHubUpdateChecker.downloadAndInstall(context, apkUrl) { msg ->
+                                                val ok = GitHubUpdateChecker.downloadAndInstall(context, apkUrl) { msg ->
                                                     updateStatus = msg
                                                 }
+                                                updateError = !ok
                                                 isInstalling = false
                                             }
                                         },
@@ -755,8 +768,17 @@ fun SettingsScreen(
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
                                     ) {
-                                        Text(if (isInstalling) "Downloading..." else "Install Update")
+                                        Text(if (isInstalling) "Downloading..." else "Install Update", maxLines = 1)
                                     }
+                                }
+                            }
+                            if (updateError) {
+                                OutlinedButton(
+                                    onClick = { uriHandler.openUri(GitHubUpdateChecker.RELEASES_PAGE_URL) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("Open GitHub Releases in Browser")
                                 }
                             }
                         }
