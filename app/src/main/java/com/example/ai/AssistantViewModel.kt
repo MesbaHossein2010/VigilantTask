@@ -521,7 +521,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     } else {
                         "Anytime"
                     }
-                    AppliedActionBadge(label = "Added: ${action.title} · $whenLabel", succeeded = true)
+                    val prioLabel = action.priority.name.lowercase().replaceFirstChar { it.uppercase() }
+                    val deliveryLabel = when (delivery) {
+                        DeliveryMode.PERSISTENT -> "Pinned"
+                        DeliveryMode.FULL_SCREEN_ALARM -> "Alarm"
+                        DeliveryMode.STANDARD -> "Standard"
+                    }
+                    AppliedActionBadge(
+                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel",
+                        succeeded = true,
+                    )
                 }
 
                 is AssistantAction.UpdateTask -> {
