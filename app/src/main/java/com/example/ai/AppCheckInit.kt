@@ -82,16 +82,39 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
-/** Returns true if FirebaseApp is initialized (or initializes cleanly from bundled google-services resources). */
-fun isFirebaseInitialized(context: Context): Boolean {
+/**
+ * Returns null if FirebaseApp is initialized (or initializes cleanly from bundled google-services resources),
+ * or a clear user-facing diagnostic message explaining why initialization failed.
+ */
+fun firebaseInitError(context: Context): String? {
     return try {
         if (FirebaseApp.getApps(context).isNotEmpty()) {
-            true
+            return null
+        }
+        val appIdRes = context.resources.getIdentifier("google_app_id", "string", context.packageName)
+        val apiKeyRes = context.resources.getIdentifier("google_api_key", "string", context.packageName)
+        val projectIdRes = context.resources.getIdentifier("project_id", "string", context.packageName)
+        val missing = buildList {
+            if (appIdRes == 0 || context.getString(appIdRes).isBlank()) add("google_app_id")
+            if (apiKeyRes == 0 || context.getString(apiKeyRes).isBlank()) add("google_api_key")
+            if (projectIdRes == 0 || context.getString(projectIdRes).isBlank()) add("project_id")
+        }
+        if (missing.isNotEmpty()) {
+            Log.e(TAG, "Missing bundled Firebase resources: ${missing.joinToString()}")
+            return "Firebase config isn't bundled in this APK (missing ${missing.joinToString()}). " +
+                "In GitHub, add app/google-services.json or set the GOOGLE_SERVICES_JSON_BASE64 secret, " +
+                "then rebuild and update."
+        }
+        if (FirebaseApp.initializeApp(context) != null) {
+            null
         } else {
-            FirebaseApp.initializeApp(context) != null
+            "Firebase failed to initialize even though config resources are present. Try restarting the app or reinstalling."
         }
     } catch (e: Exception) {
         Log.e(TAG, "Firebase initialization check failed", e)
-        false
+        "Firebase initialization failed: ${e.message ?: e::class.java.simpleName}"
     }
 }
+
+/** Returns true if FirebaseApp is initialized (or initializes cleanly from bundled google-services resources). */
+fun isFirebaseInitialized(context: Context): Boolean = firebaseInitError(context) == null

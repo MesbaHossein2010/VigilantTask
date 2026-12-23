@@ -145,18 +145,55 @@ jobs:
           path: debug.keystore
           key: vigil-debug-keystore-v1
 
-      - name: Check Firebase config (google-services.json)
+      - name: Prepare and verify Firebase config (google-services.json)
         env:
           GS_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "$GS_SECRET" ]; then
-            echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
-            printf '%s' "$GS_SECRET" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            TRIMMED="$(printf '%s' "$GS_SECRET" | sed -e 's/^[[:space:]]*//')"
+            if [[ "$TRIMMED" == "{"* ]]; then
+              echo "Writing app/google-services.json from raw JSON in GOOGLE_SERVICES_JSON_BASE64 secret."
+              printf '%s' "$GS_SECRET" > app/google-services.json
+            else
+              echo "Decoding app/google-services.json from base64 GOOGLE_SERVICES_JSON_BASE64 secret."
+              printf '%s' "$GS_SECRET" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            fi
           elif [ -f app/google-services.json ]; then
             echo "Using app/google-services.json from repository."
+          elif [ -f google-services.json ]; then
+            echo "Found google-services.json at repository root; copying to app/google-services.json."
+            cp google-services.json app/google-services.json
           else
-            echo "::warning::app/google-services.json is missing! Vigil AI (Gemini) requires it. Add app/google-services.json to the repo or set the GOOGLE_SERVICES_JSON_BASE64 GitHub Secret."
+            {
+              echo "### Missing Firebase Config (\`app/google-services.json\`)"
+              echo "Vigil AI requires \`app/google-services.json\` to be bundled into the APK."
+              echo ""
+              echo "Fix (pick one):"
+              echo "1. **GitHub Secret (recommended):** Add secret \`GOOGLE_SERVICES_JSON_BASE64\` in **Settings → Secrets and variables → Actions** and paste either the raw \`google-services.json\` contents or its base64 string."
+              echo "2. **Repository file:** Upload \`google-services.json\` to \`app/google-services.json\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::app/google-services.json is missing! Add it to app/google-services.json or set the GOOGLE_SERVICES_JSON_BASE64 GitHub Secret (raw JSON or base64), then re-run this workflow."
+            exit 1
           fi
+
+          python3 - <<'PY'
+          import json, sys
+          try:
+              with open("app/google-services.json", "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as e:
+              print(f"::error::app/google-services.json is not valid JSON: {e}")
+              sys.exit(1)
+          clients = data.get("client", [])
+          pkgs = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in clients
+          ]
+          if "com.aistudio.vigiltasks.qrmkzv" not in pkgs:
+              print(f"::error::app/google-services.json does not contain package com.aistudio.vigiltasks.qrmkzv (found: {pkgs})")
+              sys.exit(1)
+          print("Verified app/google-services.json for com.aistudio.vigiltasks.qrmkzv.")
+          PY
 
       - name: Make gradlew executable
         run: chmod +x gradlew
@@ -167,6 +204,15 @@ jobs:
           VIGIL_VERSION_NAME: ${{ steps.version.outputs.name }}
           VIGIL_RELEASE_CHANNEL: ${{ steps.version.outputs.channel }}
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Verify Firebase resources bundled in build
+        run: |
+          GS_VALUES="app/build/generated/res/processDebugGoogleServices/values/values.xml"
+          if [ ! -f "$GS_VALUES" ] || ! grep -q "google_app_id" "$GS_VALUES" || ! grep -q "google_api_key" "$GS_VALUES"; then
+            echo "::error::Generated Firebase resources are missing ($GS_VALUES). Aborting so a broken APK is not published."
+            exit 1
+          fi
+          echo "Verified google_app_id and google_api_key are bundled in debug build."
 
       - name: Align, sign (v2+v3), and verify APK artifact
         id: apk_verify

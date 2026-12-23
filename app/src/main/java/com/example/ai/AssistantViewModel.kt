@@ -41,8 +41,6 @@ import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "AssistantViewModel"
-private const val MISSING_FIREBASE_CONFIG_MSG =
-    "Firebase isn't configured in this build (missing app/google-services.json). Add it to your GitHub repo or GOOGLE_SERVICES_JSON_BASE64 secret and rebuild, or run from AI Studio."
 
 sealed interface QuickVoiceState {
     data object Idle : QuickVoiceState
@@ -90,8 +88,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private val _quickVoiceState = MutableStateFlow<QuickVoiceState>(QuickVoiceState.Idle)
     val quickVoiceState: StateFlow<QuickVoiceState> = _quickVoiceState.asStateFlow()
 
-    private fun ensureFirebaseReadyError(): String? =
-        if (isFirebaseInitialized(app)) null else MISSING_FIREBASE_CONFIG_MSG
+    private fun ensureFirebaseReadyError(): String? = firebaseInitError(app)
 
     private var lastFailedPrompt: String? = null
     private var lastFailedImageUri: Uri? = null
