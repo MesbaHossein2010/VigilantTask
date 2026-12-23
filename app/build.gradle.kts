@@ -24,9 +24,16 @@ android {
       ?: (project.findProperty("VIGIL_VERSION_NAME") as? String))
       ?.trim()
       ?.takeIf { it.isNotEmpty() }
+    val ciReleaseChannel = (System.getenv("VIGIL_RELEASE_CHANNEL")
+      ?: (project.findProperty("VIGIL_RELEASE_CHANNEL") as? String))
+      ?.trim()
+      ?.lowercase()
+      ?.takeIf { it == "preview" || it == "stable" }
+      ?: "stable"
 
     versionCode = ciVersionCode ?: 301
     versionName = ciVersionName ?: "2.2.0"
+    buildConfigField("String", "RELEASE_CHANNEL", "\"$ciReleaseChannel\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

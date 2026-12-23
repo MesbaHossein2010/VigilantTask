@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +79,7 @@ import com.example.alarm.VigilNotificationHelper
 import com.example.data.importdata.ImportedGoogleTaskDraft
 import com.example.data.local.AlarmSettings
 import com.example.data.local.TaskWithDetails
+import com.example.data.local.UpdateChannel
 import com.example.guard.VigilGuardBridge
 import com.example.ui.components.GoogleTasksImportSheet
 import com.example.ui.components.PermissionGuideDialog
@@ -744,9 +746,9 @@ fun SettingsScreen(
                             }
                         }
 
-                        LaunchedEffect(Unit) {
+                        LaunchedEffect(settings.updateChannel) {
                             isCheckingUpdate = true
-                            val result = GitHubUpdateChecker.fetchLatestRelease()
+                            val result = GitHubUpdateChecker.fetchLatestRelease(settings.updateChannel)
                             isCheckingUpdate = false
                             applyResult(result)
                         }
@@ -756,17 +758,111 @@ fun SettingsScreen(
                             icon = Icons.Rounded.CloudDownload,
                             accent = semantic.success,
                         ) {
+                            val currentChannelLabel = if (BuildConfig.RELEASE_CHANNEL.equals("preview", true)) {
+                                "Unstable"
+                            } else {
+                                "Stable"
+                            }
                             Text(
-                                text = "Installed version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · $currentChannelLabel build",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+
+                            // Release channel selector (Stable vs Preview/Beta)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Update Channel",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    UpdateChannel.entries.forEach { channel ->
+                                        val selected = settings.updateChannel == channel
+                                        val btnModifier = Modifier
+                                            .weight(1f)
+                                            .testTag("update_channel_${channel.name.lowercase()}")
+                                        if (selected) {
+                                            Button(
+                                                onClick = { },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = btnModifier,
+                                            ) {
+                                                Text(channel.label, maxLines = 1)
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onUpdateSettings {
+                                                        it.copy(
+                                                            updateChannel = channel,
+                                                            updateIgnoredVersionKey = "",
+                                                            updateRemindAfterMillis = 0L,
+                                                        )
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = btnModifier,
+                                            ) {
+                                                Text(channel.label, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = settings.updateChannel.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (settings.updateChannel == UpdateChannel.PREVIEW) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = semantic.medium.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("unstable_channel_warning"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Warning,
+                                                contentDescription = "Warning",
+                                                tint = semantic.medium,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .size(18.dp),
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "Warning: Unstable test builds",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = semantic.medium,
+                                                )
+                                                Text(
+                                                    text = "Unstable releases may be buggy, incomplete, or not work properly. Use them only for testing. Only Stable releases send update notifications.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (updateStatus != null) {
                                 Text(
                                     text = updateStatus!!,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = when {
                                         updateError -> semantic.critical
+                                        hasUpdate && latestRelease?.isPrerelease == true -> semantic.medium
                                         hasUpdate -> semantic.success
                                         else -> MaterialTheme.colorScheme.onSurface
                                     },
@@ -796,8 +892,8 @@ fun SettingsScreen(
                                             isCheckingUpdate = true
                                             updateError = false
                                             updateProgress = UpdateProgress(stage = UpdateStage.IDLE, message = "")
-                                            updateStatus = "Checking GitHub releases..."
-                                            val result = GitHubUpdateChecker.fetchLatestRelease()
+                                            updateStatus = "Checking ${settings.updateChannel.label} releases..."
+                                            val result = GitHubUpdateChecker.fetchLatestRelease(settings.updateChannel)
                                             isCheckingUpdate = false
                                             applyResult(result)
                                         }
@@ -847,9 +943,9 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text("Automatic update checks", style = MaterialTheme.typography.titleSmall)
+                                    Text("Automatic update notifications", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "Periodically check GitHub and notify you with what's new",
+                                        "Periodically check GitHub and notify you only when a new Stable release is ready",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

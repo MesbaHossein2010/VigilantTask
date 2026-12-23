@@ -277,6 +277,16 @@ object VigilCompletionSounds {
         options.firstOrNull { it.key == key } ?: options.first()
 }
 
+enum class UpdateChannel(val label: String, val description: String) {
+    STABLE("Stable", "Only verified releases where every feature works. Receives update notifications."),
+    PREVIEW("Unstable", "Test builds with incomplete or in-progress features. No update notifications.");
+
+    companion object {
+        fun fromName(name: String?): UpdateChannel =
+            entries.firstOrNull { it.name == name } ?: STABLE
+    }
+}
+
 data class AlarmSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appPalette: AppPalette = AppPalette.CLASSIC,
@@ -304,6 +314,7 @@ data class AlarmSettings(
     val taskCompletionSoundEnabled: Boolean = true,
     val taskCompletionSoundKey: String = "done_spark",
     val autoCheckUpdatesEnabled: Boolean = true,
+    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val updateIgnoredVersionKey: String = "",
     val updateRemindAfterMillis: Long = 0L,
     val updateLastCheckMillis: Long = 0L,

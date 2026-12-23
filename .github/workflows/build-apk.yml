@@ -7,6 +7,20 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel: preview (testing) or stable (verified)"
+        required: true
+        type: choice
+        options:
+          - preview
+          - stable
+        default: preview
+      stable_version:
+        description: "Clean version name when promoting to stable (e.g., 2.3.0)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -43,7 +57,7 @@ jobs:
             "$SDK_MANAGER" "build-tools;37.0.0" || "$SDK_MANAGER" "build-tools;36.0.0" || true
           fi
 
-      - name: Compute monotonic app version
+      - name: Compute release channel and monotonic version
         id: version
         run: |
           BASE_CODE=300
@@ -51,12 +65,27 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW_TAG="${GITHUB_REF_NAME#v}"
             VERSION_NAME="${RAW_TAG}"
+            if [[ "$RAW_TAG" =~ (preview|beta|alpha|rc|dev) ]]; then
+              CHANNEL="preview"
+            else
+              CHANNEL="stable"
+            fi
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${{ inputs.channel }}" == "stable" ]]; then
+            CHANNEL="stable"
+            if [[ -n "${{ inputs.stable_version }}" ]]; then
+              VERSION_NAME="${{ inputs.stable_version }}"
+            else
+              VERSION_NAME="2.2.${GITHUB_RUN_NUMBER}"
+            fi
           else
-            VERSION_NAME="2.2.${GITHUB_RUN_NUMBER}"
+            # Regular pushes to main/master always publish to the Preview test lane
+            CHANNEL="preview"
+            VERSION_NAME="2.3.0-preview.${GITHUB_RUN_NUMBER}"
           fi
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Building Vigil v${VERSION_NAME} (versionCode=${VERSION_CODE})"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "Building Vigil v${VERSION_NAME} (versionCode=${VERSION_CODE}, channel=${CHANNEL})"
 
       - name: Restore cached debug keystore
         id: ks_cache
@@ -136,6 +165,7 @@ jobs:
         env:
           VIGIL_VERSION_CODE: ${{ steps.version.outputs.code }}
           VIGIL_VERSION_NAME: ${{ steps.version.outputs.name }}
+          VIGIL_RELEASE_CHANNEL: ${{ steps.version.outputs.channel }}
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
       - name: Align, sign (v2+v3), and verify APK artifact
@@ -188,8 +218,8 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Publish Latest APK to Releases Page
-        if: (github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch'
+      - name: Publish Rolling Preview Pre-Release (testing builds)
+        if: steps.version.outputs.channel == 'preview' && ((github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -200,45 +230,66 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Delete previous floating "latest" release so the new APK & commit always replace it cleanly
-          if gh release view latest >/dev/null 2>&1; then
-            gh release delete latest --yes --cleanup-tag || true
+          # Rolling preview tag keeps the Stable "latest" release completely untouched.
+          if gh release view preview-latest >/dev/null 2>&1; then
+            gh release delete preview-latest --yes --cleanup-tag || true
           fi
 
-          # Point the "latest" tag to this exact commit
-          git tag -fa latest -m "Latest build (${SHORT_SHA})" "$GITHUB_SHA"
-          git push origin refs/tags/latest --force
+          git tag -fa preview-latest -m "Preview build (${SHORT_SHA})" "$GITHUB_SHA"
+          git push origin refs/tags/preview-latest --force
 
-          # Publish fresh "latest" release with the new APK
           VERSION_CODE="${{ steps.version.outputs.code }}"
           VERSION_NAME="${{ steps.version.outputs.name }}"
           SIGNING_SHA1="${{ steps.keystore.outputs.sha1 }}"
           SIGNING_SOURCE="${{ steps.keystore.outputs.source }}"
           APK_SIZE="${{ steps.apk_verify.outputs.size }}"
           APK_SHA256="${{ steps.apk_verify.outputs.sha256 }}"
-          gh release create latest dist/vigil-latest.apk \
+          gh release create preview-latest dist/vigil-latest.apk \
             --target "$GITHUB_SHA" \
-            --title "Vigil v${VERSION_NAME} (Build ${VERSION_CODE}) · ${SHORT_SHA}" \
-            --notes "Automated in-place update APK from commit \`${GITHUB_SHA}\` (${BUILD_TIME}).
+            --prerelease \
+            --title "Preview · Vigil v${VERSION_NAME} (Build ${VERSION_CODE}) · ${SHORT_SHA}" \
+            --notes "In-progress **Preview** build for testing new features before promoting to Stable (\`${GITHUB_SHA}\`, ${BUILD_TIME}).
 
+          - **Channel:** \`preview\` (does not replace Stable)
           - **Version:** \`v${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
           - **Size:** \`${APK_SIZE}\` · **SHA-256:** \`${APK_SHA256}\`
           - **Signing SHA-1:** \`${SIGNING_SHA1}\` (v2+v3 verified, source: \`${SIGNING_SOURCE}\`)
           - **Latest change:** ${COMMIT_MSG}
 
-          Install directly over the previous Vigil APK signed with the same key — tasks, lists, alarms, and settings are preserved." \
-            --latest
+          To promote this build to **Stable** after testing, push a \`vX.Y.Z\` tag or run this workflow manually with \`channel=stable\`."
 
-      - name: Publish Versioned APK Release (on v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Promote Official Stable Release
+        if: steps.version.outputs.channel == 'stable' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG_NAME="${GITHUB_REF_NAME}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          VERSION_CODE="${{ steps.version.outputs.code }}"
+          VERSION_NAME="${{ steps.version.outputs.name }}"
+          SIGNING_SHA1="${{ steps.keystore.outputs.sha1 }}"
+          SIGNING_SOURCE="${{ steps.keystore.outputs.source }}"
+          APK_SIZE="${{ steps.apk_verify.outputs.size }}"
+          APK_SHA256="${{ steps.apk_verify.outputs.sha256 }}"
+
+          TAG_NAME="v${VERSION_NAME#v}"
+          NOTES="Verified **Stable** release of Vigil (\`${GITHUB_SHA}\`, ${BUILD_TIME}).
+
+          - **Channel:** \`stable\`
+          - **Version:** \`v${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)
+          - **Size:** \`${APK_SIZE}\` · **SHA-256:** \`${APK_SHA256}\`
+          - **Signing SHA-1:** \`${SIGNING_SHA1}\` (v2+v3 verified, source: \`${SIGNING_SOURCE}\`)
+          - **Change:** ${COMMIT_MSG}
+
+          Install directly over previous Vigil builds — tasks, lists, alarms, and settings are preserved."
+
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" dist/vigil-latest.apk --clobber
           else
             gh release create "$TAG_NAME" dist/vigil-latest.apk \
-              --title "$TAG_NAME" \
-              --generate-notes
+              --target "$GITHUB_SHA" \
+              --title "Stable · Vigil v${VERSION_NAME} (Build ${VERSION_CODE})" \
+              --notes "$NOTES" \
+              --latest
           fi

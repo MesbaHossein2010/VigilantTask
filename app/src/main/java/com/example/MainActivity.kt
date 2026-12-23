@@ -159,7 +159,7 @@ class MainActivity : ComponentActivity() {
                     (application as VigilApplication).settingsRepository.update {
                         it.copy(updateLastCheckMillis = now)
                     }
-                    val result = GitHubUpdateChecker.fetchLatestRelease()
+                    val result = GitHubUpdateChecker.fetchLatestRelease(current.updateChannel)
                     if (result is UpdateCheckResult.Success &&
                         UpdateNotifier.shouldPromptRelease(result.release, current, now)
                     ) {

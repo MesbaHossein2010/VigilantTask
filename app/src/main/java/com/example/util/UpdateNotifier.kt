@@ -37,6 +37,7 @@ object UpdateNotifier {
     const val EXTRA_RELEASE_NOTES = "extra_release_notes"
     const val EXTRA_RELEASE_APK_URL = "extra_release_apk_url"
     const val EXTRA_RELEASE_KEY = "extra_release_key"
+    const val EXTRA_RELEASE_IS_PRERELEASE = "extra_release_is_prerelease"
 
     /** Minimum gap between automatic background or launch checks. */
     const val CHECK_THROTTLE_MILLIS = 6L * 60L * 60L * 1000L // 6 hours
@@ -117,9 +118,11 @@ object UpdateNotifier {
         val now = System.currentTimeMillis()
         app.settingsRepository.update { it.copy(updateLastCheckMillis = now) }
 
-        val result = GitHubUpdateChecker.fetchLatestRelease()
+        // System tray notifications are strictly for Stable releases only.
+        val result = GitHubUpdateChecker.fetchLatestRelease(com.example.data.local.UpdateChannel.STABLE)
         if (result !is UpdateCheckResult.Success) return
         val release = result.release
+        if (release.isPrerelease) return
         if (!shouldPromptRelease(release, settings, now)) return
 
         // Don't re-post the exact same tray notification unless Remind Later expired and cleared the key
@@ -130,6 +133,7 @@ object UpdateNotifier {
     }
 
     fun postUpdateNotification(context: Context, release: GitHubReleaseInfo) {
+        if (release.isPrerelease) return
         if (!VigilNotificationHelper.hasNotificationPermission(context)) return
         ensureChannel(context)
 
@@ -172,13 +176,14 @@ object UpdateNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val titleText = "Stable update · ${release.displayLabel}"
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES_ID)
             .setSmallIcon(R.drawable.ic_stat_vigil)
-            .setContentTitle("Update available · ${release.displayLabel}")
+            .setContentTitle(titleText)
             .setContentText(shortSummary)
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .setBigContentTitle("Update available · ${release.displayLabel}")
+                    .setBigContentTitle(titleText)
                     .bigText(summary)
                     .setSummaryText("Vigil v${BuildConfig.VERSION_NAME} → v${release.versionName}"),
             )
@@ -212,6 +217,7 @@ object UpdateNotifier {
             tagName = tagName,
             releaseNotes = intent.getStringExtra(EXTRA_RELEASE_NOTES).orEmpty(),
             apkDownloadUrl = intent.getStringExtra(EXTRA_RELEASE_APK_URL)?.takeIf { it.isNotBlank() },
+            isPrerelease = intent.getBooleanExtra(EXTRA_RELEASE_IS_PRERELEASE, false),
         )
     }
 
@@ -229,5 +235,6 @@ object UpdateNotifier {
         putExtra(EXTRA_RELEASE_TAG, release.tagName)
         putExtra(EXTRA_RELEASE_NOTES, release.releaseNotes)
         putExtra(EXTRA_RELEASE_APK_URL, release.apkDownloadUrl.orEmpty())
+        putExtra(EXTRA_RELEASE_IS_PRERELEASE, release.isPrerelease)
     }
 }

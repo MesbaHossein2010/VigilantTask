@@ -15,6 +15,7 @@ import com.example.data.local.DeliveryMode
 import com.example.data.local.DismissMode
 import com.example.data.local.ThemeMode
 import com.example.data.local.TimeoutAction
+import com.example.data.local.UpdateChannel
 import com.example.data.local.VibrationPattern
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -51,6 +52,7 @@ class SettingsRepository(private val context: Context) {
         val TASK_COMPLETION_ENABLED = booleanPreferencesKey("task_completion_enabled")
         val TASK_COMPLETION_SOUND = stringPreferencesKey("task_completion_sound")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
         val UPDATE_IGNORED_KEY = stringPreferencesKey("update_ignored_version_key")
         val UPDATE_REMIND_AFTER = longPreferencesKey("update_remind_after_millis")
         val UPDATE_LAST_CHECK = longPreferencesKey("update_last_check_millis")
@@ -101,6 +103,7 @@ class SettingsRepository(private val context: Context) {
             taskCompletionSoundEnabled = prefs[Keys.TASK_COMPLETION_ENABLED] ?: defaultSettings.taskCompletionSoundEnabled,
             taskCompletionSoundKey = prefs[Keys.TASK_COMPLETION_SOUND] ?: defaultSettings.taskCompletionSoundKey,
             autoCheckUpdatesEnabled = prefs[Keys.AUTO_CHECK_UPDATES] ?: defaultSettings.autoCheckUpdatesEnabled,
+            updateChannel = UpdateChannel.fromName(prefs[Keys.UPDATE_CHANNEL] ?: defaultSettings.updateChannel.name),
             updateIgnoredVersionKey = prefs[Keys.UPDATE_IGNORED_KEY] ?: defaultSettings.updateIgnoredVersionKey,
             updateRemindAfterMillis = prefs[Keys.UPDATE_REMIND_AFTER] ?: defaultSettings.updateRemindAfterMillis,
             updateLastCheckMillis = prefs[Keys.UPDATE_LAST_CHECK] ?: defaultSettings.updateLastCheckMillis,
@@ -140,6 +143,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.TASK_COMPLETION_ENABLED] = updated.taskCompletionSoundEnabled
             prefs[Keys.TASK_COMPLETION_SOUND] = updated.taskCompletionSoundKey
             prefs[Keys.AUTO_CHECK_UPDATES] = updated.autoCheckUpdatesEnabled
+            prefs[Keys.UPDATE_CHANNEL] = updated.updateChannel.name
             prefs[Keys.UPDATE_IGNORED_KEY] = updated.updateIgnoredVersionKey
             prefs[Keys.UPDATE_REMIND_AFTER] = updated.updateRemindAfterMillis
             prefs[Keys.UPDATE_LAST_CHECK] = updated.updateLastCheckMillis

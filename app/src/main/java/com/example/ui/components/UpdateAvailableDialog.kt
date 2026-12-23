@@ -112,23 +112,24 @@ fun UpdateAvailableDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val badgeColor = if (release.isPrerelease) semantic.medium else semantic.success
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = semantic.success.copy(alpha = 0.14f),
+                        color = badgeColor.copy(alpha = 0.14f),
                         modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SystemUpdate,
                             contentDescription = "Update available",
-                            tint = semantic.success,
+                            tint = badgeColor,
                             modifier = Modifier.padding(10.dp),
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "UPDATE AVAILABLE",
+                            text = if (release.isPrerelease) "UNSTABLE · TEST RELEASE" else "STABLE RELEASE",
                             style = MonoTimeStyle,
-                            color = semantic.success,
+                            color = badgeColor,
                         )
                         Text(
                             text = release.displayLabel,
@@ -143,6 +144,22 @@ fun UpdateAvailableDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                if (release.isPrerelease) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = semantic.medium.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "This is an unstable test build. It may be incomplete or might not work properly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),

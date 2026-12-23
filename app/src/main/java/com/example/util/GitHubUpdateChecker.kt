@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.example.data.local.UpdateChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -67,6 +68,7 @@ data class GitHubReleaseInfo(
     val tagName: String,
     val releaseNotes: String,
     val apkDownloadUrl: String?,
+    val isPrerelease: Boolean = false,
 ) {
     fun isNewerThan(currentVersionCode: Int, currentVersionName: String): Boolean {
         if (versionCode != null) {
@@ -100,7 +102,7 @@ object GitHubUpdateChecker {
 
     const val RELEASES_PAGE_URL = "https://github.com/$OWNER/$REPO/releases/latest"
     private const val API_LATEST_URL = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
-    private const val API_LIST_URL = "https://api.github.com/repos/$OWNER/$REPO/releases?per_page=5"
+    private const val API_LIST_URL = "https://api.github.com/repos/$OWNER/$REPO/releases?per_page=20"
     private const val ATOM_FEED_URL = "https://github.com/$OWNER/$REPO/releases.atom"
     private const val EXPANDED_ASSETS_BASE = "https://github.com/$OWNER/$REPO/releases/expanded_assets/"
 
@@ -112,29 +114,44 @@ object GitHubUpdateChecker {
 
     private val versionCodeRegex = Regex("""versionCode\s*`?(\d+)`?""", RegexOption.IGNORE_CASE)
     private val buildRegex = Regex("""\(Build\s+(\d+)\)""", RegexOption.IGNORE_CASE)
-    private val versionNameRegex = Regex("""v(\d+\.\d+(?:\.\d+)?)""")
+    private val versionNameRegex = Regex("""v(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)""")
+    private val prereleaseTagRegex = Regex("""(preview|beta|alpha|rc|dev|nightly)""", RegexOption.IGNORE_CASE)
     private val apkHrefRegex = Regex("""href="([^"]*/releases/download/[^"]+\.apk)"""", RegexOption.IGNORE_CASE)
     private val htmlTagRegex = Regex("""<[^>]+>""")
 
-    suspend fun fetchLatestRelease(): UpdateCheckResult = withContext(Dispatchers.IO) {
+    suspend fun fetchLatestRelease(
+        channel: UpdateChannel = UpdateChannel.STABLE,
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val failures = mutableListOf<String>()
 
-        // 1) Primary: GitHub REST API /releases/latest
-        when (val latestRes = fetchFromApiLatest()) {
-            is UpdateCheckResult.Success -> return@withContext latestRes
-            is UpdateCheckResult.Error -> failures.add("API latest: ${latestRes.message}")
-        }
-
-        // 2) Fallback 1: GitHub REST API /releases list (catches prereleases or missing "latest" flag)
-        when (val listRes = fetchFromApiList()) {
-            is UpdateCheckResult.Success -> return@withContext listRes
-            is UpdateCheckResult.Error -> failures.add("API list: ${listRes.message}")
-        }
-
-        // 3) Fallback 2: github.com Atom feed (avoids api.github.com rate limits & regional blocks)
-        when (val atomRes = fetchFromAtomFeed()) {
-            is UpdateCheckResult.Success -> return@withContext atomRes
-            is UpdateCheckResult.Error -> failures.add("Web feed: ${atomRes.message}")
+        if (channel == UpdateChannel.PREVIEW) {
+            // Preview channel checks full release list first so pre-releases beat older Stable tags.
+            when (val listRes = fetchFromApiList(includePrereleases = true)) {
+                is UpdateCheckResult.Success -> return@withContext listRes
+                is UpdateCheckResult.Error -> failures.add("API list: ${listRes.message}")
+            }
+            when (val latestRes = fetchFromApiLatest()) {
+                is UpdateCheckResult.Success -> return@withContext latestRes
+                is UpdateCheckResult.Error -> failures.add("API latest: ${latestRes.message}")
+            }
+            when (val atomRes = fetchFromAtomFeed(includePrereleases = true)) {
+                is UpdateCheckResult.Success -> return@withContext atomRes
+                is UpdateCheckResult.Error -> failures.add("Web feed: ${atomRes.message}")
+            }
+        } else {
+            // Stable channel strictly skips pre-releases so incomplete test builds never interrupt users.
+            when (val latestRes = fetchFromApiLatest()) {
+                is UpdateCheckResult.Success -> return@withContext latestRes
+                is UpdateCheckResult.Error -> failures.add("API latest: ${latestRes.message}")
+            }
+            when (val listRes = fetchFromApiList(includePrereleases = false)) {
+                is UpdateCheckResult.Success -> return@withContext listRes
+                is UpdateCheckResult.Error -> failures.add("API list: ${listRes.message}")
+            }
+            when (val atomRes = fetchFromAtomFeed(includePrereleases = false)) {
+                is UpdateCheckResult.Success -> return@withContext atomRes
+                is UpdateCheckResult.Error -> failures.add("Web feed: ${atomRes.message}")
+            }
         }
 
         val combined = failures.joinToString(" | ")
@@ -173,35 +190,49 @@ object GitHubUpdateChecker {
         }
     }
 
-    private fun fetchFromApiList(): UpdateCheckResult {
+    private fun fetchFromApiList(includePrereleases: Boolean): UpdateCheckResult {
         return try {
             val response = httpGetText(API_LIST_URL, accept = "application/vnd.github+json")
             if (response.code != HttpURLConnection.HTTP_OK) {
                 return UpdateCheckResult.Error("HTTP ${response.code}")
             }
             val arr = JSONArray(response.body)
+            val candidates = mutableListOf<GitHubReleaseInfo>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (obj.optBoolean("draft", false)) continue
                 val info = parseReleaseJson(obj)
+                if (!includePrereleases && info.isPrerelease) continue
                 if (!info.apkDownloadUrl.isNullOrBlank()) {
-                    return UpdateCheckResult.Success(info)
+                    candidates.add(info)
                 }
             }
-            UpdateCheckResult.Error("no published release with an APK")
+            val best = candidates.maxWithOrNull(
+                compareBy<GitHubReleaseInfo> { it.versionCode ?: -1 }
+            )
+            if (best != null) {
+                UpdateCheckResult.Success(best)
+            } else {
+                UpdateCheckResult.Error(
+                    if (includePrereleases) "no published release with an APK"
+                    else "no stable release with an APK"
+                )
+            }
         } catch (e: Exception) {
             UpdateCheckResult.Error(describeException(e))
         }
     }
 
-    private fun fetchFromAtomFeed(): UpdateCheckResult {
+    private fun fetchFromAtomFeed(includePrereleases: Boolean): UpdateCheckResult {
         return try {
             val response = httpGetText(ATOM_FEED_URL, accept = "application/atom+xml, application/xml, text/xml")
             if (response.code != HttpURLConnection.HTTP_OK) {
                 return UpdateCheckResult.Error("HTTP ${response.code}")
             }
-            val parsed = parseFirstAtomEntry(response.body)
-                ?: return UpdateCheckResult.Error("no releases in feed")
+            val parsed = parseMatchingAtomEntry(response.body, includePrereleases)
+                ?: return UpdateCheckResult.Error(
+                    if (includePrereleases) "no releases in feed" else "no stable release in feed"
+                )
 
             val apkUrl = fetchApkUrlFromExpandedAssets(parsed.tagName)
                 ?: "https://github.com/$OWNER/$REPO/releases/download/${parsed.tagName}/vigil-latest.apk"
@@ -245,6 +276,10 @@ object GitHubUpdateChecker {
         val parsedVersionName = versionNameRegex.find(title)?.groupValues?.getOrNull(1)
             ?: tagName.removePrefix("v")
 
+        val isPre = json.optBoolean("prerelease", false) ||
+            prereleaseTagRegex.containsMatchIn(tagName) ||
+            prereleaseTagRegex.containsMatchIn(title)
+
         return GitHubReleaseInfo(
             title = title,
             versionName = parsedVersionName,
@@ -252,10 +287,11 @@ object GitHubUpdateChecker {
             tagName = tagName,
             releaseNotes = body,
             apkDownloadUrl = apkUrl,
+            isPrerelease = isPre,
         )
     }
 
-    private fun parseFirstAtomEntry(xml: String): GitHubReleaseInfo? {
+    private fun parseMatchingAtomEntry(xml: String, includePrereleases: Boolean): GitHubReleaseInfo? {
         val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
         val parser = factory.newPullParser()
         parser.setInput(StringReader(xml))
@@ -308,14 +344,23 @@ object GitHubUpdateChecker {
                         val parsedVersionName = versionNameRegex.find(cleanTitle)?.groupValues?.getOrNull(1)
                             ?: tagName.removePrefix("v")
 
-                        return GitHubReleaseInfo(
-                            title = cleanTitle,
-                            versionName = parsedVersionName,
-                            versionCode = parsedCode,
-                            tagName = tagName,
-                            releaseNotes = cleanNotes,
-                            apkDownloadUrl = null,
-                        )
+                        val isPre = prereleaseTagRegex.containsMatchIn(tagName) ||
+                            prereleaseTagRegex.containsMatchIn(cleanTitle)
+                        if (includePrereleases || !isPre) {
+                            return GitHubReleaseInfo(
+                                title = cleanTitle,
+                                versionName = parsedVersionName,
+                                versionCode = parsedCode,
+                                tagName = tagName,
+                                releaseNotes = cleanNotes,
+                                apkDownloadUrl = null,
+                                isPrerelease = isPre,
+                            )
+                        }
+                        insideEntry = false
+                        title = ""
+                        content = ""
+                        linkHref = ""
                     }
                     currentTag = ""
                 }
