@@ -752,6 +752,9 @@ fun SettingsScreen(
 
                         LaunchedEffect(settings.updateChannel) {
                             isCheckingUpdate = true
+                            latestRelease = null
+                            updateError = false
+                            updateStatus = "Checking ${settings.updateChannel.label} releases..."
                             val result = GitHubUpdateChecker.fetchLatestRelease(settings.updateChannel)
                             isCheckingUpdate = false
                             applyResult(result)

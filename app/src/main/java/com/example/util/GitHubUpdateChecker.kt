@@ -106,6 +106,8 @@ object GitHubUpdateChecker {
     private const val ATOM_FEED_URL = "https://github.com/$OWNER/$REPO/releases.atom"
     private const val EXPANDED_ASSETS_BASE = "https://github.com/$OWNER/$REPO/releases/expanded_assets/"
 
+    private const val API_PREVIEW_TAG_URL = "https://api.github.com/repos/$OWNER/$REPO/releases/tags/preview-latest"
+    private const val PREVIEW_TAG_PAGE_URL = "https://github.com/$OWNER/$REPO/releases/tag/preview-latest"
     private const val USER_AGENT = "Vigil-Android-App"
     private const val MIN_APK_BYTES = 1_048_576L
     private const val MAX_REDIRECTS = 5
@@ -117,6 +119,7 @@ object GitHubUpdateChecker {
     private val versionNameRegex = Regex("""v(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)""")
     private val prereleaseTagRegex = Regex("""(preview|beta|alpha|rc|dev|nightly)""", RegexOption.IGNORE_CASE)
     private val apkHrefRegex = Regex("""href="([^"]*/releases/download/[^"]+\.apk)"""", RegexOption.IGNORE_CASE)
+    private val titleTagRegex = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
     private val htmlTagRegex = Regex("""<[^>]+>""")
 
     suspend fun fetchLatestRelease(
@@ -125,36 +128,99 @@ object GitHubUpdateChecker {
         val failures = mutableListOf<String>()
 
         if (channel == UpdateChannel.PREVIEW) {
-            // Preview channel checks full release list first so pre-releases beat older Stable tags.
+            // Collect preview-capable candidates so a stale/rate-limited list endpoint can never
+            // silently drop back to the Stable-only /releases/latest build.
+            val candidates = mutableListOf<Pair<String, GitHubReleaseInfo>>()
+
             when (val listRes = fetchFromApiList(includePrereleases = true)) {
-                is UpdateCheckResult.Success -> return@withContext listRes
+                is UpdateCheckResult.Success -> candidates.add("api-list" to listRes.release)
                 is UpdateCheckResult.Error -> failures.add("API list: ${listRes.message}")
             }
-            when (val latestRes = fetchFromApiLatest()) {
-                is UpdateCheckResult.Success -> return@withContext latestRes
-                is UpdateCheckResult.Error -> failures.add("API latest: ${latestRes.message}")
+
+            // Directly check the rolling preview-latest tag when the list missed or returned only Stable
+            val listHasPreview = candidates.any { it.second.isPrerelease }
+            if (!listHasPreview) {
+                when (val tagRes = fetchFromApiTag(API_PREVIEW_TAG_URL)) {
+                    is UpdateCheckResult.Success -> candidates.add("api-tag" to tagRes.release)
+                    is UpdateCheckResult.Error -> failures.add("API preview tag: ${tagRes.message}")
+                }
             }
-            when (val atomRes = fetchFromAtomFeed(includePrereleases = true)) {
-                is UpdateCheckResult.Success -> return@withContext atomRes
-                is UpdateCheckResult.Error -> failures.add("Web feed: ${atomRes.message}")
+
+            // Fall back to zero-rate-limit web endpoints (Atom feed + direct preview tag page)
+            // before ever considering Stable-only /releases/latest.
+            if (candidates.none { it.second.isPrerelease }) {
+                when (val atomRes = fetchFromAtomFeed(includePrereleases = true)) {
+                    is UpdateCheckResult.Success -> candidates.add("atom" to atomRes.release)
+                    is UpdateCheckResult.Error -> failures.add("Web feed: ${atomRes.message}")
+                }
+            }
+            if (candidates.none { it.second.isPrerelease }) {
+                when (val pageRes = fetchFromPreviewTagPage()) {
+                    is UpdateCheckResult.Success -> candidates.add("tag-page" to pageRes.release)
+                    is UpdateCheckResult.Error -> failures.add("Preview page: ${pageRes.message}")
+                }
+            }
+
+            val best = candidates.maxWithOrNull(
+                compareBy<Pair<String, GitHubReleaseInfo>> { it.second.versionCode ?: -1 }
+                    .thenBy { if (it.second.isPrerelease) 1 else 0 }
+            )
+            if (best != null) {
+                VigilDiagnostics.log(
+                    "UpdateChecker",
+                    "channel=PREVIEW src=${best.first} tag=${best.second.tagName} code=${best.second.versionCode} pre=${best.second.isPrerelease}" +
+                        if (failures.isNotEmpty()) " (errors: ${failures.joinToString("; ")})" else "",
+                )
+                return@withContext UpdateCheckResult.Success(best.second)
+            }
+
+            // Last-resort fallback only when every preview-capable endpoint failed.
+            when (val latestRes = fetchFromApiLatest()) {
+                is UpdateCheckResult.Success -> {
+                    VigilDiagnostics.warn(
+                        "UpdateChecker",
+                        "channel=PREVIEW fell back to api-latest tag=${latestRes.release.tagName} code=${latestRes.release.versionCode} (${failures.joinToString("; ")})",
+                    )
+                    return@withContext latestRes
+                }
+                is UpdateCheckResult.Error -> failures.add("API latest: ${latestRes.message}")
             }
         } else {
             // Stable channel strictly skips pre-releases so incomplete test builds never interrupt users.
             when (val latestRes = fetchFromApiLatest()) {
-                is UpdateCheckResult.Success -> return@withContext latestRes
+                is UpdateCheckResult.Success -> {
+                    VigilDiagnostics.log(
+                        "UpdateChecker",
+                        "channel=STABLE src=api-latest tag=${latestRes.release.tagName} code=${latestRes.release.versionCode}",
+                    )
+                    return@withContext latestRes
+                }
                 is UpdateCheckResult.Error -> failures.add("API latest: ${latestRes.message}")
             }
             when (val listRes = fetchFromApiList(includePrereleases = false)) {
-                is UpdateCheckResult.Success -> return@withContext listRes
+                is UpdateCheckResult.Success -> {
+                    VigilDiagnostics.log(
+                        "UpdateChecker",
+                        "channel=STABLE src=api-list tag=${listRes.release.tagName} code=${listRes.release.versionCode}",
+                    )
+                    return@withContext listRes
+                }
                 is UpdateCheckResult.Error -> failures.add("API list: ${listRes.message}")
             }
             when (val atomRes = fetchFromAtomFeed(includePrereleases = false)) {
-                is UpdateCheckResult.Success -> return@withContext atomRes
+                is UpdateCheckResult.Success -> {
+                    VigilDiagnostics.log(
+                        "UpdateChecker",
+                        "channel=STABLE src=atom tag=${atomRes.release.tagName} code=${atomRes.release.versionCode}",
+                    )
+                    return@withContext atomRes
+                }
                 is UpdateCheckResult.Error -> failures.add("Web feed: ${atomRes.message}")
             }
         }
 
         val combined = failures.joinToString(" | ")
+        VigilDiagnostics.warn("UpdateChecker", "channel=${channel.name} failed: $combined")
         val friendly = when {
             combined.contains("HTTP 404") ->
                 "Could not find a public release (HTTP 404). Make sure MesbaHossein2010/VigilantTask is public and has a published release."
@@ -172,16 +238,18 @@ object GitHubUpdateChecker {
         UpdateCheckResult.Error(friendly)
     }
 
-    private fun fetchFromApiLatest(): UpdateCheckResult {
+    private fun fetchFromApiLatest(): UpdateCheckResult = fetchFromApiTag(API_LATEST_URL)
+
+    private fun fetchFromApiTag(url: String): UpdateCheckResult {
         return try {
-            val response = httpGetText(API_LATEST_URL, accept = "application/vnd.github+json")
+            val response = httpGetText(url, accept = "application/vnd.github+json")
             if (response.code != HttpURLConnection.HTTP_OK) {
                 return UpdateCheckResult.Error("HTTP ${response.code}")
             }
             val json = JSONObject(response.body)
             val info = parseReleaseJson(json)
             if (info.apkDownloadUrl.isNullOrBlank()) {
-                UpdateCheckResult.Error("no APK asset in latest release")
+                UpdateCheckResult.Error("no APK asset in release ${info.tagName}")
             } else {
                 UpdateCheckResult.Success(info)
             }
@@ -209,6 +277,7 @@ object GitHubUpdateChecker {
             }
             val best = candidates.maxWithOrNull(
                 compareBy<GitHubReleaseInfo> { it.versionCode ?: -1 }
+                    .thenBy { if (it.isPrerelease && includePrereleases) 1 else 0 }
             )
             if (best != null) {
                 UpdateCheckResult.Success(best)
@@ -218,6 +287,44 @@ object GitHubUpdateChecker {
                     else "no stable release with an APK"
                 )
             }
+        } catch (e: Exception) {
+            UpdateCheckResult.Error(describeException(e))
+        }
+    }
+
+    private fun fetchFromPreviewTagPage(): UpdateCheckResult {
+        return try {
+            val response = httpGetText(PREVIEW_TAG_PAGE_URL, accept = "text/html,application/xhtml+xml")
+            if (response.code != HttpURLConnection.HTTP_OK) {
+                return UpdateCheckResult.Error("HTTP ${response.code}")
+            }
+            val htmlTitle = titleTagRegex.find(response.body)?.groupValues?.getOrNull(1)
+                ?.substringBefore("· Release")
+                ?.removePrefix("Release ")
+                ?.replace("&middot;", "·")
+                ?.trim()
+                .orEmpty()
+            val plain = response.body.replace(htmlTagRegex, " ").replace(Regex("""\s+"""), " ")
+            val parsedCode = buildRegex.find(htmlTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: versionCodeRegex.find(plain)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: buildRegex.find(plain)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val parsedVersionName = versionNameRegex.find(htmlTitle)?.groupValues?.getOrNull(1)
+                ?: versionNameRegex.find(plain)?.groupValues?.getOrNull(1)
+                ?: "preview-latest"
+            val apkUrl = fetchApkUrlFromExpandedAssets("preview-latest")
+                ?: return UpdateCheckResult.Error("no APK asset on preview-latest")
+
+            UpdateCheckResult.Success(
+                GitHubReleaseInfo(
+                    title = htmlTitle.ifBlank { "Preview · Vigil v$parsedVersionName" },
+                    versionName = parsedVersionName,
+                    versionCode = parsedCode,
+                    tagName = "preview-latest",
+                    releaseNotes = "Latest Unstable preview build from GitHub.",
+                    apkDownloadUrl = apkUrl,
+                    isPrerelease = true,
+                )
+            )
         } catch (e: Exception) {
             UpdateCheckResult.Error(describeException(e))
         }
@@ -301,6 +408,7 @@ object GitHubUpdateChecker {
         var title = ""
         var content = ""
         var linkHref = ""
+        val candidates = mutableListOf<GitHubReleaseInfo>()
 
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
@@ -347,14 +455,16 @@ object GitHubUpdateChecker {
                         val isPre = prereleaseTagRegex.containsMatchIn(tagName) ||
                             prereleaseTagRegex.containsMatchIn(cleanTitle)
                         if (includePrereleases || !isPre) {
-                            return GitHubReleaseInfo(
-                                title = cleanTitle,
-                                versionName = parsedVersionName,
-                                versionCode = parsedCode,
-                                tagName = tagName,
-                                releaseNotes = cleanNotes,
-                                apkDownloadUrl = null,
-                                isPrerelease = isPre,
+                            candidates.add(
+                                GitHubReleaseInfo(
+                                    title = cleanTitle,
+                                    versionName = parsedVersionName,
+                                    versionCode = parsedCode,
+                                    tagName = tagName,
+                                    releaseNotes = cleanNotes,
+                                    apkDownloadUrl = null,
+                                    isPrerelease = isPre,
+                                )
                             )
                         }
                         insideEntry = false
@@ -367,7 +477,10 @@ object GitHubUpdateChecker {
             }
             eventType = parser.next()
         }
-        return null
+        return candidates.maxWithOrNull(
+            compareBy<GitHubReleaseInfo> { it.versionCode ?: -1 }
+                .thenBy { if (it.isPrerelease && includePrereleases) 1 else 0 }
+        )
     }
 
     suspend fun downloadAndInstall(
@@ -762,8 +875,11 @@ object GitHubUpdateChecker {
         repeat(MAX_REDIRECTS) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
+                useCaches = false
                 setRequestProperty("Accept", accept)
                 setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Pragma", "no-cache")
                 this.connectTimeout = connectTimeout
                 this.readTimeout = readTimeout
             }
