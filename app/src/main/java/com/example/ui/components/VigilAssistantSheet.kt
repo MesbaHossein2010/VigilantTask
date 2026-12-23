@@ -358,7 +358,7 @@ fun VigilAssistantSheet(
                             Text("Don't use AI — Hide this button")
                         }
                         Text(
-                            text = "You won't see the AI button again. You can bring it back anytime in Settings → About & Credits → Vigil AI & API Key.",
+                            text = "You won't see the AI button again. You can bring it back anytime in Settings → Vigil AI & API Key.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +12,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [TaskListEntity::class, TaskEntity::class, SubtaskEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class VigilDatabase : RoomDatabase() {
@@ -21,6 +22,12 @@ abstract class VigilDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: VigilDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN alarmVolumePercent INTEGER NOT NULL DEFAULT 60")
+            }
+        }
+
         fun getInstance(context: Context): VigilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -28,6 +35,7 @@ abstract class VigilDatabase : RoomDatabase() {
                     VigilDatabase::class.java,
                     "vigil_tasks.db",
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

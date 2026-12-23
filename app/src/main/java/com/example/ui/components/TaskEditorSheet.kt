@@ -74,6 +74,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import android.media.AudioAttributes
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeMute
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.alarm.AlarmAudioPlayer
 import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
 import com.example.data.local.DismissMode
@@ -153,8 +163,21 @@ fun TaskEditorContent(
     }
     var customSoundUri by remember(initialTask?.id) { mutableStateOf(initialTask?.customSoundUri) }
     var customSoundLabel by remember(initialTask?.id) { mutableStateOf(initialTask?.customSoundLabel) }
+    var alarmVolumePercent by remember(initialTask?.id) {
+        mutableIntStateOf((initialTask?.alarmVolumePercent ?: 60).coerceIn(5, 100))
+    }
     var customTimeoutSec by remember(initialTask?.id) { mutableStateOf(initialTask?.customAlarmTimeoutSec) }
     var customDismissModeName by remember(initialTask?.id) { mutableStateOf(initialTask?.customDismissModeName) }
+    val context = LocalContext.current
+    val playingPreviewKey by AlarmAudioPlayer.playingKey.collectAsStateWithLifecycle()
+    val previewKey = remember(initialTask?.id, soundKey, customSoundUri) {
+        "editor_alarm_preview_${initialTask?.id ?: -1L}_${customSoundUri ?: soundKey}"
+    }
+    val isPreviewPlaying = playingPreviewKey == previewKey
+
+    DisposableEffect(Unit) {
+        onDispose { AlarmAudioPlayer.stop() }
+    }
     var recurrence by remember(initialTask?.id) {
         mutableStateOf(initialTask?.recurrence ?: RecurrenceType.NONE)
     }
@@ -194,6 +217,7 @@ fun TaskEditorContent(
                 soundKey = soundKey,
                 customSoundUri = customSoundUri,
                 customSoundLabel = customSoundLabel,
+                alarmVolumePercent = alarmVolumePercent.coerceIn(5, 100),
                 customAlarmTimeoutSec = customTimeoutSec,
                 customDismissModeName = customDismissModeName,
                 recurrenceName = recurrence.name,
@@ -646,6 +670,126 @@ fun TaskEditorContent(
                 }
             }
 
+            // Per-alarm Volume Slider & Live Preview (always visible for full-screen alarms)
+            if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        alarmVolumePercent <= 20 -> Icons.AutoMirrored.Rounded.VolumeMute
+                                        alarmVolumePercent <= 60 -> Icons.AutoMirrored.Rounded.VolumeDown
+                                        else -> Icons.AutoMirrored.Rounded.VolumeUp
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Alarm Volume",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "Played on your phone's alarm volume stream",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(99.dp),
+                            ) {
+                                Text(
+                                    text = "$alarmVolumePercent%",
+                                    style = MonoTimeStyle,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        Slider(
+                            value = alarmVolumePercent.toFloat(),
+                            onValueChange = { raw ->
+                                val next = raw.toInt().coerceIn(5, 100)
+                                alarmVolumePercent = next
+                                if (isPreviewPlaying) {
+                                    AlarmAudioPlayer.updateVolume(next)
+                                }
+                            },
+                            valueRange = 5f..100f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("task_alarm_volume_slider"),
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(25 to "Soft", 55 to "Medium", 80 to "Loud", 100 to "Max").forEach { (pct, label) ->
+                                FilterChip(
+                                    selected = alarmVolumePercent == pct,
+                                    onClick = {
+                                        alarmVolumePercent = pct
+                                        if (isPreviewPlaying) {
+                                            AlarmAudioPlayer.updateVolume(pct)
+                                        }
+                                    },
+                                    label = { Text("$label ($pct%)") },
+                                    modifier = Modifier.testTag("task_alarm_volume_preset_$pct"),
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val uri = VigilSoundCatalog.resolveTaskSoundUri(context, soundKey, customSoundUri)
+                                AlarmAudioPlayer.togglePreview(
+                                    context = context,
+                                    key = previewKey,
+                                    uri = uri,
+                                    volumePercent = alarmVolumePercent,
+                                    usage = AudioAttributes.USAGE_ALARM,
+                                    loop = true,
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("task_alarm_volume_preview_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isPreviewPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isPreviewPlaying) "Stop Preview" else "Preview at $alarmVolumePercent% Volume")
+                        }
+                    }
+                }
+            }
+
             // Per-task Alarm Override controls
             if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
                 Row(
@@ -879,6 +1023,12 @@ fun TaskEditorContent(
             selectedSoundKey = soundKey,
             customSoundUri = customSoundUri,
             customSoundLabel = customSoundLabel,
+            previewVolumePercent = alarmVolumePercent,
+            previewUsage = if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
+                AudioAttributes.USAGE_ALARM
+            } else {
+                AudioAttributes.USAGE_MEDIA
+            },
             onSelectBundled = { key ->
                 soundKey = key
                 customSoundUri = null

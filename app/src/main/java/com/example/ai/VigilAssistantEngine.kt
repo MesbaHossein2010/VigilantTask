@@ -203,7 +203,7 @@ class VigilAssistantEngine(private val context: Context) {
         GeminiApiKeyStore.getKey(context)
             ?: throw GeminiApiException(
                 statusCode = 401,
-                message = "No API key saved yet. Add your free Gemini (or compatible) key in Settings → About & Credits → Vigil AI & API Key.",
+                message = "No API key saved yet. Add your free Gemini (or compatible) key in Settings → Vigil AI & API Key.",
             )
 
     private fun orderedGeminiCandidates(): List<String> {
@@ -343,7 +343,7 @@ class VigilAssistantEngine(private val context: Context) {
         val provider = GeminiApiKeyStore.getProvider(context)
         if (provider != AiProvider.GEMINI) {
             throw IllegalStateException(
-                "In-app voice transcription uses Gemini. Switch to Gemini in Settings → About & Credits, or tap the mic on your phone keyboard to dictate.",
+                "In-app voice transcription uses Gemini. Switch to Gemini in Settings → Vigil AI & API Key, or tap the mic on your phone keyboard to dictate.",
             )
         }
         val apiKey = requireApiKey()
@@ -412,7 +412,7 @@ class VigilAssistantEngine(private val context: Context) {
                 if (baseUrl.isBlank() || model.isBlank()) {
                     throw GeminiApiException(
                         400,
-                        "Base URL or Model ID is missing. Update them in Settings → About & Credits → Vigil AI & API Key.",
+                        "Base URL or Model ID is missing. Update them in Settings → Vigil AI & API Key.",
                     )
                 }
                 runOpenAiCompatibleTurn(
@@ -825,8 +825,8 @@ class VigilAssistantEngine(private val context: Context) {
             - Tasks screen has collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Anytime, Completed), quick filters (All, High Priority, Starred), search, sort, and custom Lists.
             - Focus Lock has two modes: Full Phone Lockdown and Block Selected Apps (Digital Wellbeing-style shield over blocked apps while Home, Phone, and unlocked apps stay usable).
             - Completion chimes live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
-            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → About & Credits → Vigil AI & API Key. No account or Firebase is used.
-            - Updates check GitHub (MesbaHossein2010/VigilantTask) with a Stable / Unstable channel picker under Settings → About & Credits (only Stable sends update notifications). Diagnostic Logs can also be copied or shared there for bug reports.
+            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used.
+            - Updates check GitHub (MesbaHossein2010/VigilantTask) with a Stable / Unstable channel picker under Settings → Updates & Diagnostics (only Stable sends update notifications). Diagnostic Logs can also be copied or shared there for bug reports.
             - All tasks, lists, and settings stay local in Room/DataStore; there is no cloud task sync or login.
         """.trimIndent()
     }

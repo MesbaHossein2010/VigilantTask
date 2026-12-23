@@ -211,7 +211,7 @@ private fun TutorialStepRow(number: String, text: String) {
 }
 
 /**
- * Shared provider + API key setup form used inside both Settings → About & Credits
+ * Shared provider + API key setup form used inside both Settings → Vigil AI & API Key
  * and the first-run Vigil AI sheet.
  */
 @OptIn(ExperimentalLayoutApi::class)

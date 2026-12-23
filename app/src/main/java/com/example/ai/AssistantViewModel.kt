@@ -97,7 +97,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private fun ensureApiKeyReadyError(): String? = if (GeminiApiKeyStore.hasKey(app)) {
         null
     } else {
-        "Add your free Gemini (or compatible) API key to use Vigil AI. Paste it right here or in Settings → About & Credits."
+        "Add your free Gemini (or compatible) API key to use Vigil AI. Paste it right here or in Settings → Vigil AI & API Key."
     }
 
     fun saveProviderConfig(

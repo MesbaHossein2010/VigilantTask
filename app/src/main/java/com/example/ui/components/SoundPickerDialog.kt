@@ -56,6 +56,8 @@ fun SoundPickerDialog(
     customSoundUri: String? = null,
     customSoundLabel: String? = null,
     allowCustomDeviceAudio: Boolean = true,
+    previewVolumePercent: Int = 60,
+    previewUsage: Int = android.media.AudioAttributes.USAGE_MEDIA,
     onSelectBundled: (String) -> Unit,
     onSelectCustomUri: (uri: String, label: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
@@ -167,6 +169,8 @@ fun SoundPickerDialog(
                                             context = context,
                                             key = sound.key,
                                             uri = sound.resolveUri(context),
+                                            volumePercent = previewVolumePercent,
+                                            usage = previewUsage,
                                         )
                                     }
                                 ) {

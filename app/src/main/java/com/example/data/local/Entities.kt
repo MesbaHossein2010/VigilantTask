@@ -47,6 +47,8 @@ data class TaskEntity(
     val soundKey: String = "siren_pulse",
     val customSoundUri: String? = null,
     val customSoundLabel: String? = null,
+    // Per-alarm volume percentage (5..100), defaulting to a comfortable 60%
+    val alarmVolumePercent: Int = 60,
     // Null means inherit global settings
     val customAlarmTimeoutSec: Int? = null,
     val customDismissModeName: String? = null,

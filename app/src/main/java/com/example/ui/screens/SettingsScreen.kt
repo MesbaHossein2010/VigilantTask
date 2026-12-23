@@ -126,14 +126,24 @@ private enum class SettingsCategory(
         subtitle = "Theme colors, completion sound & widget shapes",
         icon = Icons.Rounded.Palette,
     ),
+    AI(
+        title = "Vigil AI & API Key",
+        subtitle = "AI button visibility, Gemini or compatible API key & tutorial",
+        icon = Icons.Rounded.AutoAwesome,
+    ),
     DATA(
         title = "Data & Import",
         subtitle = "Google Tasks import & local JSON backup",
         icon = Icons.Rounded.CloudDownload,
     ),
+    UPDATES(
+        title = "Updates & Diagnostics",
+        subtitle = "In-app updates, release channel & bug report logs",
+        icon = Icons.Rounded.BugReport,
+    ),
     ABOUT(
         title = "About & Credits",
-        subtitle = "Developer BrightLantern, Open Source, GitHub & Telegram support",
+        subtitle = "Developer BrightLantern, GitHub, Telegram & Buy Me a Coffee",
         icon = Icons.Rounded.Info,
     ),
 }
@@ -246,6 +256,12 @@ fun SettingsScreen(
     )
     val grantedCount = coreChecks.count { it }
     val missingCount = coreChecks.size - grantedCount
+    val aiButtonDismissed by remember {
+        GeminiApiKeyStore.observeAiButtonDismissed(context)
+    }.collectAsState()
+    val hasSavedAiKey by remember {
+        GeminiApiKeyStore.observeHasKey(context)
+    }.collectAsState()
 
     val notificationGuide = PermissionGuideSpec(
         title = "Notifications",
@@ -420,18 +436,28 @@ fun SettingsScreen(
                 item(key = category.name) {
                     val badgeText = when (category) {
                         SettingsCategory.PERMISSIONS -> if (missingCount == 0) "All ready" else "$grantedCount/${coreChecks.size} ready"
+                        SettingsCategory.AI -> when {
+                            aiButtonDismissed -> "Hidden"
+                            hasSavedAiKey -> "Ready"
+                            else -> "Setup"
+                        }
                         else -> null
                     }
                     val badgeColor = when {
                         category == SettingsCategory.PERMISSIONS && missingCount == 0 -> semantic.success
                         category == SettingsCategory.PERMISSIONS -> semantic.medium
+                        category == SettingsCategory.AI && aiButtonDismissed -> MaterialTheme.colorScheme.onSurfaceVariant
+                        category == SettingsCategory.AI && hasSavedAiKey -> semantic.success
+                        category == SettingsCategory.AI -> semantic.medium
                         else -> MaterialTheme.colorScheme.primary
                     }
                     val accent = when (category) {
                         SettingsCategory.PERMISSIONS -> semantic.success
                         SettingsCategory.ALARMS -> semantic.critical
                         SettingsCategory.APPEARANCE -> MaterialTheme.colorScheme.primary
+                        SettingsCategory.AI -> MaterialTheme.colorScheme.primary
                         SettingsCategory.DATA -> MaterialTheme.colorScheme.secondary
+                        SettingsCategory.UPDATES -> semantic.success
                         SettingsCategory.ABOUT -> MaterialTheme.colorScheme.tertiary
                     }
                     SettingsCategoryHubCard(
@@ -624,6 +650,63 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingsCategory.AI -> {
+                    item {
+                        SettingsCard(
+                            title = "Vigil AI & API Key",
+                            icon = Icons.Rounded.AutoAwesome,
+                            accent = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Text(
+                                text = "Bring your own free Gemini API key — or connect any OpenAI-compatible provider (OpenRouter, Groq, OpenAI, or self-hosted). Direct HTTPS with no Firebase, no reCAPTCHA, and no VPN blocks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Show AI Button on Tasks screen",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = if (aiButtonDismissed) {
+                                            "Currently hidden. Toggle on or save a key to bring it back."
+                                        } else {
+                                            "Visible next to New Task button."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = !aiButtonDismissed,
+                                    onCheckedChange = { show ->
+                                        GeminiApiKeyStore.setAiButtonDismissed(context, !show)
+                                    },
+                                    modifier = Modifier.testTag("settings_ai_button_visibility_switch"),
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            AiApiKeySetupForm(
+                                showTutorial = true,
+                                tutorialInitiallyExpanded = !hasSavedAiKey,
+                                tagPrefix = "settings_ai_setup",
+                            )
+                        }
+                    }
+                }
+
                 SettingsCategory.DATA -> {
                     item {
                         GoogleTasksImportCard(onOpenImport = { showGoogleTasksImport = true })
@@ -636,80 +719,7 @@ fun SettingsScreen(
                     }
                 }
 
-                SettingsCategory.ABOUT -> {
-                    item {
-                        SettingsCard(
-                            title = "About Vigil & Credits",
-                            icon = Icons.Rounded.Info,
-                            accent = MaterialTheme.colorScheme.tertiary,
-                        ) {
-                            Text(
-                                text = "Vigil is an uncompromising open-source focus lockdown and exact task alarm manager built to conquer distractions and protect your time.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Developer: BrightLantern\nRepository: github.com/MesbaHossein2010/VigilantTask\nSupport & Feedback: t.me/MesbaHossein",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { uriHandler.openUri("https://github.com/MesbaHossein2010/VigilantTask") },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("GitHub", maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = { uriHandler.openUri("https://t.me/MesbaHossein") },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Telegram", maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        SettingsCard(
-                            title = "Buy Me a Coffee",
-                            icon = Icons.Rounded.LocalCafe,
-                            accent = MaterialTheme.colorScheme.secondary,
-                        ) {
-                            Text(
-                                text = "Vigil is free and open-source. If it helps protect your focus or keeps important alarms from slipping, you can support BrightLantern by reaching out on Telegram to arrange a coffee or donation.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Button(
-                                onClick = { uriHandler.openUri("https://t.me/MesbaHossein") },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("about_donate_telegram_button"),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LocalCafe,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Continue to Telegram (@MesbaHossein)")
-                            }
-                        }
-                    }
+                SettingsCategory.UPDATES -> {
 
                     item {
                         var updateStatus by remember { mutableStateOf<String?>(null) }
@@ -998,7 +1008,7 @@ fun SettingsScreen(
                             accent = MaterialTheme.colorScheme.primary,
                         ) {
                             Text(
-                                text = "Copy or share device model, Android version, permission status, App Check state, and recent error/crash logs for bug reports. No tasks, notes, or chat messages are included.",
+                                text = "Copy or share device model, Android version, permission status, AI provider state, and recent error/crash logs for bug reports. No tasks, notes, API keys, or chat messages are included.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1072,65 +1082,80 @@ fun SettingsScreen(
                         }
                     }
 
-                    item {
-                        val aiButtonDismissed by remember {
-                            GeminiApiKeyStore.observeAiButtonDismissed(context)
-                        }.collectAsState()
-                        val hasSavedKey by remember {
-                            GeminiApiKeyStore.observeHasKey(context)
-                        }.collectAsState()
+                }
 
+                SettingsCategory.ABOUT -> {
+                    item {
                         SettingsCard(
-                            title = "Vigil AI & API Key",
-                            icon = Icons.Rounded.AutoAwesome,
-                            accent = MaterialTheme.colorScheme.primary,
+                            title = "About Vigil & Credits",
+                            icon = Icons.Rounded.Info,
+                            accent = MaterialTheme.colorScheme.tertiary,
                         ) {
                             Text(
-                                text = "Bring your own free Gemini API key — or connect any OpenAI-compatible provider (OpenRouter, Groq, OpenAI, or self-hosted). Direct HTTPS with no Firebase, no reCAPTCHA, and no VPN blocks.",
+                                text = "Vigil is an uncompromising open-source focus lockdown and exact task alarm manager built to conquer distractions and protect your time.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Developer: BrightLantern\nRepository: github.com/MesbaHossein2010/VigilantTask\nSupport & Feedback: t.me/MesbaHossein",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-
+                            Spacer(modifier = Modifier.height(8.dp))
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { uriHandler.openUri("https://github.com/MesbaHossein2010/VigilantTask") },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("GitHub", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { uriHandler.openUri("https://t.me/MesbaHossein") },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Telegram", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsCard(
+                            title = "Buy Me a Coffee",
+                            icon = Icons.Rounded.LocalCafe,
+                            accent = MaterialTheme.colorScheme.secondary,
+                        ) {
+                            Text(
+                                text = "Vigil is free and open-source. If it helps protect your focus or keeps important alarms from slipping, you can support BrightLantern by reaching out on Telegram to arrange a coffee or donation.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = { uriHandler.openUri("https://t.me/MesbaHossein") },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .testTag("about_donate_telegram_button"),
+                                shape = RoundedCornerShape(12.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Show AI Button on Tasks screen",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = if (aiButtonDismissed) {
-                                            "Currently hidden. Toggle on or save a key to bring it back."
-                                        } else {
-                                            "Visible next to New Task button."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Switch(
-                                    checked = !aiButtonDismissed,
-                                    onCheckedChange = { show ->
-                                        GeminiApiKeyStore.setAiButtonDismissed(context, !show)
-                                    },
-                                    modifier = Modifier.testTag("about_ai_button_visibility_switch"),
+                                Icon(
+                                    imageVector = Icons.Rounded.LocalCafe,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Continue to Telegram (@MesbaHossein)")
                             }
-
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                            AiApiKeySetupForm(
-                                showTutorial = true,
-                                tutorialInitiallyExpanded = !hasSavedKey,
-                                tagPrefix = "settings_ai_setup",
-                            )
                         }
                     }
                 }

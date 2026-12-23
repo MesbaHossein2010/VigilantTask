@@ -128,6 +128,7 @@ class AlarmRingingService : Service() {
             val soundKey = task?.soundKey ?: settings.defaultAlarmSoundKey
             val customUri = task?.customSoundUri
             val soundLabel = VigilSoundCatalog.displayLabel(soundKey, customUri, task?.customSoundLabel)
+            val volumePercent = (task?.alarmVolumePercent ?: 60).coerceIn(5, 100)
             val timeoutSec = task?.customAlarmTimeoutSec ?: settings.alarmTimeoutSeconds
             val dismissMode = task?.customDismissModeName ?: settings.dismissMode.name
             val startedAt = System.currentTimeMillis()
@@ -189,7 +190,7 @@ class AlarmRingingService : Service() {
             }
             runCatching { startActivity(activityIntent) }
 
-            startAudio(soundKey, customUri, settings)
+            startAudio(soundKey, customUri, settings, volumePercent)
             if (settings.vibrationEnabled) {
                 startVibration(settings.vibrationPattern.timings)
             }
@@ -198,7 +199,7 @@ class AlarmRingingService : Service() {
         }
     }
 
-    private fun startAudio(soundKey: String, customUri: String?, settings: AlarmSettings) {
+    private fun startAudio(soundKey: String, customUri: String?, settings: AlarmSettings, volumePercent: Int) {
         stopAudio()
         val uri = VigilSoundCatalog.resolveTaskSoundUri(this, soundKey, customUri)
         val usage = if (settings.overrideSilentMode) {
@@ -213,9 +214,11 @@ class AlarmRingingService : Service() {
             return
         }
 
+        val targetGain = AlarmAudioPlayer.volumeGain(volumePercent)
+
         runCatching {
             val fadeSec = settings.fadeInSeconds.coerceAtLeast(0)
-            val initialVol = if (fadeSec > 0) 0.08f else 1.0f
+            val initialGain = if (fadeSec > 0) (targetGain * 0.12f).coerceAtLeast(0.002f) else targetGain
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -225,7 +228,7 @@ class AlarmRingingService : Service() {
                 )
                 setDataSource(this@AlarmRingingService, uri)
                 isLooping = true
-                setVolume(initialVol, initialVol)
+                setVolume(initialGain, initialGain)
                 prepare()
                 start()
             }
@@ -238,13 +241,13 @@ class AlarmRingingService : Service() {
                     for (i in 1..steps) {
                         if (!isActive) break
                         delay(stepDelay)
-                        val vol = (0.08f + (0.92f * i / steps)).coerceIn(0f, 1f)
+                        val vol = (initialGain + ((targetGain - initialGain) * i / steps)).coerceIn(0f, targetGain)
                         runCatching { mediaPlayer?.setVolume(vol, vol) }
                     }
                 }
             }
         }.onFailure {
-            // Fallback to built-in siren pulse if custom URI failed
+            // Fallback to built-in siren pulse at the SAME safe configured volume
             runCatching {
                 val fallback = VigilSoundCatalog.byKey("siren_pulse").resolveUri(this)
                 mediaPlayer = MediaPlayer().apply {
@@ -256,6 +259,7 @@ class AlarmRingingService : Service() {
                     )
                     setDataSource(this@AlarmRingingService, fallback)
                     isLooping = true
+                    setVolume(targetGain, targetGain)
                     prepare()
                     start()
                 }

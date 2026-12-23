@@ -49,6 +49,7 @@ object TaskBackupManager {
                     put("soundKey", task.soundKey)
                     put("customSoundUri", task.customSoundUri ?: JSONObject.NULL)
                     put("customSoundLabel", task.customSoundLabel ?: JSONObject.NULL)
+                    put("alarmVolumePercent", task.alarmVolumePercent)
                     put("customAlarmTimeoutSec", task.customAlarmTimeoutSec ?: JSONObject.NULL)
                     put("customDismissModeName", task.customDismissModeName ?: JSONObject.NULL)
                     put("recurrenceName", task.recurrenceName)
@@ -131,6 +132,7 @@ object TaskBackupManager {
                     soundKey = obj.optString("soundKey", "siren_pulse"),
                     customSoundUri = if (obj.isNull("customSoundUri")) null else obj.getString("customSoundUri"),
                     customSoundLabel = if (obj.isNull("customSoundLabel")) null else obj.getString("customSoundLabel"),
+                    alarmVolumePercent = obj.optInt("alarmVolumePercent", 60).coerceIn(5, 100),
                     customAlarmTimeoutSec = if (obj.isNull("customAlarmTimeoutSec")) null else obj.getInt("customAlarmTimeoutSec"),
                     customDismissModeName = if (obj.isNull("customDismissModeName")) null else obj.getString("customDismissModeName"),
                     recurrenceName = obj.optString("recurrenceName", "NONE"),

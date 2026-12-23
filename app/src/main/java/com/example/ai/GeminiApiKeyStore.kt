@@ -323,16 +323,16 @@ fun formatAssistantError(error: Exception, fallback: String): String {
     if (error is GeminiApiException) {
         return when (error.statusCode) {
             400 -> if ("api key" in lower || "api_key_invalid" in lower || ("invalid" in lower && "key" in lower)) {
-                "Your API key looks invalid. Double-check it in Settings → About & Credits → Vigil AI & API Key."
+                "Your API key looks invalid. Double-check it in Settings → Vigil AI & API Key."
             } else {
                 msg.ifBlank { fallback }
             }
             401, 403 -> if ("region" in lower || "location" in lower || "country" in lower) {
                 "This AI provider isn't available from your current network location. Try switching your VPN server or using another compatible provider."
             } else {
-                "The AI provider rejected this API key (${error.statusCode}). Check that it's active and re-paste it in Settings → About & Credits."
+                "The AI provider rejected this API key (${error.statusCode}). Check that it's active and re-paste it in Settings → Vigil AI & API Key."
             }
-            404 -> "The model or endpoint wasn't found (404). Tap Test Connection in Settings → About & Credits to verify your model & URL."
+            404 -> "The model or endpoint wasn't found (404). Tap Test Connection in Settings → Vigil AI & API Key to verify your model & URL."
             429 -> "Rate limit reached for your API key. Wait a moment and try again."
             500, 502, 503, 504 -> "The AI service is temporarily busy (${error.statusCode}). Please try again in a few seconds."
             else -> msg.ifBlank { fallback }
