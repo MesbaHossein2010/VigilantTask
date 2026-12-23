@@ -1,0 +1,130 @@
+package com.example.ai
+
+import android.net.Uri
+import com.example.data.local.DeliveryMode
+import com.example.data.local.FocusMode
+import com.example.data.local.RecurrenceType
+import com.example.data.local.TaskPriority
+
+sealed class AssistantAction {
+    abstract val summary: String
+    open val isDestructive: Boolean get() = false
+
+    data class CreateTask(
+        val title: String,
+        val notes: String = "",
+        val dueIso: String? = null,
+        val hasExactTime: Boolean = true,
+        val priority: TaskPriority = TaskPriority.MEDIUM,
+        val listName: String? = null,
+        val deliveryMode: DeliveryMode? = null,
+        val preReminderMinutes: List<Int> = emptyList(),
+        val recurrence: RecurrenceType = RecurrenceType.NONE,
+        val recurrenceIntervalDays: Int = 1,
+        val isStarred: Boolean = false,
+        val subtasks: List<String> = emptyList(),
+        override val summary: String,
+    ) : AssistantAction()
+
+    data class UpdateTask(
+        val taskId: Long,
+        val title: String? = null,
+        val notes: String? = null,
+        val dueIso: String? = null,
+        val clearDueDate: Boolean = false,
+        val hasExactTime: Boolean? = null,
+        val priority: TaskPriority? = null,
+        val listName: String? = null,
+        val deliveryMode: DeliveryMode? = null,
+        val preReminderMinutes: List<Int>? = null,
+        val recurrence: RecurrenceType? = null,
+        val isStarred: Boolean? = null,
+        override val summary: String,
+    ) : AssistantAction()
+
+    data class CompleteTask(
+        val taskId: Long,
+        val completed: Boolean,
+        override val summary: String,
+    ) : AssistantAction()
+
+    data class RescheduleTask(
+        val taskId: Long,
+        val dueIso: String,
+        val hasExactTime: Boolean = true,
+        override val summary: String,
+    ) : AssistantAction()
+
+    data class SnoozeTask(
+        val taskId: Long,
+        val snoozeMinutes: Int,
+        override val summary: String,
+    ) : AssistantAction()
+
+    data class DeleteTask(
+        val taskId: Long,
+        override val summary: String,
+    ) : AssistantAction() {
+        override val isDestructive: Boolean = true
+    }
+
+    data class ClearCompleted(
+        override val summary: String,
+    ) : AssistantAction() {
+        override val isDestructive: Boolean = true
+    }
+
+    data class CreateList(
+        val name: String,
+        val colorHex: Long? = null,
+        override val summary: String,
+    ) : AssistantAction()
+
+    data class UpdateSetting(
+        val settingKey: String,
+        val settingValue: String,
+        override val summary: String,
+    ) : AssistantAction()
+
+    data class StartFocus(
+        val durationMinutes: Int,
+        val focusMode: FocusMode = FocusMode.BLOCK_SELECTED_APPS,
+        val label: String = "Deep Focus",
+        override val summary: String,
+    ) : AssistantAction()
+}
+
+data class PendingConfirmation(
+    val id: String,
+    val messageId: String,
+    val action: AssistantAction,
+)
+
+enum class MessageRole { USER, ASSISTANT, ERROR }
+
+data class AppliedActionBadge(
+    val label: String,
+    val succeeded: Boolean,
+)
+
+data class AssistantMessage(
+    val id: String,
+    val role: MessageRole,
+    val text: String,
+    val attachedImageUri: Uri? = null,
+    val appliedActions: List<AppliedActionBadge> = emptyList(),
+    val pendingCount: Int = 0,
+    val timestampMillis: Long = System.currentTimeMillis(),
+)
+
+data class AssistantTurnResult(
+    val reply: String,
+    val actions: List<AssistantAction>,
+)
+
+sealed interface AssistantStatus {
+    data object Idle : AssistantStatus
+    data object Thinking : AssistantStatus
+    data object Applying : AssistantStatus
+    data class Error(val message: String) : AssistantStatus
+}

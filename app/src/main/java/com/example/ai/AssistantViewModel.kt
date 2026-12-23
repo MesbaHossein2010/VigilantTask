@@ -1,0 +1,653 @@
+package com.example.ai
+
+import android.app.Application
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.VigilApplication
+import com.example.alarm.AlarmAudioPlayer
+import com.example.data.local.AlarmSettings
+import com.example.data.local.AppPalette
+import com.example.data.local.DeliveryMode
+import com.example.data.local.DismissMode
+import com.example.data.local.SubtaskEntity
+import com.example.data.local.TaskEntity
+import com.example.data.local.TaskListEntity
+import com.example.data.local.ThemeMode
+import com.example.data.local.TimeoutAction
+import com.example.data.local.VibrationPattern
+import com.example.data.local.VigilCompletionSounds
+import com.example.data.local.VigilSoundCatalog
+import com.example.focus.FocusLockActivity
+import com.example.focus.FocusNotificationHelper
+import com.example.guard.VigilGuardBridge
+import com.example.widget.WidgetConfigStore
+import com.example.widget.WidgetUpdater
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.UUID
+
+private const val TAG = "AssistantViewModel"
+
+class AssistantViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as VigilApplication
+    private val repository = app.repository
+    private val settingsRepo = app.settingsRepository
+    private val focusRepo = app.focusRepository
+    private val engine by lazy { VigilAssistantEngine(app) }
+
+    private val _messages = MutableStateFlow<List<AssistantMessage>>(emptyList())
+    val messages: StateFlow<List<AssistantMessage>> = _messages.asStateFlow()
+
+    private val _status = MutableStateFlow<AssistantStatus>(AssistantStatus.Idle)
+    val status: StateFlow<AssistantStatus> = _status.asStateFlow()
+
+    private val _statusHint = MutableStateFlow("Thinking...")
+    val statusHint: StateFlow<String> = _statusHint.asStateFlow()
+
+    private val _attachedImageUri = MutableStateFlow<Uri?>(null)
+    val attachedImageUri: StateFlow<Uri?> = _attachedImageUri.asStateFlow()
+
+    private val _pendingConfirmations = MutableStateFlow<List<PendingConfirmation>>(emptyList())
+    val pendingConfirmations: StateFlow<List<PendingConfirmation>> = _pendingConfirmations.asStateFlow()
+
+    private val _isTranscribing = MutableStateFlow(false)
+    val isTranscribing: StateFlow<Boolean> = _isTranscribing.asStateFlow()
+
+    private val _transcribedDraft = MutableStateFlow<String?>(null)
+    val transcribedDraft: StateFlow<String?> = _transcribedDraft.asStateFlow()
+
+    private val _voiceError = MutableStateFlow<String?>(null)
+    val voiceError: StateFlow<String?> = _voiceError.asStateFlow()
+
+    private var lastFailedPrompt: String? = null
+    private var lastFailedImageUri: Uri? = null
+
+    private val listPalette = listOf(
+        0xFF3B82F6L,
+        0xFFEF6C4EL,
+        0xFF14B8A6L,
+        0xFFF59E0BL,
+        0xFF8B5CF6L,
+        0xFFEC4899L,
+        0xFF10B981L,
+    )
+
+    fun attachImage(uri: Uri?) {
+        _attachedImageUri.value = uri
+    }
+
+    /** Copies a shared ACTION_SEND image into app cacheDir so temporary URI read grants never expire. */
+    fun attachSharedImageFromUri(sourceUri: Uri) {
+        viewModelScope.launch {
+            val localUri = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(app.cacheDir, "shared_ai").apply { mkdirs() }
+                    dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+                    val mime = app.contentResolver.getType(sourceUri).orEmpty()
+                    val ext = when {
+                        "png" in mime -> "png"
+                        "webp" in mime -> "webp"
+                        else -> "jpg"
+                    }
+                    val target = File(dir, "shared_${System.currentTimeMillis()}.$ext")
+                    app.contentResolver.openInputStream(sourceUri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@withContext null
+                    target.takeIf { it.exists() && it.length() > 0L }?.let { Uri.fromFile(it) }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to copy shared image URI: $sourceUri", e)
+                    null
+                }
+            }
+            if (localUri != null) {
+                _attachedImageUri.value = localUri
+            } else {
+                _voiceError.value = "Couldn't read the shared image. Try attaching it from Photos instead."
+            }
+        }
+    }
+
+    fun clearAttachedImage() {
+        _attachedImageUri.value = null
+    }
+
+    fun consumeTranscribedDraft() {
+        _transcribedDraft.value = null
+    }
+
+    fun showVoiceError(message: String) {
+        _voiceError.value = message
+    }
+
+    fun clearVoiceError() {
+        _voiceError.value = null
+    }
+
+    fun transcribeVoiceFile(file: File) {
+        if (_isTranscribing.value) return
+        _voiceError.value = null
+        _isTranscribing.value = true
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    try {
+                        if (file.exists()) file.readBytes() else ByteArray(0)
+                    } finally {
+                        runCatching { file.delete() }
+                    }
+                }
+                if (bytes.isEmpty()) {
+                    _voiceError.value = "Recording was empty. Try speaking closer to the mic."
+                    return@launch
+                }
+                val transcript = engine.transcribeAudio(bytes, mimeType = "audio/mp4")
+                if (transcript.isBlank()) {
+                    _voiceError.value = "No clear speech detected. Please try again."
+                } else {
+                    _transcribedDraft.value = transcript
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Voice transcription timed out", e)
+                _voiceError.value = "Transcription timed out. Please try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Voice transcription failed", e)
+                _voiceError.value = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Couldn't transcribe audio right now."
+            } finally {
+                _isTranscribing.value = false
+            }
+        }
+    }
+
+    fun clearConversation() {
+        _messages.value = emptyList()
+        _pendingConfirmations.value = emptyList()
+        _status.value = AssistantStatus.Idle
+        _attachedImageUri.value = null
+        lastFailedPrompt = null
+        lastFailedImageUri = null
+    }
+
+    fun retryLast() {
+        val prompt = lastFailedPrompt ?: return
+        val img = lastFailedImageUri
+        sendPrompt(prompt, overrideImageUri = img)
+    }
+
+    fun sendPrompt(rawPrompt: String, overrideImageUri: Uri? = null) {
+        if (_status.value is AssistantStatus.Thinking || _status.value is AssistantStatus.Applying) return
+        val imageUri = overrideImageUri ?: _attachedImageUri.value
+        val prompt = rawPrompt.trim()
+        if (prompt.isBlank() && imageUri == null) return
+
+        val displayPrompt = prompt.ifBlank { "Analyze this screenshot and add the relevant tasks." }
+        val userMsg = AssistantMessage(
+            id = UUID.randomUUID().toString(),
+            role = MessageRole.USER,
+            text = displayPrompt,
+            attachedImageUri = imageUri,
+        )
+        val historySnapshot = _messages.value
+        _messages.update { it + userMsg }
+        _attachedImageUri.value = null
+        _statusHint.value = if (imageUri != null) "Reading screenshot..." else "Thinking..."
+        _status.value = AssistantStatus.Thinking
+        lastFailedPrompt = prompt
+        lastFailedImageUri = imageUri
+
+        viewModelScope.launch {
+            try {
+                val tasks = repository.allTasksWithDetails.first()
+                val lists = repository.allLists.first()
+                val settings = settingsRepo.getSettings()
+
+                val turn = engine.runTurn(
+                    userPrompt = prompt,
+                    imageUri = imageUri,
+                    recentMessages = historySnapshot,
+                    tasks = tasks,
+                    lists = lists,
+                    settings = settings,
+                    onProgressText = { hint -> _statusHint.value = hint },
+                )
+
+                _status.value = AssistantStatus.Applying
+                _statusHint.value = "Applying changes..."
+
+                val applied = mutableListOf<AppliedActionBadge>()
+                val queued = mutableListOf<PendingConfirmation>()
+                val messageId = UUID.randomUUID().toString()
+
+                for (action in turn.actions) {
+                    if (action.isDestructive) {
+                        queued.add(
+                            PendingConfirmation(
+                                id = UUID.randomUUID().toString(),
+                                messageId = messageId,
+                                action = action,
+                            )
+                        )
+                    } else {
+                        applied.add(executeAction(action, settings))
+                    }
+                }
+
+                if (queued.isNotEmpty()) {
+                    _pendingConfirmations.update { it + queued }
+                }
+
+                _messages.update {
+                    it + AssistantMessage(
+                        id = messageId,
+                        role = MessageRole.ASSISTANT,
+                        text = turn.reply,
+                        appliedActions = applied,
+                        pendingCount = queued.size,
+                    )
+                }
+                _status.value = AssistantStatus.Idle
+                lastFailedPrompt = null
+                lastFailedImageUri = null
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Assistant request timed out after fallback", e)
+                val msg = "Request timed out. Check your connection and try again."
+                appendError(msg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Assistant call failed", e)
+                val friendly = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Couldn't reach Gemini right now. Please try again."
+                appendError(friendly)
+            }
+        }
+    }
+
+    fun confirmPendingAction(confirmationId: String) {
+        val target = _pendingConfirmations.value.firstOrNull { it.id == confirmationId } ?: return
+        _pendingConfirmations.update { list -> list.filterNot { it.id == confirmationId } }
+        viewModelScope.launch {
+            val settings = settingsRepo.getSettings()
+            val badge = executeAction(target.action, settings)
+            _messages.update { list ->
+                list.map { msg ->
+                    if (msg.id == target.messageId) {
+                        msg.copy(
+                            appliedActions = msg.appliedActions + badge,
+                            pendingCount = (msg.pendingCount - 1).coerceAtLeast(0),
+                        )
+                    } else msg
+                }
+            }
+        }
+    }
+
+    fun dismissPendingAction(confirmationId: String) {
+        val target = _pendingConfirmations.value.firstOrNull { it.id == confirmationId } ?: return
+        _pendingConfirmations.update { list -> list.filterNot { it.id == confirmationId } }
+        _messages.update { list ->
+            list.map { msg ->
+                if (msg.id == target.messageId) {
+                    msg.copy(
+                        appliedActions = msg.appliedActions + AppliedActionBadge(
+                            label = "Skipped: ${target.action.summary}",
+                            succeeded = false,
+                        ),
+                        pendingCount = (msg.pendingCount - 1).coerceAtLeast(0),
+                    )
+                } else msg
+            }
+        }
+    }
+
+    private fun appendError(message: String) {
+        _messages.update {
+            it + AssistantMessage(
+                id = UUID.randomUUID().toString(),
+                role = MessageRole.ERROR,
+                text = message,
+            )
+        }
+        _status.value = AssistantStatus.Error(message)
+    }
+
+    private suspend fun executeAction(
+        action: AssistantAction,
+        settings: AlarmSettings,
+    ): AppliedActionBadge {
+        return try {
+            when (action) {
+                is AssistantAction.CreateTask -> {
+                    val listId = resolveOrCreateListId(action.listName)
+                    val dueMillis = action.dueIso?.let { parseLocalIsoToMillis(it, action.hasExactTime) }
+                    val delivery = action.deliveryMode ?: DeliveryMode.defaultForPriority(action.priority)
+                    val soundKey = if (delivery == DeliveryMode.FULL_SCREEN_ALARM) {
+                        settings.defaultAlarmSoundKey
+                    } else {
+                        settings.defaultNotifSoundKey
+                    }
+                    val preCsv = if (action.preReminderMinutes.isNotEmpty()) {
+                        action.preReminderMinutes.joinToString(",")
+                    } else if (dueMillis != null && delivery != DeliveryMode.STANDARD) {
+                        settings.defaultPreReminders.joinToString(",")
+                    } else ""
+                    val entity = TaskEntity(
+                        listId = listId,
+                        title = action.title,
+                        notes = action.notes,
+                        priorityLevel = action.priority.level,
+                        isStarred = action.isStarred,
+                        dueTimeMillis = dueMillis,
+                        hasExactTime = if (dueMillis != null) action.hasExactTime else false,
+                        deliveryModeName = delivery.name,
+                        preRemindersCsv = preCsv,
+                        soundKey = soundKey,
+                        recurrenceName = action.recurrence.name,
+                        recurrenceIntervalDays = action.recurrenceIntervalDays,
+                    )
+                    val subs = action.subtasks.mapIndexed { idx, title ->
+                        SubtaskEntity(taskId = 0L, title = title, sortOrder = idx)
+                    }
+                    repository.saveTask(entity, subs)
+                    AppliedActionBadge(label = "Added: ${action.title}", succeeded = true)
+                }
+
+                is AssistantAction.UpdateTask -> {
+                    val existing = repository.getTaskWithDetails(action.taskId)
+                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
+                    val old = existing.task
+                    val newListId = if (!action.listName.isNullOrBlank()) {
+                        resolveOrCreateListId(action.listName)
+                    } else old.listId
+                    val newDueMillis = when {
+                        action.clearDueDate -> null
+                        action.dueIso != null -> parseLocalIsoToMillis(
+                            action.dueIso,
+                            action.hasExactTime ?: action.dueIso.contains("T"),
+                        )
+                        else -> old.dueTimeMillis
+                    }
+                    val updated = old.copy(
+                        listId = newListId,
+                        title = action.title ?: old.title,
+                        notes = action.notes ?: old.notes,
+                        dueTimeMillis = newDueMillis,
+                        hasExactTime = if (newDueMillis == null) false
+                        else action.hasExactTime ?: (action.dueIso?.contains("T") ?: old.hasExactTime),
+                        snoozedUntilMillis = if (action.clearDueDate || action.dueIso != null) null else old.snoozedUntilMillis,
+                        priorityLevel = action.priority?.level ?: old.priorityLevel,
+                        deliveryModeName = action.deliveryMode?.name ?: old.deliveryModeName,
+                        preRemindersCsv = action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv,
+                        recurrenceName = action.recurrence?.name ?: old.recurrenceName,
+                        isStarred = action.isStarred ?: old.isStarred,
+                    )
+                    repository.saveTask(updated, existing.subtasks)
+                    AppliedActionBadge(label = "Updated: ${updated.title}", succeeded = true)
+                }
+
+                is AssistantAction.CompleteTask -> {
+                    val existing = repository.getTaskWithDetails(action.taskId)
+                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
+                    repository.completeTask(action.taskId, action.completed)
+                    if (action.completed && settings.taskCompletionSoundEnabled) {
+                        AlarmAudioPlayer.playCompletionChime(app, settings.taskCompletionSoundKey)
+                    }
+                    val verb = if (action.completed) "Completed" else "Reopened"
+                    AppliedActionBadge(label = "$verb: ${existing.task.title}", succeeded = true)
+                }
+
+                is AssistantAction.RescheduleTask -> {
+                    val existing = repository.getTaskWithDetails(action.taskId)
+                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
+                    val newMillis = parseLocalIsoToMillis(action.dueIso, action.hasExactTime)
+                        ?: return AppliedActionBadge("Invalid date format", false)
+                    repository.rescheduleTaskTo(action.taskId, newMillis)
+                    if (existing.task.hasExactTime != action.hasExactTime) {
+                        repository.saveTask(
+                            existing.task.copy(
+                                dueTimeMillis = newMillis,
+                                hasExactTime = action.hasExactTime,
+                                snoozedUntilMillis = null,
+                            ),
+                            existing.subtasks,
+                        )
+                    }
+                    AppliedActionBadge(label = "Rescheduled: ${existing.task.title}", succeeded = true)
+                }
+
+                is AssistantAction.SnoozeTask -> {
+                    val existing = repository.getTaskWithDetails(action.taskId)
+                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
+                    repository.snoozeTaskByMinutes(action.taskId, action.snoozeMinutes)
+                    AppliedActionBadge(
+                        label = "Snoozed ${existing.task.title} (${action.snoozeMinutes}m)",
+                        succeeded = true,
+                    )
+                }
+
+                is AssistantAction.DeleteTask -> {
+                    val title = repository.getTaskWithDetails(action.taskId)?.task?.title
+                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
+                    repository.deleteTask(action.taskId)
+                    AppliedActionBadge(label = "Deleted: $title", succeeded = true)
+                }
+
+                is AssistantAction.ClearCompleted -> {
+                    repository.clearCompleted()
+                    AppliedActionBadge(label = "Cleared completed tasks", succeeded = true)
+                }
+
+                is AssistantAction.CreateList -> {
+                    val existingLists = repository.allLists.first()
+                    val match = existingLists.firstOrNull {
+                        it.name.equals(action.name, ignoreCase = true)
+                    }
+                    if (match != null) {
+                        AppliedActionBadge(label = "List \"${match.name}\" already exists", succeeded = true)
+                    } else {
+                        val color = action.colorHex ?: listPalette[existingLists.size % listPalette.size]
+                        repository.saveList(
+                            TaskListEntity(
+                                name = action.name,
+                                colorHex = color,
+                                sortOrder = existingLists.size,
+                            )
+                        )
+                        AppliedActionBadge(label = "Created list: ${action.name}", succeeded = true)
+                    }
+                }
+
+                is AssistantAction.UpdateSetting -> applySetting(action.settingKey, action.settingValue)
+
+                is AssistantAction.StartFocus -> {
+                    val current = focusRepo.sessionFlow.first()
+                    val config = current.copy(
+                        durationMinutes = action.durationMinutes,
+                        focusMode = action.focusMode,
+                        label = action.label,
+                    )
+                    val session = focusRepo.startSession(config)
+                    FocusNotificationHelper.scheduleFocusEnd(app, session.endTimeMillis)
+                    FocusNotificationHelper.postOngoingFocusNotification(app, session)
+                    app.startActivity(FocusLockActivity.createIntent(app))
+                    AppliedActionBadge(label = "Started Focus (${action.durationMinutes}m)", succeeded = true)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to apply assistant action: $action", e)
+            AppliedActionBadge(label = "Failed: ${action.summary}", succeeded = false)
+        }
+    }
+
+    private suspend fun resolveOrCreateListId(listName: String?): Long {
+        val existing = repository.allLists.first()
+        if (listName.isNullOrBlank()) {
+            return existing.firstOrNull { it.isDefault }?.id
+                ?: existing.firstOrNull()?.id
+                ?: repository.saveList(
+                    TaskListEntity(name = "Inbox", colorHex = listPalette.first(), isDefault = true)
+                )
+        }
+        val clean = listName.trim()
+        val match = existing.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+        if (match != null) return match.id
+        return repository.saveList(
+            TaskListEntity(
+                name = clean,
+                colorHex = listPalette[existing.size % listPalette.size],
+                sortOrder = existing.size,
+            )
+        )
+    }
+
+    private suspend fun applySetting(key: String, value: String): AppliedActionBadge {
+        val prev = settingsRepo.getSettings()
+        var matched = true
+        settingsRepo.update { s ->
+            when (key) {
+                "themeMode" -> s.copy(themeMode = ThemeMode.fromName(value.uppercase(Locale.US)))
+                "appPalette" -> s.copy(appPalette = AppPalette.fromName(value.uppercase(Locale.US)))
+                "dynamicColor" -> s.copy(dynamicColor = value.toBooleanStrictOrNull() ?: s.dynamicColor)
+                "taskCompletionSoundEnabled" -> s.copy(
+                    taskCompletionSoundEnabled = value.toBooleanStrictOrNull() ?: s.taskCompletionSoundEnabled
+                )
+                "taskCompletionSoundKey" -> {
+                    val valid = VigilCompletionSounds.options.any { it.key == value }
+                    if (valid) s.copy(taskCompletionSoundKey = value) else {
+                        matched = false; s
+                    }
+                }
+                "defaultAlarmSoundKey" -> {
+                    val valid = VigilSoundCatalog.bundledSounds.any { it.key == value }
+                    if (valid) s.copy(defaultAlarmSoundKey = value) else {
+                        matched = false; s
+                    }
+                }
+                "defaultNotifSoundKey" -> {
+                    val valid = VigilSoundCatalog.bundledSounds.any { it.key == value }
+                    if (valid) s.copy(defaultNotifSoundKey = value) else {
+                        matched = false; s
+                    }
+                }
+                "defaultSnoozeMinutes" -> s.copy(
+                    defaultSnoozeMinutes = (value.toIntOrNull() ?: s.defaultSnoozeMinutes).coerceIn(1, 240)
+                )
+                "alarmTimeoutSeconds" -> s.copy(
+                    alarmTimeoutSeconds = (value.toIntOrNull() ?: s.alarmTimeoutSeconds).coerceIn(0, 600)
+                )
+                "timeoutAction" -> s.copy(timeoutAction = TimeoutAction.fromName(value.uppercase(Locale.US)))
+                "fadeInSeconds" -> s.copy(
+                    fadeInSeconds = (value.toIntOrNull() ?: s.fadeInSeconds).coerceIn(0, 120)
+                )
+                "vibrationEnabled" -> s.copy(vibrationEnabled = value.toBooleanStrictOrNull() ?: s.vibrationEnabled)
+                "vibrationPattern" -> s.copy(
+                    vibrationPattern = VibrationPattern.fromName(value.uppercase(Locale.US))
+                )
+                "dismissMode" -> s.copy(dismissMode = DismissMode.fromName(value.uppercase(Locale.US)))
+                "overrideSilentMode" -> s.copy(
+                    overrideSilentMode = value.toBooleanStrictOrNull() ?: s.overrideSilentMode
+                )
+                "keepScreenOn" -> s.copy(keepScreenOn = value.toBooleanStrictOrNull() ?: s.keepScreenOn)
+                "strictAlarmGuard" -> s.copy(
+                    strictAlarmGuard = value.toBooleanStrictOrNull() ?: s.strictAlarmGuard
+                )
+                "pinScreenOnAlarm" -> s.copy(
+                    pinScreenOnAlarm = value.toBooleanStrictOrNull() ?: s.pinScreenOnAlarm
+                )
+                "stickyNotifications" -> s.copy(
+                    stickyNotifications = value.toBooleanStrictOrNull() ?: s.stickyNotifications
+                )
+                "repostOnSwipe" -> s.copy(repostOnSwipe = value.toBooleanStrictOrNull() ?: s.repostOnSwipe)
+                "defaultDeliveryMode" -> s.copy(
+                    defaultDeliveryMode = DeliveryMode.fromName(value.uppercase(Locale.US))
+                )
+                "confirmDelete" -> s.copy(confirmDelete = value.toBooleanStrictOrNull() ?: s.confirmDelete)
+                "maxAutoSnoozes" -> s.copy(
+                    maxAutoSnoozes = (value.toIntOrNull() ?: s.maxAutoSnoozes).coerceIn(0, 10)
+                )
+                "autoCheckUpdatesEnabled" -> s.copy(
+                    autoCheckUpdatesEnabled = value.toBooleanStrictOrNull() ?: s.autoCheckUpdatesEnabled
+                )
+                "defaultPreReminders" -> {
+                    val parsed = value.split(",")
+                        .mapNotNull { it.trim().toIntOrNull() }
+                        .filter { it > 0 }
+                        .distinct()
+                        .sortedDescending()
+                    s.copy(defaultPreReminders = parsed)
+                }
+                else -> {
+                    matched = false
+                    s
+                }
+            }
+        }
+        if (!matched) {
+            return AppliedActionBadge(label = "Unknown setting: $key", succeeded = false)
+        }
+        val updated = settingsRepo.getSettings()
+        if (prev.strictAlarmGuard != updated.strictAlarmGuard) {
+            VigilGuardBridge.setGuardAlarmSetting(app, updated.strictAlarmGuard)
+        }
+        if (prev.themeMode != updated.themeMode ||
+            prev.dynamicColor != updated.dynamicColor ||
+            prev.appPalette != updated.appPalette
+        ) {
+            WidgetConfigStore.saveAppThemeSnapshot(
+                app,
+                updated.themeMode.name,
+                updated.dynamicColor,
+                updated.appPalette.name,
+            )
+            WidgetUpdater.updateAllWidgets(app)
+        }
+        return AppliedActionBadge(label = "Setting updated: $key → $value", succeeded = true)
+    }
+
+    private fun parseLocalIsoToMillis(iso: String, hasExactTime: Boolean): Long? {
+        val clean = iso.trim()
+        val formats = if (hasExactTime || clean.contains("T") || clean.contains(" ")) {
+            listOf("yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd")
+        } else {
+            listOf("yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm")
+        }
+        for (pattern in formats) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val date = fmt.parse(clean) ?: continue
+                if (pattern == "yyyy-MM-dd") {
+                    val cal = Calendar.getInstance().apply {
+                        time = date
+                        set(Calendar.HOUR_OF_DAY, 9)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    return cal.timeInMillis
+                }
+                return date.time
+            } catch (_: Exception) {
+                // Try next format
+            }
+        }
+        return null
+    }
+}

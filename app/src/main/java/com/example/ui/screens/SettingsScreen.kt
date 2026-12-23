@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
@@ -666,6 +667,36 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Telegram", maxLines = 1)
                                 }
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsCard(
+                            title = "Buy Me a Coffee",
+                            icon = Icons.Rounded.LocalCafe,
+                            accent = MaterialTheme.colorScheme.secondary,
+                        ) {
+                            Text(
+                                text = "Vigil is free and open-source. If it helps protect your focus or keeps important alarms from slipping, you can support BrightLantern by reaching out on Telegram to arrange a coffee or donation.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = { uriHandler.openUri("https://t.me/MesbaHossein") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("about_donate_telegram_button"),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocalCafe,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Continue to Telegram (@MesbaHossein)")
                             }
                         }
                     }

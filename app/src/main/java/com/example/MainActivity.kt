@@ -2,8 +2,10 @@ package com.example
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.IntentCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Settings
@@ -73,6 +76,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.AssistantViewModel
+import com.example.ai.configureAppCheck
 import com.example.alarm.CustomMinutesSnoozeDialog
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.TaskPriority
@@ -82,6 +87,7 @@ import com.example.ui.SnackbarMessage
 import com.example.ui.VigilViewModel
 import com.example.ui.components.TaskEditorContent
 import com.example.ui.components.UpdateAvailableDialog
+import com.example.ui.components.VigilAssistantSheet
 import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.ListsScreen
 import com.example.ui.screens.SettingsScreen
@@ -97,11 +103,15 @@ import com.example.widget.TodayListWidgetProvider
 class MainActivity : ComponentActivity() {
 
     private val viewModel: VigilViewModel by viewModels()
+    private val assistantViewModel: AssistantViewModel by viewModels()
     private val pendingUpdateRelease = mutableStateOf<GitHubReleaseInfo?>(null)
     private val pendingUpdateAutoStart = mutableStateOf(false)
+    private val pendingOpenAssistant = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Must run before setContent, ViewModels, or any Firebase call.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleDeepLinkIntent(intent)
 
@@ -150,7 +160,12 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = settings.dynamicColor,
                 appPalette = settings.appPalette,
             ) {
-                VigilRootApp(viewModel = viewModel)
+                VigilRootApp(
+                    viewModel = viewModel,
+                    assistantViewModel = assistantViewModel,
+                    openAssistantTrigger = pendingOpenAssistant.value,
+                    onAssistantTriggerConsumed = { pendingOpenAssistant.value = false },
+                )
 
                 pendingUpdateRelease.value?.let { release ->
                     UpdateAvailableDialog(
@@ -197,6 +212,20 @@ class MainActivity : ComponentActivity() {
 
     private fun handleDeepLinkIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            val sharedUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            if (sharedUri != null) {
+                viewModel.selectTab(AppTab.TASKS)
+                assistantViewModel.attachSharedImageFromUri(sharedUri)
+                pendingOpenAssistant.value = true
+                // Clear ACTION_SEND so rotation doesn't re-import the same share
+                intent.action = Intent.ACTION_MAIN
+                intent.removeExtra(Intent.EXTRA_STREAM)
+                intent.clipData = null
+                return
+            }
+        }
         val updateRelease = UpdateNotifier.releaseFromIntent(intent)
         if (updateRelease != null) {
             pendingUpdateAutoStart.value = intent.getBooleanExtra(UpdateNotifier.EXTRA_AUTO_START_UPDATE, false)
@@ -226,7 +255,12 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VigilRootApp(viewModel: VigilViewModel) {
+private fun VigilRootApp(
+    viewModel: VigilViewModel,
+    assistantViewModel: AssistantViewModel,
+    openAssistantTrigger: Boolean = false,
+    onAssistantTriggerConsumed: () -> Unit = {},
+) {
     val lists by viewModel.lists.collectAsStateWithLifecycle()
     val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -242,6 +276,14 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
     val rescheduleTarget by viewModel.rescheduleTarget.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var showAssistantSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openAssistantTrigger) {
+        if (openAssistantTrigger) {
+            showAssistantSheet = true
+            onAssistantTriggerConsumed()
+        }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -274,8 +316,9 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
     }
 
     // Back navigation across sub-tabs and open editors
-    BackHandler(enabled = selectedTab != AppTab.TASKS || editingTaskId != null || selectedCustomListId != null) {
+    BackHandler(enabled = showAssistantSheet || selectedTab != AppTab.TASKS || editingTaskId != null || selectedCustomListId != null) {
         when {
+            showAssistantSheet -> showAssistantSheet = false
             editingTaskId != null -> viewModel.closeTaskEditor()
             selectedCustomListId != null -> viewModel.clearCustomListFilter()
             selectedTab != AppTab.TASKS -> viewModel.selectTab(AppTab.TASKS)
@@ -361,15 +404,27 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                 NavigationRail(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     header = {
-                        FloatingActionButton(
-                            onClick = { viewModel.openNewTaskEditor() },
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary,
-                            modifier = Modifier
-                                .padding(top = 8.dp)
-                                .testTag("fab_add_task_rail"),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(top = 8.dp),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add task")
+                            FloatingActionButton(
+                                onClick = { viewModel.openNewTaskEditor() },
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary,
+                                modifier = Modifier.testTag("fab_add_task_rail"),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add task")
+                            }
+                            FloatingActionButton(
+                                onClick = { showAssistantSheet = true },
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.testTag("fab_assistant_rail"),
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = "Ask Vigil AI")
+                            }
                         }
                     },
                 ) {
@@ -478,15 +533,32 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
                 },
                 floatingActionButton = {
                     if (selectedTab == AppTab.TASKS) {
-                        ExtendedFloatingActionButton(
-                            onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary,
-                            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                            text = { Text("New Task") },
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.testTag("fab_add_task"),
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FloatingActionButton(
+                                onClick = { showAssistantSheet = true },
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.testTag("fab_assistant"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "Ask Vigil AI",
+                                )
+                            }
+                            ExtendedFloatingActionButton(
+                                onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary,
+                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                text = { Text("New Task") },
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.testTag("fab_add_task"),
+                            )
+                        }
                     }
                 },
             ) { innerPadding ->
@@ -523,6 +595,13 @@ private fun VigilRootApp(viewModel: VigilViewModel) {
             title = task.title,
             onConfirm = { minutes -> viewModel.snoozeTask(task.id, minutes) },
             onDismiss = viewModel::closeRescheduleDialog,
+        )
+    }
+
+    if (showAssistantSheet) {
+        VigilAssistantSheet(
+            viewModel = assistantViewModel,
+            onDismiss = { showAssistantSheet = false },
         )
     }
 }
