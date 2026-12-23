@@ -91,7 +91,7 @@ object VigilGuardBridge {
             .commit()
     }
 
-    fun allowTemporaryCallBypass(context: Context, durationMillis: Long = 180_000L) {
+    fun allowTemporaryCallBypass(context: Context, durationMillis: Long = 2_500L) {
         prefs(context).edit()
             .putLong(KEY_CALL_BYPASS_UNTIL, System.currentTimeMillis() + durationMillis)
             .commit()
@@ -180,6 +180,20 @@ object VigilGuardBridge {
         val expectedCompact = "${expected.packageName}/.${expected.className.removePrefix(expected.packageName + ".")}"
         return flat.split(':').any { it.equals(expectedShort, ignoreCase = true) || it.equals(expectedCompact, ignoreCase = true) }
     }
+
+    fun isSettingsPackage(pkg: String): Boolean = pkg in SETTINGS_PACKAGES
+
+    private val SETTINGS_PACKAGES = setOf(
+        "com.android.settings",
+        "com.samsung.android.settings",
+        "com.miui.securitycenter",
+        "com.coloros.safecenter",
+        "com.oppo.safe",
+        "com.iqoo.secure",
+        "com.huawei.systemmanager",
+        "com.oneplus.security",
+        "com.vivo.permissionmanager",
+    )
 
     fun accessibilitySettingsIntent(): Intent =
         Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {

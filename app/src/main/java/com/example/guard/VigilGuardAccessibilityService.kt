@@ -19,18 +19,20 @@ import com.example.focus.FocusLockActivity
 /**
  * User-enabled AccessibilityService powering:
  * 1) Non-exitable ringing priority alarms (including Test Alarm Lock).
- * 2) Two clean, zero-flash Focus Lock modes:
- *    - STRICT_LOCKDOWN: Keeps the user on FocusLockActivity (Phone calls always allowed).
+ * 2) Two hardened, zero-flash Focus Lock modes:
+ *    - STRICT_LOCKDOWN: Keeps the user on FocusLockActivity (dialer / active phone calls always allowed,
+ *      but swiping away from Phone immediately pulls back to FocusLockActivity).
  *    - BLOCK_SELECTED_APPS (Digital Wellbeing style): Home, Recents, Phone, and all unlocked apps
- *      are freely usable with ZERO flashing or intercepted touches. Only explicitly blocked apps
- *      (and Settings when Settings Shield is ON) display a single steady blocking screen with
- *      "Go Back Home", "Focus Timer", and "Phone Call".
+ *      are freely usable with zero flashing. Only explicitly blocked apps (including in split-screen
+ *      or floating windows) and Settings (when Settings Shield is ON) display a steady shield.
+ *      Tapping "Focus Timer" returns Home first so the blocked app is never left exposed underneath.
  *
  * Privacy guarantee: canRetrieveWindowContent is false; only foreground package/class names are inspected locally.
  */
 class VigilGuardAccessibilityService : AccessibilityService() {
 
     private var lastRedirectMs = 0L
+    private var lastFocusHandoffMs = 0L
     private val handler = Handler(Looper.getMainLooper())
     private var watchdogRunning = false
 
@@ -63,9 +65,9 @@ class VigilGuardAccessibilityService : AccessibilityService() {
 
             val pm = getSystemService(PowerManager::class.java)
             if (pm == null || pm.isInteractive) {
-                val topPkg = detectTopApplicationPackage()
-                if (!topPkg.isNullOrBlank()) {
-                    evaluatePackage(topPkg, className = "", now = now, fromWatchdog = true)
+                val visiblePkgs = detectVisibleApplicationPackages()
+                if (visiblePkgs.isNotEmpty()) {
+                    evaluateVisiblePackages(visiblePkgs, className = "", now = now, fromWatchdog = true)
                 }
             }
             handler.postDelayed(this, WATCHDOG_INTERVAL_MS)
@@ -78,22 +80,47 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         overlayManager = FocusShieldOverlayManager(
             service = this,
             onGoHome = {
+                VigilGuardBridge.clearCallBypass(this)
                 overlayManagerSafeHide()
                 performGlobalAction(GLOBAL_ACTION_HOME)
             },
             onReturnToFocus = {
-                overlayManagerSafeHide()
-                val intent = FocusLockActivity.createIntent(this).apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    )
-                }
-                runCatching { startActivity(intent) }
+                VigilGuardBridge.clearCallBypass(this)
+                VigilGuardBridge.clearActiveAllowedApp(this)
+                lastFocusHandoffMs = System.currentTimeMillis()
+                // Evict the blocked app FIRST via Home so even if Android delays startActivity(),
+                // the blocked app can never stay exposed on screen underneath Focus Timer.
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                handler.postDelayed({
+                    val intent = FocusLockActivity.createIntent(this).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        )
+                    }
+                    runCatching { startActivity(intent) }
+                }, 120L)
+                // Keep the shield up briefly until FocusLockActivity resumes or Home takes over
+                handler.postDelayed({
+                    val visible = detectVisibleApplicationPackages()
+                    val snap = VigilGuardBridge.readSnapshot(this)
+                    val stillBlockedVisible = snap.focusActive && visible.any { p ->
+                        snap.blockedPackages.contains(p) ||
+                            (snap.blockSettingsDuringFocus && isSettingsPackage(p))
+                    }
+                    val strictStillOutside = snap.focusActive &&
+                        snap.focusMode == FocusMode.STRICT_LOCKDOWN &&
+                        visible.none { it == packageName || isLikelyDialerPackage(it) }
+                    if (!stillBlockedVisible && !strictStillOutside) {
+                        overlayManagerSafeHide()
+                    }
+                }, 480L)
             },
             onOpenDialer = {
-                VigilGuardBridge.allowTemporaryCallBypass(this, 180_000L)
+                // Short launch grace only — once dialer is open, dialer itself is always allowed;
+                // swiping to Home/Recents/any other app clears bypass and re-locks immediately.
+                VigilGuardBridge.allowTemporaryCallBypass(this, 2_500L)
                 overlayManagerSafeHide()
                 runCatching {
                     startActivity(
@@ -135,44 +162,44 @@ class VigilGuardAccessibilityService : AccessibilityService() {
                 val pkg = event.packageName?.toString()
                 val cls = event.className?.toString() ?: ""
                 if (pkg.isNullOrBlank()) return
-                // Ignore transient notifications / dialogs emitted by our own overlay window
-                if (::overlayManager.isInitialized && overlayManager.isShowing && pkg == packageName && !cls.contains("Activity", ignoreCase = true)) {
+                // Ignore non-Activity events emitted by our own overlay or notifications
+                if (pkg == packageName && !isVigilForegroundActivity(cls)) {
                     return
                 }
-                evaluatePackage(pkg, cls, now, fromWatchdog = false)
+                val visible = detectVisibleApplicationPackages()
+                val combined = if (visible.isEmpty()) listOf(pkg) else buildList {
+                    add(pkg)
+                    visible.forEach { if (it != pkg) add(it) }
+                }
+                evaluateVisiblePackages(combined, cls, now, fromWatchdog = false)
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                // Only inspect real TYPE_APPLICATION windows (never our own overlay)
-                val topPkg = detectTopApplicationPackage()
-                if (!topPkg.isNullOrBlank()) {
-                    evaluatePackage(topPkg, className = "", now = now, fromWatchdog = true)
+                val visiblePkgs = detectVisibleApplicationPackages()
+                if (visiblePkgs.isNotEmpty()) {
+                    evaluateVisiblePackages(visiblePkgs, className = "", now = now, fromWatchdog = true)
                 }
             }
         }
     }
 
-    private fun evaluatePackage(pkg: String, className: String, now: Long, fromWatchdog: Boolean) {
+    private fun evaluateVisiblePackages(
+        visiblePkgs: List<String>,
+        className: String,
+        now: Long,
+        fromWatchdog: Boolean,
+    ) {
+        if (visiblePkgs.isEmpty()) return
         refreshPackageCachesIfNeeded(force = false)
         val snap = VigilGuardBridge.readSnapshot(this, now)
-
-        // Ignore our own overlay window reporting as packageName unless a real Vigil Activity is on top
-        if (pkg == packageName || pkg == "com.example" || className.contains("FocusLockActivity", true)) {
-            if (fromWatchdog && ::overlayManager.isInitialized && overlayManager.isShowing) {
-                val realTop = detectTopApplicationPackage()
-                if (realTop != packageName && realTop != "com.example") {
-                    return
-                }
-            }
-            overlayManagerSafeHide()
-            return
-        }
+        val primaryPkg = visiblePkgs.first()
 
         // 1) Highest priority: non-exitable ringing alarm (real AND test alarms)
         val liveAlarmState = AlarmRingingService.ringingState.value
         val alarmShouldLock = (liveAlarmState != null && liveAlarmState.strictAlarmGuard) ||
             (snap.alarmActive && snap.alarmStrict)
         if (alarmShouldLock) {
-            if (isAlwaysAllowedPhoneOrIme(pkg) || isAllowedAlarmSystemWindow(pkg, className)) return
+            if (primaryPkg == packageName || isVigilForegroundActivity(className)) return
+            if (isAlwaysAllowedPhoneOrIme(primaryPkg) || isAllowedAlarmSystemWindow(primaryPkg, className)) return
             if (now - lastRedirectMs < 240L) return
             lastRedirectMs = now
             val alarmIntent = Intent(this, AlarmActivity::class.java).apply {
@@ -190,29 +217,102 @@ class VigilGuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Phone calls, dialer, keyboards, and permission prompts are ALWAYS allowed with zero overlay
-        if (isPhoneCallActive() || isLikelyDialerPackage(pkg) || pkg in cachedImePackages || isPermissionController(pkg)) {
-            overlayManagerSafeHide()
-            return
-        }
-        if (snap.cameraBypassActive && isLikelyCameraPackage(pkg)) {
+        // Active ringing or connected phone call is ALWAYS allowed cleanly
+        if (isPhoneCallActive()) {
             overlayManagerSafeHide()
             return
         }
 
-        val isRecents = isRecentsWindow(pkg, className)
-        val isHome = isHomeLauncherPackage(pkg)
-        val isSettings = isSettingsPackage(pkg)
-        val isExplicitlyBlocked = snap.blockedPackages.contains(pkg)
+        // Ignore transient notifications/overlay events coming from Vigil itself,
+        // while still catching blocked apps open simultaneously in split-screen/floating windows.
+        if (primaryPkg == packageName || primaryPkg == "com.example") {
+            val blockedSplit = findBlockedVisiblePackage(visiblePkgs, snap)
+            if (blockedSplit == null) {
+                if (fromWatchdog || isVigilForegroundActivity(className)) {
+                    overlayManagerSafeHide()
+                }
+                return
+            }
+        }
 
-        // 2a) Anti-Cheat Settings Shield
-        if (snap.blockSettingsDuringFocus && isSettings) {
+        // If user is actively inside the Dialer/In-Call UI, allow it (and don't leak bypass to other apps)
+        if (isLikelyDialerPackage(primaryPkg)) {
+            val blockedSplit = findBlockedVisiblePackage(visiblePkgs, snap)
+            if (blockedSplit != null) {
+                // Even if Dialer is in split-screen alongside a blocked app, block it!
+                showSteadyShield(
+                    pkg = blockedSplit,
+                    snap = snap,
+                    now = now,
+                    reasonTitle = if (isSettingsPackage(blockedSplit)) "Settings is blocked"
+                    else "${InstalledAppsHelper.getAppLabel(this, blockedSplit)} is blocked",
+                    reasonMsg = "Close split-screen or return to Focus Timer to continue.",
+                    isHardBlock = true,
+                    tryActivityRelaunch = false,
+                    wasHome = false,
+                )
+                return
+            }
+            overlayManagerSafeHide()
+            return
+        }
+
+        // Keyboards & permission dialogs are always allowed with zero overlay
+        if (primaryPkg in cachedImePackages || isPermissionController(primaryPkg)) {
+            overlayManagerSafeHide()
+            return
+        }
+
+        // Camera bypass ONLY permits the camera app itself — leaving Camera for any other app
+        // immediately falls through to blocking logic!
+        if (snap.cameraBypassActive && isLikelyCameraPackage(primaryPkg)) {
+            overlayManagerSafeHide()
+            return
+        }
+
+        val isRecents = isRecentsWindow(primaryPkg, className)
+        val isHome = isHomeLauncherPackage(primaryPkg)
+
+        // During the brief Focus Timer handoff (GLOBAL_ACTION_HOME -> startActivity(FocusLockActivity)),
+        // avoid flashing a shield over Home/Recents in either mode.
+        if (now - lastFocusHandoffMs < 450L && (isHome || isRecents)) {
+            return
+        }
+
+        // Brief launch grace while the Dialer activity is transitioning onto screen
+        // (Recents is never exempted so swiping into the app switcher immediately re-locks.)
+        if (snap.callBypassActive && !isRecents && (isHome || isTransientHelperPackage(primaryPkg, className))) {
+            return
+        }
+
+        // Check ALL visible app windows first so split-screen / floating-window bypasses can't slip through
+        val blockedSplitOrForeground = findBlockedVisiblePackage(visiblePkgs, snap)
+        if (blockedSplitOrForeground != null) {
+            // The user left dialer/camera for a blocked app — kill any temporary bypass immediately
+            if (snap.callBypassActive) VigilGuardBridge.clearCallBypass(this)
+            if (snap.cameraBypassActive) VigilGuardBridge.clearCameraBypass(this)
+
+            if (snap.blockSettingsDuringFocus && isSettingsPackage(blockedSplitOrForeground)) {
+                showSteadyShield(
+                    pkg = blockedSplitOrForeground,
+                    snap = snap,
+                    now = now,
+                    reasonTitle = "Settings is blocked",
+                    reasonMsg = "Settings stays locked during Focus so Focus Guard can't be turned off.",
+                    isHardBlock = true,
+                    tryActivityRelaunch = snap.focusMode == FocusMode.STRICT_LOCKDOWN,
+                    wasHome = false,
+                )
+                return
+            }
+
+            val label = InstalledAppsHelper.getAppLabel(this, blockedSplitOrForeground)
             showSteadyShield(
-                pkg = pkg,
+                pkg = blockedSplitOrForeground,
                 snap = snap,
                 now = now,
-                reasonTitle = "Settings is blocked",
-                reasonMsg = "Settings stays locked during Focus so Focus Guard can't be turned off.",
+                reasonTitle = "$label is blocked",
+                reasonMsg = "This app is blocked until your Focus timer ends. Tap \"Go Back Home\" to return.",
                 isHardBlock = true,
                 tryActivityRelaunch = snap.focusMode == FocusMode.STRICT_LOCKDOWN,
                 wasHome = false,
@@ -220,51 +320,53 @@ class VigilGuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2b) Explicitly blocked apps (Digital Wellbeing style steady shield)
-        if (isExplicitlyBlocked) {
-            val label = InstalledAppsHelper.getAppLabel(this, pkg)
-            showSteadyShield(
-                pkg = pkg,
-                snap = snap,
-                now = now,
-                reasonTitle = "$label is blocked",
-                reasonMsg = "This app is blocked until your Focus timer ends. Tap \"Go Back Home\" to return.",
-                isHardBlock = true,
-                tryActivityRelaunch = false, // Never bounce/flash FocusLockActivity over blocked apps!
-                wasHome = false,
-            )
+        // Ignore transient system windows (status bar, volume panel, autofill, etc.)
+        if (!isRecents && !isHome && isTransientHelperPackage(primaryPkg, className)) {
             return
         }
 
-        // 2c) Ignore transient system windows (status bar, volume panel, autofill, etc.)
-        if (!isRecents && !isHome && isTransientHelperPackage(pkg, className)) {
-            return
-        }
-
-        // 2d) BLOCK_SELECTED_APPS (Digital Wellbeing mode):
-        //     Home, Recents, Phone, and all unlocked apps are COMPLETELY FREE — hide any shield and stay quiet!
+        // BLOCK_SELECTED_APPS (Digital Wellbeing mode):
+        // Home, Recents, Phone, and all unlocked apps are free once no blocked window is visible.
         if (snap.focusMode == FocusMode.BLOCK_SELECTED_APPS) {
             overlayManagerSafeHide()
             return
         }
 
-        // 2e) STRICT_LOCKDOWN (Full Phone Lockdown): keep Home, Recents, and all other apps locked
-        val label = if (isHome || isRecents) "Stay in Focus Lock" else "${InstalledAppsHelper.getAppLabel(this, pkg)} is locked"
+        // STRICT_LOCKDOWN (Full Phone Lockdown):
+        // User left Phone/Camera/FocusLockActivity for Home, Recents, or ANY other app!
+        // Immediately revoke temporary dialer/camera bypasses and pull them back to FocusLockActivity.
+        if (snap.callBypassActive) VigilGuardBridge.clearCallBypass(this)
+        if (snap.cameraBypassActive) VigilGuardBridge.clearCameraBypass(this)
+
+        val label = if (isHome || isRecents) "Stay in Focus Lock" else "${InstalledAppsHelper.getAppLabel(this, primaryPkg)} is locked"
         val msg = if (isHome || isRecents) {
             "Full Phone Lockdown is active until your Focus timer ends."
         } else {
             "Full Phone Lockdown is active. Phone calls are always allowed."
         }
         showSteadyShield(
-            pkg = pkg,
+            pkg = primaryPkg,
             snap = snap,
             now = now,
             reasonTitle = label,
             reasonMsg = msg,
             isHardBlock = !(isHome || isRecents),
-            tryActivityRelaunch = !(isHome || isRecents),
+            tryActivityRelaunch = true,
             wasHome = isHome || isRecents,
         )
+    }
+
+    private fun findBlockedVisiblePackage(
+        visiblePkgs: List<String>,
+        snap: VigilGuardBridge.Snapshot,
+    ): String? {
+        for (pkg in visiblePkgs) {
+            if (pkg == packageName || pkg == "com.example") continue
+            if (isLikelyDialerPackage(pkg) || pkg in cachedImePackages || isPermissionController(pkg)) continue
+            if (snap.blockSettingsDuringFocus && isSettingsPackage(pkg)) return pkg
+            if (snap.blockedPackages.contains(pkg)) return pkg
+        }
+        return null
     }
 
     private fun showSteadyShield(
@@ -283,21 +385,21 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         val alreadyShowingForSamePkg = overlayManager.isShowing && overlayManager.currentBlockedPackage == pkg
         if (alreadyShowingForSamePkg) {
             overlayManager.updateCountdown(remaining)
-            return
+        } else {
+            overlayManager.show(
+                blockedPackage = pkg,
+                kicker = if (isHardBlock) "BLOCKED APP" else "FOCUS LOCK ACTIVE",
+                title = reasonTitle,
+                message = reasonMsg,
+                remainingMillis = remaining,
+                focusMode = snap.focusMode,
+                isHardBlock = isHardBlock,
+            )
         }
 
-        overlayManager.show(
-            blockedPackage = pkg,
-            kicker = if (isHardBlock) "BLOCKED APP" else "FOCUS LOCK ACTIVE",
-            title = reasonTitle,
-            message = reasonMsg,
-            remainingMillis = remaining,
-            focusMode = snap.focusMode,
-            isHardBlock = isHardBlock,
-        )
-
-        // Never spam startActivity() in BLOCK_SELECTED_APPS mode or while our shield is already visible
-        if (!tryActivityRelaunch || overlayManager.isShowing) {
+        // Fixed bug: previously checked `|| overlayManager.isShowing` right after `overlayManager.show()`,
+        // which prevented STRICT_LOCKDOWN from EVER relaunching FocusLockActivity!
+        if (!tryActivityRelaunch) {
             return
         }
 
@@ -314,26 +416,42 @@ class VigilGuardAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Reads ONLY real TYPE_APPLICATION windows so our own TYPE_ACCESSIBILITY_OVERLAY can never
-     * masquerade as the foreground app and trigger a hide/show strobe loop.
+     * Returns ALL visible TYPE_APPLICATION window packages ordered from highest layer (topmost) down,
+     * so split-screen and floating-window blocked apps can never bypass the Focus guard.
      */
-    private fun detectTopApplicationPackage(): String? {
+    private fun detectVisibleApplicationPackages(): List<String> {
         val windowList = runCatching { windows }.getOrNull().orEmpty()
-        val topAppWindow = windowList
+        val appPkgs = windowList
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .maxByOrNull { it.layer }
-        val topWindowPkg = runCatching { topAppWindow?.root?.packageName?.toString() }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() }
-        if (topWindowPkg != null) return topWindowPkg
+            .sortedWith(
+                compareByDescending<AccessibilityWindowInfo> { it.isActive || it.isFocused }
+                    .thenByDescending { it.layer }
+            )
+            .mapNotNull { w ->
+                runCatching { w.root?.packageName?.toString() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+            }
+            .distinct()
+
+        if (appPkgs.isNotEmpty()) return appPkgs
 
         // Only fall back to rootInActiveWindow when our overlay is NOT attached
         if (::overlayManager.isInitialized && overlayManager.isShowing) {
-            return null
+            return emptyList()
         }
-        return runCatching { rootInActiveWindow?.packageName?.toString() }
+        val fallback = runCatching { rootInActiveWindow?.packageName?.toString() }
             .getOrNull()
             ?.takeIf { it.isNotBlank() }
+        return if (fallback != null) listOf(fallback) else emptyList()
+    }
+
+    private fun isVigilForegroundActivity(className: String): Boolean {
+        if (className.isBlank()) return false
+        return className.contains("FocusLockActivity", ignoreCase = true) ||
+            className.contains("MainActivity", ignoreCase = true) ||
+            className.contains("AlarmActivity", ignoreCase = true) ||
+            className.contains("RescheduleDialogActivity", ignoreCase = true)
     }
 
     private fun refreshPackageCachesIfNeeded(force: Boolean) {
@@ -447,7 +565,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun isSettingsPackage(pkg: String): Boolean =
-        pkg in SETTINGS_PACKAGES
+        VigilGuardBridge.isSettingsPackage(pkg)
 
     private fun isLikelyCameraPackage(pkg: String): Boolean =
         pkg.contains("camera", ignoreCase = true) ||
@@ -463,8 +581,8 @@ class VigilGuardAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val WATCHDOG_INTERVAL_MS = 500L
-        private const val REDIRECT_THROTTLE_MS = 700L
+        private const val WATCHDOG_INTERVAL_MS = 400L
+        private const val REDIRECT_THROTTLE_MS = 650L
 
         private val KNOWN_LAUNCHER_PACKAGES = setOf(
             "com.sec.android.app.launcher",
@@ -478,18 +596,6 @@ class VigilGuardAccessibilityService : AccessibilityService() {
             "com.android.launcher3",
             "com.teslacoilsw.launcher",
             "com.microsoft.launcher",
-        )
-
-        private val SETTINGS_PACKAGES = setOf(
-            "com.android.settings",
-            "com.samsung.android.settings",
-            "com.miui.securitycenter",
-            "com.coloros.safecenter",
-            "com.oppo.safe",
-            "com.iqoo.secure",
-            "com.huawei.systemmanager",
-            "com.oneplus.security",
-            "com.vivo.permissionmanager",
         )
 
         private val TRANSIENT_HELPER_PACKAGES = setOf(

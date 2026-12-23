@@ -51,6 +51,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.guard.InstalledAppInfo
 import com.example.guard.InstalledAppsHelper
+import com.example.guard.VigilGuardBridge
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import kotlinx.coroutines.Dispatchers
@@ -321,8 +322,5 @@ private fun AllowedAppRow(
     }
 }
 
-private fun isSettingsPkg(pkg: String): Boolean {
-    return pkg == "com.android.settings" ||
-        pkg == "com.samsung.android.settings" ||
-        pkg == "com.miui.securitycenter"
-}
+private fun isSettingsPkg(pkg: String): Boolean =
+    VigilGuardBridge.isSettingsPackage(pkg)

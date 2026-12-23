@@ -95,14 +95,21 @@ class FocusLockActivity : ComponentActivity() {
         val app = application as VigilApplication
         consumeBlockedAttemptExtra(intent)
 
-        // Block hardware/gesture Back only during STRICT_LOCKDOWN (BLOCK_SELECTED_APPS lets you return Home cleanly)
+        // Never finish() straight back onto a blocked app underneath!
+        // In BLOCK_SELECTED_APPS mode, Back returns cleanly to Home.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                val allowBack = completedShown ||
-                    userUnlocked ||
-                    !currentSession.isActive ||
-                    currentSession.focusMode == FocusMode.BLOCK_SELECTED_APPS
-                if (allowBack) finish()
+                when {
+                    completedShown || userUnlocked || !currentSession.isActive -> finish()
+                    currentSession.focusMode == FocusMode.BLOCK_SELECTED_APPS -> {
+                        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_HOME)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        runCatching { startActivity(homeIntent) }
+                    }
+                    // STRICT_LOCKDOWN: swallow Back completely
+                }
             }
         })
 
@@ -239,8 +246,10 @@ class FocusLockActivity : ComponentActivity() {
                         }
                     },
                     onOpenDialer = {
-                        expectingExternalResult = true
-                        VigilGuardBridge.allowTemporaryCallBypass(this@FocusLockActivity, 180_000L)
+                        // Do NOT set expectingExternalResult=true here — otherwise swiping away from Phone
+                        // would suppress FocusLockActivity's own relaunch guard! VigilGuardAccessibilityService
+                        // allows the Dialer & active calls directly and immediately blocks any other app.
+                        VigilGuardBridge.allowTemporaryCallBypass(this@FocusLockActivity, 2_500L)
                         com.example.guard.VigilGuardAccessibilityService.hideFocusOverlay()
                         releaseLockTaskSafely()
                         runCatching {
@@ -281,12 +290,12 @@ class FocusLockActivity : ComponentActivity() {
         // Any time the user lands back in Focus Lock, hide overlay and revoke temporary external app pass
         com.example.guard.VigilGuardAccessibilityService.hideFocusOverlay()
         VigilGuardBridge.clearActiveAllowedApp(this)
+        VigilGuardBridge.clearCallBypass(this)
         if (currentSession.isActive) {
             com.example.guard.VigilGuardAccessibilityService.notifyStateChanged()
         }
         if (expectingExternalResult) {
             expectingExternalResult = false
-            VigilGuardBridge.clearCallBypass(this)
         }
         if (
             currentSession.isActive &&
@@ -308,6 +317,7 @@ class FocusLockActivity : ComponentActivity() {
             am.mode == android.media.AudioManager.MODE_RINGTONE ||
                 am.mode == android.media.AudioManager.MODE_IN_CALL
             )
+        val inCallBypass = VigilGuardBridge.readSnapshot(this).callBypassActive
         val pm = getSystemService(android.os.PowerManager::class.java)
         val screenOn = pm?.isInteractive ?: true
         if (
@@ -318,6 +328,7 @@ class FocusLockActivity : ComponentActivity() {
             !completedShown &&
             !expectingExternalResult &&
             !inCall &&
+            !inCallBypass &&
             screenOn &&
             !isFinishing
         ) {
@@ -339,6 +350,7 @@ class FocusLockActivity : ComponentActivity() {
             am.mode == android.media.AudioManager.MODE_RINGTONE ||
                 am.mode == android.media.AudioManager.MODE_IN_CALL
             )
+        val inCallBypass = VigilGuardBridge.readSnapshot(this).callBypassActive
         if (
             currentSession.isActive &&
             currentSession.focusMode == FocusMode.STRICT_LOCKDOWN &&
@@ -346,7 +358,8 @@ class FocusLockActivity : ComponentActivity() {
             !userUnlocked &&
             !completedShown &&
             !expectingExternalResult &&
-            !inCall
+            !inCall &&
+            !inCallBypass
         ) {
             FocusNotificationHelper.postOngoingFocusNotification(this, currentSession)
             val relaunch = Intent(this, FocusLockActivity::class.java).apply {
