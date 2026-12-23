@@ -81,8 +81,9 @@ class VigilAssistantEngine(private val context: Context) {
           "recurrence" ("NONE" | "DAILY" | "WEEKDAYS" | "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "YEARLY" | "CUSTOM_DAYS"),
           "recurrenceIntervalDays" (integer, 1 if not CUSTOM_DAYS),
           "preRemindersCsv" (string, e.g. "30,10" or ""),
+          "alarmVolumePercent" (integer 5..100 for FULL_SCREEN_ALARM, 0 for default 60%),
           "subtasks" (array of strings).
-        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label").
+        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
     """.trimIndent()
 
     private val transcriptionSystemText =
@@ -110,6 +111,7 @@ class VigilAssistantEngine(private val context: Context) {
                 put("recurrence", enumSchema(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY", "CUSTOM_DAYS"), "Recurrence pattern (NONE if one-time)."))
                 put("recurrenceIntervalDays", intSchema("Day interval for CUSTOM_DAYS, else 1."))
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time (e.g. '30,10'), or empty string for default."))
+                put("alarmVolumePercent", intSchema("Alarm volume 5..100 for FULL_SCREEN_ALARM (soft=25, medium=55, loud=80, max=100). Use 0 for default 60%."))
                 put("subtasks", JSONObject().apply {
                     put("type", "ARRAY")
                     put("description", "Subtask titles, or empty array if none.")
@@ -119,7 +121,7 @@ class VigilAssistantEngine(private val context: Context) {
             put("required", JSONArray(listOf(
                 "title", "notes", "timingMode", "dueInMinutes", "dueIso",
                 "priority", "deliveryMode", "listName", "isStarred",
-                "recurrence", "recurrenceIntervalDays", "preRemindersCsv", "subtasks",
+                "recurrence", "recurrenceIntervalDays", "preRemindersCsv", "alarmVolumePercent", "subtasks",
             )))
         }
 
@@ -145,6 +147,7 @@ class VigilAssistantEngine(private val context: Context) {
                 put("listName", stringSchema("Custom list name (created if missing)."))
                 put("deliveryMode", enumSchema(listOf("STANDARD", "PERSISTENT", "FULL_SCREEN_ALARM"), "Alert delivery style (PERSISTENT = pinned/sticky notification)."))
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time."))
+                put("alarmVolumePercent", intSchema("Per-alarm volume 5..100 for update_task / create_task (soft=25, medium=55, loud=80, max=100)."))
                 put("recurrence", enumSchema(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY", "CUSTOM_DAYS"), "Recurrence pattern."))
                 put("isStarred", boolSchema("Whether the task is starred."))
                 put("completed", boolSchema("True to complete task, false to reopen."))
@@ -155,6 +158,15 @@ class VigilAssistantEngine(private val context: Context) {
                 put("durationMinutes", intSchema("Focus timer duration in minutes."))
                 put("focusMode", enumSchema(listOf("STRICT_LOCKDOWN", "BLOCK_SELECTED_APPS"), "Focus lock mode."))
                 put("label", stringSchema("Focus session label."))
+                put("challengeType", enumSchema(listOf("WALK_STEPS", "OUTDOOR_PHOTO", "MATH_GAUNTLET", "TYPING_PLEDGE"), "Explicit Focus unlock challenge type (omit when randomChallenge=true)."))
+                put("randomChallenge", boolSchema("True when the user asks for a random / surprise / dealer's-choice Focus challenge."))
+                put("challengeDifficulty", enumSchema(listOf("EASY", "MEDIUM", "HARD"), "Difficulty hint for random Focus challenges: EASY for 'easy/not so hard/light', MEDIUM for normal, HARD for 'hard/brutal/tough'."))
+                put("stepTarget", intSchema("Target steps for WALK_STEPS (100..1500)."))
+                put("mathProblemCount", intSchema("Number of problems for MATH_GAUNTLET (5..25)."))
+                put("mathDifficulty", enumSchema(listOf("HARD", "BRUTAL", "INSANE"), "Math difficulty for MATH_GAUNTLET."))
+                put("photoCountTarget", intSchema("Number of daylight photos for OUTDOOR_PHOTO (1..4)."))
+                put("pledgeSentenceCount", intSchema("Number of sentences for TYPING_PLEDGE (3..5)."))
+                put("strictPledgeResetOnTypo", boolSchema("Whether 3 typos reset the typing pledge."))
             })
             put("required", JSONArray(listOf("type", "summary")))
         }
@@ -785,14 +797,19 @@ class VigilAssistantEngine(private val context: Context) {
                - Date-only ("any time today", "sometime today", "today", "tomorrow" with no clock time): `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE` (or `TOMORROW_DATE`).
                - No day or time ("anytime", "whenever"): `timingMode="ANYTIME"`, `dueInMinutes=0`, `dueIso=""`.
                - Delivery words: "pin" / "pinning" / "pinned" / "sticky" → `PERSISTENT`; "alarm" / "ring" / "wake me" / urgent deadline → `FULL_SCREEN_ALARM`; otherwise `STANDARD`.
+               - Alarm volume words: "soft/quiet/gentle" → `25`, "medium/normal" → `55`, "loud" → `80`, "max/full" → `100`, explicit percent → that number (`5..100`), otherwise `0` (default 60%).
             4. Examples:
-               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`.
-               - "Add a test task for any time today" → `title="Test task"`, `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE`, `priority="MEDIUM"`, `deliveryMode="STANDARD"`.
-               - "Add a task whenever to organize my desk" → `title="Organize my desk"`, `timingMode="ANYTIME"`, `dueInMinutes=0`, `dueIso=""`, `priority="MEDIUM"`, `deliveryMode="STANDARD"`.
+               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `alarmVolumePercent=0`.
+               - "Wake me up tomorrow at 7am with a soft 30% alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `deliveryMode="FULL_SCREEN_ALARM"`, `alarmVolumePercent=30`.
+               - "Add a test task for any time today" → `title="Test task"`, `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE`, `priority="MEDIUM"`, `deliveryMode="STANDARD"`, `alarmVolumePercent=0`.
+               - "Start a 10 min focus called Study with 200 steps challenge" → `actions`: `[{type:"start_focus", durationMinutes:10, label:"Study", challengeType:"WALK_STEPS", stepTarget:200, summary:"Start 10m focus · 200 steps"}]`.
+               - "Start a 15 min focus with a random not so hard challenge" → `actions`: `[{type:"start_focus", durationMinutes:15, randomChallenge:true, challengeDifficulty:"EASY", summary:"Start 15m focus · Random easy challenge"}]`.
             5. Put non-create actions (`update_task`, `complete_task`, `reschedule_task`, `snooze_task`, `delete_task`, `clear_completed`, `create_list`, `update_setting`, `start_focus`) inside `actions`. Never invent task IDs.
-            6. For destructive actions (`delete_task`, `clear_completed`), emit them in `actions` — the app asks the user to confirm before running.
-            7. Attached images/screenshots: extract titles, dates, times, notes, and subtasks into `createTasks`.
-            8. Replies: keep them crisp, natural, and strictly faithful to the exact `createTasks` / `actions` you emitted. Never mention JSON, schemas, or internal field names.
+            6. On `update_task`, you can adjust an existing alarm's volume with `alarmVolumePercent` (5..100).
+            7. On `start_focus`, if the user asks for a random/surprise challenge set `randomChallenge=true` and `challengeDifficulty` (`EASY`, `MEDIUM`, or `HARD`) — let the app pick randomly instead of claiming you picked a specific one before it runs.
+            8. For destructive actions (`delete_task`, `clear_completed`), emit them in `actions` — the app asks the user to confirm before running.
+            9. Attached images/screenshots: extract titles, dates, times, notes, and subtasks into `createTasks`.
+            10. Replies: keep them crisp, natural, and strictly faithful to the exact `createTasks` / `actions` you emitted. Never mention JSON, schemas, or internal field names.
 
             APP SETTINGS KEYS & VALUES for `update_setting`:
             - themeMode: SYSTEM | LIGHT | DARK
@@ -888,7 +905,9 @@ class VigilAssistantEngine(private val context: Context) {
                     val subsCount = if (d.subtasks.isNotEmpty()) {
                         " subtasks=${d.subtasks.count { it.isCompleted }}/${d.subtasks.size}"
                     } else ""
-                    append("  [id=${t.id}] $status$star \"${t.title}\" | due=$dueStr | prio=${t.priority.name} | mode=${t.deliveryMode.name} | list=$listName")
+                    append("  [id=${t.id}] $status$star \"${t.title}\" | due=$dueStr | prio=${t.priority.name} | mode=${t.deliveryMode.name}")
+                    if (t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) append(" | vol=${t.alarmVolumePercent}%")
+                    append(" | list=$listName")
                     if (t.recurrence != RecurrenceType.NONE) append(" | rec=${t.recurrence.name}")
                     if (notesSnippet.isNotEmpty()) append(" | notes=$notesSnippet")
                     appendLine(subsCount)
@@ -995,9 +1014,10 @@ class VigilAssistantEngine(private val context: Context) {
             }
         } else emptyList()
 
+        val alarmVol = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100)
         VigilDiagnostics.log(
             "Assistant",
-            "createTasks[] mode=$timingMode dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} exact=$hasExactTime prio=${prio.name} delivery=${delivery?.name ?: "default"}",
+            "createTasks[] mode=$timingMode dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} exact=$hasExactTime prio=${prio.name} delivery=${delivery?.name ?: "default"} vol=${alarmVol ?: "default"}",
         )
         return AssistantAction.CreateTask(
             title = title,
@@ -1013,6 +1033,7 @@ class VigilAssistantEngine(private val context: Context) {
             recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1).coerceAtLeast(1),
             isStarred = obj.optBoolean("isStarred", false),
             subtasks = subs,
+            alarmVolumePercent = alarmVol,
             summary = "Add \"$title\"",
         )
     }
@@ -1082,6 +1103,7 @@ class VigilAssistantEngine(private val context: Context) {
                     recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1).coerceAtLeast(1),
                     isStarred = obj.optBoolean("isStarred", false),
                     subtasks = subs,
+                    alarmVolumePercent = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100),
                     summary = summary.ifBlank { "Add \"$title\"" },
                 )
             }
@@ -1121,6 +1143,7 @@ class VigilAssistantEngine(private val context: Context) {
                         runCatching { RecurrenceType.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                     },
                     isStarred = if (obj.has("isStarred") && !obj.isNull("isStarred")) obj.optBoolean("isStarred") else null,
+                    alarmVolumePercent = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100),
                     summary = summary,
                 )
             }
@@ -1198,14 +1221,39 @@ class VigilAssistantEngine(private val context: Context) {
             }
             "start_focus" -> {
                 val duration = obj.optInt("durationMinutes", 25).coerceIn(1, 480)
-                val mode = obj.optString("focusMode").takeIf { it.isNotBlank() }?.let {
-                    runCatching { FocusMode.valueOf(it) }.getOrNull()
+                val mode = obj.optNonNullString("focusMode")?.let {
+                    runCatching { FocusMode.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                 } ?: FocusMode.BLOCK_SELECTED_APPS
-                val label = obj.optString("label").trim().ifBlank { "Deep Focus" }
+                val label = obj.optNonNullString("label") ?: "Deep Focus"
+                val challengeType = obj.optNonNullString("challengeType")?.let {
+                    runCatching { com.example.data.local.UnlockChallengeType.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                }
+                val randomChallenge = obj.optBoolean("randomChallenge", false)
+                val challengeDifficulty = obj.optNonNullString("challengeDifficulty")?.uppercase(Locale.US)
+                val stepTarget = obj.optPositiveInt("stepTarget")?.coerceIn(100, 1500)
+                val mathCount = obj.optPositiveInt("mathProblemCount")?.coerceIn(5, 25)
+                val mathDiff = obj.optNonNullString("mathDifficulty")?.let {
+                    runCatching { com.example.data.local.MathDifficulty.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                }
+                val photoCount = obj.optPositiveInt("photoCountTarget")?.coerceIn(1, 4)
+                val pledgeCount = obj.optPositiveInt("pledgeSentenceCount")?.coerceIn(3, 5)
+                val strictTypo = if (obj.has("strictPledgeResetOnTypo") && !obj.isNull("strictPledgeResetOnTypo")) {
+                    obj.optBoolean("strictPledgeResetOnTypo")
+                } else null
+
                 AssistantAction.StartFocus(
                     durationMinutes = duration,
                     focusMode = mode,
                     label = label,
+                    challengeType = challengeType,
+                    randomChallenge = randomChallenge,
+                    challengeDifficulty = challengeDifficulty,
+                    stepTarget = stepTarget,
+                    mathProblemCount = mathCount,
+                    mathDifficulty = mathDiff,
+                    photoCountTarget = photoCount,
+                    pledgeSentenceCount = pledgeCount,
+                    strictPledgeResetOnTypo = strictTypo,
                     summary = summary.ifBlank { "Start $duration min focus" },
                 )
             }

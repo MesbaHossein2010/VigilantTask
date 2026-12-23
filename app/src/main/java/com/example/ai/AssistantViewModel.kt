@@ -528,6 +528,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             .filter { mins -> (dueMillis - mins * 60_000L) > nowMillis + 60_000L }
                             .joinToString(",")
                     } else ""
+                    val resolvedVol = (action.alarmVolumePercent ?: 60).coerceIn(5, 100)
                     val entity = TaskEntity(
                         listId = listId,
                         title = action.title,
@@ -539,6 +540,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         deliveryModeName = delivery.name,
                         preRemindersCsv = preCsv,
                         soundKey = soundKey,
+                        alarmVolumePercent = resolvedVol,
                         recurrenceName = action.recurrence.name,
                         recurrenceIntervalDays = action.recurrenceIntervalDays,
                     )
@@ -554,7 +556,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val prioLabel = action.priority.name.lowercase().replaceFirstChar { it.uppercase() }
                     val deliveryLabel = when (delivery) {
                         DeliveryMode.PERSISTENT -> "Pinned"
-                        DeliveryMode.FULL_SCREEN_ALARM -> "Alarm"
+                        DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
                         DeliveryMode.STANDARD -> "Standard"
                     }
                     AppliedActionBadge(
@@ -589,11 +591,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         priorityLevel = action.priority?.level ?: old.priorityLevel,
                         deliveryModeName = action.deliveryMode?.name ?: old.deliveryModeName,
                         preRemindersCsv = action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv,
+                        alarmVolumePercent = action.alarmVolumePercent?.coerceIn(5, 100) ?: old.alarmVolumePercent,
                         recurrenceName = action.recurrence?.name ?: old.recurrenceName,
                         isStarred = action.isStarred ?: old.isStarred,
                     )
                     repository.saveTask(updated, existing.subtasks)
-                    AppliedActionBadge(label = "Updated: ${updated.title}", succeeded = true)
+                    val volSuffix = if (action.alarmVolumePercent != null) " · ${updated.alarmVolumePercent}% vol" else ""
+                    AppliedActionBadge(label = "Updated: ${updated.title}$volSuffix", succeeded = true)
                 }
 
                 is AssistantAction.CompleteTask -> {
@@ -682,16 +686,100 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
                 is AssistantAction.StartFocus -> {
                     val current = focusRepo.sessionFlow.first()
+                    val pickedRandom = action.randomChallenge ||
+                        (action.challengeType == null && action.challengeDifficulty != null)
+                    val resolvedType = when {
+                        action.challengeType != null -> action.challengeType
+                        pickedRandom -> com.example.data.local.UnlockChallengeType.entries.random()
+                        action.stepTarget != null -> com.example.data.local.UnlockChallengeType.WALK_STEPS
+                        action.mathProblemCount != null || action.mathDifficulty != null -> com.example.data.local.UnlockChallengeType.MATH_GAUNTLET
+                        action.photoCountTarget != null -> com.example.data.local.UnlockChallengeType.OUTDOOR_PHOTO
+                        action.pledgeSentenceCount != null -> com.example.data.local.UnlockChallengeType.TYPING_PLEDGE
+                        else -> current.challengeType
+                    }
+                    val difficulty = action.challengeDifficulty?.uppercase(Locale.US) ?: "MEDIUM"
+                    val rand = kotlin.random.Random.Default
+
+                    var steps = action.stepTarget ?: current.stepTarget
+                    var mathCount = action.mathProblemCount ?: current.mathProblemCount
+                    var mathDiff = action.mathDifficulty ?: current.mathDifficulty
+                    var photoCount = action.photoCountTarget ?: current.photoCountTarget
+                    var photoBright = current.photoMinBrightnessPct
+                    var pledgeCount = action.pledgeSentenceCount ?: current.pledgeSentenceCount
+                    var strictTypo = action.strictPledgeResetOnTypo ?: current.strictPledgeResetOnTypo
+
+                    if (pickedRandom) {
+                        when (difficulty) {
+                            "EASY" -> when (resolvedType) {
+                                com.example.data.local.UnlockChallengeType.WALK_STEPS -> steps = rand.nextInt(100, 151)
+                                com.example.data.local.UnlockChallengeType.OUTDOOR_PHOTO -> {
+                                    photoCount = 1
+                                    photoBright = 45
+                                }
+                                com.example.data.local.UnlockChallengeType.MATH_GAUNTLET -> {
+                                    mathCount = 5
+                                    mathDiff = com.example.data.local.MathDifficulty.HARD
+                                }
+                                com.example.data.local.UnlockChallengeType.TYPING_PLEDGE -> {
+                                    pledgeCount = 3
+                                    strictTypo = false
+                                }
+                            }
+                            "HARD" -> when (resolvedType) {
+                                com.example.data.local.UnlockChallengeType.WALK_STEPS -> steps = rand.nextInt(350, 551)
+                                com.example.data.local.UnlockChallengeType.OUTDOOR_PHOTO -> photoCount = rand.nextInt(3, 5)
+                                com.example.data.local.UnlockChallengeType.MATH_GAUNTLET -> {
+                                    mathCount = rand.nextInt(10, 16)
+                                    mathDiff = com.example.data.local.MathDifficulty.INSANE
+                                }
+                                com.example.data.local.UnlockChallengeType.TYPING_PLEDGE -> {
+                                    pledgeCount = 5
+                                    strictTypo = true
+                                }
+                            }
+                            else -> when (resolvedType) {
+                                com.example.data.local.UnlockChallengeType.WALK_STEPS -> steps = rand.nextInt(180, 281)
+                                com.example.data.local.UnlockChallengeType.OUTDOOR_PHOTO -> photoCount = 2
+                                com.example.data.local.UnlockChallengeType.MATH_GAUNTLET -> {
+                                    mathCount = rand.nextInt(7, 10)
+                                    mathDiff = com.example.data.local.MathDifficulty.BRUTAL
+                                }
+                                com.example.data.local.UnlockChallengeType.TYPING_PLEDGE -> {
+                                    pledgeCount = 4
+                                    strictTypo = true
+                                }
+                            }
+                        }
+                    }
+
                     val config = current.copy(
                         durationMinutes = action.durationMinutes,
                         focusMode = action.focusMode,
                         label = action.label,
+                        challengeType = resolvedType,
+                        stepTarget = steps.coerceIn(100, 1500),
+                        mathProblemCount = mathCount.coerceIn(5, 25),
+                        mathDifficulty = mathDiff,
+                        photoCountTarget = photoCount.coerceIn(1, 4),
+                        photoMinBrightnessPct = photoBright.coerceIn(40, 80),
+                        pledgeSentenceCount = pledgeCount.coerceIn(3, 5),
+                        strictPledgeResetOnTypo = strictTypo,
                     )
                     val session = focusRepo.startSession(config)
                     FocusNotificationHelper.scheduleFocusEnd(app, session.endTimeMillis)
                     FocusNotificationHelper.postOngoingFocusNotification(app, session)
                     app.startActivity(FocusLockActivity.createIntent(app))
-                    AppliedActionBadge(label = "Started Focus (${action.durationMinutes}m)", succeeded = true)
+                    val challengeLabel = when (session.challengeType) {
+                        com.example.data.local.UnlockChallengeType.WALK_STEPS -> "${session.stepTarget} steps"
+                        com.example.data.local.UnlockChallengeType.OUTDOOR_PHOTO -> "${session.photoCountTarget} photo${if (session.photoCountTarget == 1) "" else "s"}"
+                        com.example.data.local.UnlockChallengeType.MATH_GAUNTLET -> "${session.mathProblemCount} ${session.mathDifficulty.label} math"
+                        com.example.data.local.UnlockChallengeType.TYPING_PLEDGE -> "${session.pledgeSentenceCount}-sentence pledge"
+                    }
+                    val prefix = if (pickedRandom) "Random: " else ""
+                    AppliedActionBadge(
+                        label = "Started Focus (${action.durationMinutes}m · ${session.label} · $prefix$challengeLabel)",
+                        succeeded = true,
+                    )
                 }
             }
         } catch (e: CancellationException) {

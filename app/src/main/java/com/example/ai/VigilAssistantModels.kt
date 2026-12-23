@@ -3,8 +3,10 @@ package com.example.ai
 import android.net.Uri
 import com.example.data.local.DeliveryMode
 import com.example.data.local.FocusMode
+import com.example.data.local.MathDifficulty
 import com.example.data.local.RecurrenceType
 import com.example.data.local.TaskPriority
+import com.example.data.local.UnlockChallengeType
 
 sealed class AssistantAction {
     abstract val summary: String
@@ -24,6 +26,7 @@ sealed class AssistantAction {
         val recurrenceIntervalDays: Int = 1,
         val isStarred: Boolean = false,
         val subtasks: List<String> = emptyList(),
+        val alarmVolumePercent: Int? = null,
         override val summary: String,
     ) : AssistantAction()
 
@@ -41,6 +44,7 @@ sealed class AssistantAction {
         val preReminderMinutes: List<Int>? = null,
         val recurrence: RecurrenceType? = null,
         val isStarred: Boolean? = null,
+        val alarmVolumePercent: Int? = null,
         override val summary: String,
     ) : AssistantAction()
 
@@ -93,6 +97,15 @@ sealed class AssistantAction {
         val durationMinutes: Int,
         val focusMode: FocusMode = FocusMode.BLOCK_SELECTED_APPS,
         val label: String = "Deep Focus",
+        val challengeType: UnlockChallengeType? = null,
+        val randomChallenge: Boolean = false,
+        val challengeDifficulty: String? = null,
+        val stepTarget: Int? = null,
+        val mathProblemCount: Int? = null,
+        val mathDifficulty: MathDifficulty? = null,
+        val photoCountTarget: Int? = null,
+        val pledgeSentenceCount: Int? = null,
+        val strictPledgeResetOnTypo: Boolean? = null,
         override val summary: String,
     ) : AssistantAction()
 }
