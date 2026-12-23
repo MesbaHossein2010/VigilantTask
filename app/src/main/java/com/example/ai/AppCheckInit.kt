@@ -8,6 +8,10 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private const val TAG = "AppCheckInit"
 
@@ -17,10 +21,22 @@ private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_S
 private const val INTENT_DEBUG_MARKER_PREFS = "vigil_appcheck_meta"
 private const val INTENT_DEBUG_MARKER_PREFIX = "intent_token_present_"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+private const val TOKEN_REFRESH_TIMEOUT_MS = 12_000L
 
 @Volatile
 var activeAppCheckMode: String = "uninitialized"
     private set
+
+@Volatile
+var lastAppCheckTokenState: String = "not_fetched"
+    private set
+
+@Volatile
+var lastAppCheckError: String? = null
+    private set
+
+@Volatile
+private var installedAppCheckMode: String? = null
 
 private fun resolveRecaptchaSiteKey(context: Context): String? {
     val resId = context.resources.getIdentifier(
@@ -83,39 +99,118 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 DebugAppCheckProviderFactory.getInstance(),
             )
             activeAppCheckMode = "debug-intent"
+            installedAppCheckMode = "debug-intent"
+            lastAppCheckError = null
             com.example.util.VigilDiagnostics.log(TAG, "App Check mode=debug-intent")
             Log.d(TAG, "DebugAppCheckProviderFactory installed with Intent debug token.")
         } else if (BuildConfig.DEBUG && hasSavedIntentToken) {
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance(),
-            )
+            if (installedAppCheckMode != "debug-saved") {
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    DebugAppCheckProviderFactory.getInstance(),
+                )
+                installedAppCheckMode = "debug-saved"
+                com.example.util.VigilDiagnostics.log(TAG, "App Check mode=debug-saved")
+            }
             activeAppCheckMode = "debug-saved"
-            com.example.util.VigilDiagnostics.log(TAG, "App Check mode=debug-saved")
             Log.d(TAG, "DebugAppCheckProviderFactory installed with previously saved Intent debug token.")
         } else if (!recaptchaSiteKey.isNullOrBlank()) {
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                RecaptchaAppCheckProviderFactory.getInstance(recaptchaSiteKey),
-            )
+            if (installedAppCheckMode != "recaptcha") {
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    RecaptchaAppCheckProviderFactory.getInstance(recaptchaSiteKey),
+                )
+                installedAppCheckMode = "recaptcha"
+                com.example.util.VigilDiagnostics.log(
+                    TAG,
+                    "App Check mode=recaptcha keyPrefix=${recaptchaSiteKey.take(8)}…",
+                )
+            }
             activeAppCheckMode = "recaptcha"
-            com.example.util.VigilDiagnostics.log(TAG, "App Check mode=recaptcha")
             Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
         } else if (BuildConfig.DEBUG) {
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance(),
-            )
+            if (installedAppCheckMode != "debug-unregistered") {
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    DebugAppCheckProviderFactory.getInstance(),
+                )
+                installedAppCheckMode = "debug-unregistered"
+                com.example.util.VigilDiagnostics.warn(TAG, "App Check mode=debug-unregistered (missing recaptcha_site_key)")
+            }
             activeAppCheckMode = "debug-unregistered"
-            com.example.util.VigilDiagnostics.warn(TAG, "App Check mode=debug-unregistered (missing recaptcha_site_key)")
             Log.w(TAG, "No Intent debug token and no recaptcha_site_key found; falling back to DebugAppCheckProviderFactory.")
         } else {
             activeAppCheckMode = "missing-recaptcha-key"
+            installedAppCheckMode = "missing-recaptcha-key"
             com.example.util.VigilDiagnostics.error(TAG, "recaptcha_site_key missing in release build")
             Log.e(TAG, "recaptcha_site_key string resource not found in package.")
         }
     } catch (e: Exception) {
         activeAppCheckMode = "error"
+        lastAppCheckError = "${e::class.java.simpleName}: ${e.message.orEmpty().ifBlank { "init error" }}"
         com.example.util.VigilDiagnostics.error(TAG, "Failed to initialize App Check", e)
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
+}
+
+/**
+ * Forces a fresh App Check token fetch (without ever logging the secret token itself)
+ * so transient stale/expired tokens can recover automatically and real provider exceptions
+ * surface in Diagnostic Logs and UI error messages.
+ */
+suspend fun refreshAppCheckToken(forceRefresh: Boolean = true): Result<String> {
+    return try {
+        val summary = withTimeout(TOKEN_REFRESH_TIMEOUT_MS) {
+            suspendCancellableCoroutine<String> { cont ->
+                val task = FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh)
+                task.addOnSuccessListener { result ->
+                    if (cont.isActive) {
+                        val ttlMin = ((result.expireTimeMillis - System.currentTimeMillis()) / 60_000L)
+                            .coerceAtLeast(0L)
+                        cont.resume("ttl=${ttlMin}m")
+                    }
+                }.addOnFailureListener { err ->
+                    if (cont.isActive) {
+                        cont.resumeWithException(err)
+                    }
+                }
+            }
+        }
+        lastAppCheckTokenState = "ok ($summary)"
+        lastAppCheckError = null
+        com.example.util.VigilDiagnostics.log(TAG, "App Check token refresh OK (mode=$activeAppCheckMode, $summary)")
+        Result.success(summary)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        if (e is kotlinx.coroutines.TimeoutCancellationException) {
+            val detail = "Timeout after ${TOKEN_REFRESH_TIMEOUT_MS / 1000L}s"
+            lastAppCheckTokenState = "timeout"
+            lastAppCheckError = detail
+            com.example.util.VigilDiagnostics.error(TAG, "App Check token refresh timed out (mode=$activeAppCheckMode)")
+            Result.failure(e)
+        } else {
+            throw e
+        }
+    } catch (e: Exception) {
+        val detail = "${e::class.java.simpleName}: ${e.message.orEmpty().ifBlank { "unknown error" }}"
+        lastAppCheckTokenState = "failed"
+        lastAppCheckError = detail
+        com.example.util.VigilDiagnostics.error(TAG, "App Check token refresh failed (mode=$activeAppCheckMode)", e)
+        Log.e(TAG, "App Check token refresh failed: $detail", e)
+        Result.failure(e)
+    }
+}
+
+/** Returns true if an exception represents a Firebase App Check attestation error. */
+fun isAppCheckError(error: Throwable?): Boolean {
+    var cur = error
+    var depth = 0
+    while (cur != null && depth < 5) {
+        val msg = cur.message.orEmpty().lowercase()
+        val cls = cur::class.java.simpleName.lowercase()
+        if ("app check" in msg || "appcheck" in msg || "appcheck" in cls) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
 }
 
 /** Formats assistant errors with actionable App Check mode diagnostics when attestation fails. */
@@ -126,8 +221,14 @@ fun formatAssistantError(error: Exception, fallback: String): String {
         when (activeAppCheckMode) {
             "debug-unregistered" ->
                 "$raw (This build is missing recaptcha_site_key and has no registered debug token.)"
-            "recaptcha" ->
-                "$raw (Provider: reCAPTCHA Enterprise. Check internet/date & time or try again.)"
+            "recaptcha" -> {
+                val detail = lastAppCheckError
+                if (!detail.isNullOrBlank()) {
+                    "$raw (reCAPTCHA Enterprise error: $detail. Copy logs in Settings → About if this keeps happening.)"
+                } else {
+                    "$raw (reCAPTCHA Enterprise rejected the token. If you're on a VPN, try pausing it or switching servers, verify automatic date/time, then retry.)"
+                }
+            }
             else ->
                 "$raw (Provider: $activeAppCheckMode.)"
         }

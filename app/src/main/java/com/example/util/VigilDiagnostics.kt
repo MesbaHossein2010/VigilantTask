@@ -169,6 +169,10 @@ object VigilDiagnostics {
             appendLine("[AI & Updates]")
             appendLine("Firebase Initialized: $firebaseReady")
             appendLine("App Check Provider: $activeAppCheckMode")
+            appendLine("App Check Token State: ${com.example.ai.lastAppCheckTokenState}")
+            com.example.ai.lastAppCheckError?.takeIf { it.isNotBlank() }?.let {
+                appendLine("App Check Last Error: $it")
+            }
             appendLine("Update Channel: ${settings.updateChannel.name}")
             appendLine("Auto Update Notifications: ${settings.autoCheckUpdatesEnabled} (lastCheck=$lastCheckAgo)")
             appendLine()

@@ -375,6 +375,23 @@ class VigilAssistantEngine(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isAppCheckError(e) && activeAppCheckMode == "recaptcha") {
+                com.example.util.VigilDiagnostics.warn(
+                    TAG,
+                    "App Check error on primary; forcing reCAPTCHA Enterprise token refresh & retrying once",
+                )
+                val refreshResult = refreshAppCheckToken(forceRefresh = true)
+                refreshResult.onFailure { refreshErr ->
+                    val reason = "${refreshErr::class.java.simpleName}: ${refreshErr.message.orEmpty().ifBlank { "token fetch failed" }}"
+                    throw IllegalStateException(
+                        "Firebase App Check token is invalid. ($reason)",
+                        refreshErr,
+                    )
+                }
+                kotlinx.coroutines.delay(300L)
+                currentCoroutineContext().ensureActive()
+                return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            }
             if (!isTransientAiFailure(e)) throw e
             com.example.util.VigilDiagnostics.warn(TAG, "Primary model transient error (${e::class.java.simpleName}); using fallback")
             Log.w(TAG, "Primary model hit transient error; falling back", e)
