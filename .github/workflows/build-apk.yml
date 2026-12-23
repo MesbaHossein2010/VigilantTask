@@ -20,7 +20,7 @@ on:
         description: "Clean version name when promoting to stable (e.g., 2.3.0)"
         required: false
         type: string
-        default: ""
+        default: "2.3.0"
 
 permissions:
   contents: write
@@ -59,6 +59,9 @@ jobs:
 
       - name: Compute release channel and monotonic version
         id: version
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
           BASE_CODE=300
           VERSION_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
@@ -70,17 +73,40 @@ jobs:
             else
               CHANNEL="stable"
             fi
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${{ inputs.channel }}" == "stable" ]]; then
-            CHANNEL="stable"
-            if [[ -n "${{ inputs.stable_version }}" ]]; then
-              VERSION_NAME="${{ inputs.stable_version }}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_CHANNEL}" ]]; then
+            CHANNEL="${INPUT_CHANNEL}"
+            if [[ "$CHANNEL" == "stable" ]]; then
+              VERSION_NAME="${INPUT_STABLE_VERSION:-2.3.0}"
             else
-              VERSION_NAME="2.2.${GITHUB_RUN_NUMBER}"
+              VERSION_NAME="${INPUT_STABLE_VERSION:-2.4.0}-preview.${GITHUB_RUN_NUMBER}"
             fi
           else
-            # Regular pushes to main/master always publish to the Preview test lane
-            CHANNEL="preview"
-            VERSION_NAME="2.3.0-preview.${GITHUB_RUN_NUMBER}"
+            # Automatically read channel and base version from release-channel.json
+            READ_RESULT="$(python3 - <<'PY'
+          import json, os
+          channel = "preview"
+          base_version = "2.4.0"
+          if os.path.exists("release-channel.json"):
+              try:
+                  with open("release-channel.json", "r", encoding="utf-8") as f:
+                      data = json.load(f)
+                  raw_ch = str(data.get("channel", "preview")).strip().lower()
+                  channel = "stable" if raw_ch == "stable" else "preview"
+                  raw_ver = str(data.get("version", base_version)).strip().lstrip("v")
+                  if raw_ver:
+                      base_version = raw_ver
+              except Exception:
+                  pass
+          print(f"{channel} {base_version}")
+          PY
+          )"
+            CHANNEL="${READ_RESULT%% *}"
+            BASE_VER="${READ_RESULT#* }"
+            if [[ "$CHANNEL" == "stable" ]]; then
+              VERSION_NAME="${BASE_VER}"
+            else
+              VERSION_NAME="${BASE_VER}-preview.${GITHUB_RUN_NUMBER}"
+            fi
           fi
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -307,10 +333,10 @@ jobs:
           - **Signing SHA-1:** \`${SIGNING_SHA1}\` (v2+v3 verified, source: \`${SIGNING_SOURCE}\`)
           - **Latest change:** ${COMMIT_MSG}
 
-          To promote this build to **Stable** after testing, push a \`vX.Y.Z\` tag or run this workflow manually with \`channel=stable\`."
+          To promote this build to **Stable** after testing, set \`release-channel.json\` to \`"channel": "stable"\` and push (or use \`workflow_dispatch\` / a \`vX.Y.Z\` tag)."
 
       - name: Promote Official Stable Release
-        if: steps.version.outputs.channel == 'stable' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        if: steps.version.outputs.channel == 'stable' && ((github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -325,6 +351,7 @@ jobs:
           APK_SHA256="${{ steps.apk_verify.outputs.sha256 }}"
 
           TAG_NAME="v${VERSION_NAME#v}"
+          TITLE="Stable · Vigil v${VERSION_NAME} (Build ${VERSION_CODE})"
           NOTES="Verified **Stable** release of Vigil (\`${GITHUB_SHA}\`, ${BUILD_TIME}).
 
           - **Channel:** \`stable\`
@@ -337,10 +364,14 @@ jobs:
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" dist/vigil-latest.apk --clobber
+            gh release edit "$TAG_NAME" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
           else
             gh release create "$TAG_NAME" dist/vigil-latest.apk \
               --target "$GITHUB_SHA" \
-              --title "Stable · Vigil v${VERSION_NAME} (Build ${VERSION_CODE})" \
+              --title "$TITLE" \
               --notes "$NOTES" \
               --latest
           fi

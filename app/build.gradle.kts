@@ -32,7 +32,7 @@ android {
       ?: "stable"
 
     versionCode = ciVersionCode ?: 301
-    versionName = ciVersionName ?: "2.2.0"
+    versionName = ciVersionName ?: "2.3.0"
     buildConfigField("String", "RELEASE_CHANNEL", "\"$ciReleaseChannel\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
