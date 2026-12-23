@@ -95,12 +95,13 @@ class FocusLockActivity : ComponentActivity() {
         val app = application as VigilApplication
         consumeBlockedAttemptExtra(intent)
 
-        // Block hardware/gesture Back during active Focus Lock (both STRICT_LOCKDOWN & BLOCK_SELECTED_APPS)
+        // Block hardware/gesture Back only during STRICT_LOCKDOWN (BLOCK_SELECTED_APPS lets you return Home cleanly)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val allowBack = completedShown ||
                     userUnlocked ||
-                    !currentSession.isActive
+                    !currentSession.isActive ||
+                    currentSession.focusMode == FocusMode.BLOCK_SELECTED_APPS
                 if (allowBack) finish()
             }
         })
@@ -311,6 +312,7 @@ class FocusLockActivity : ComponentActivity() {
         val screenOn = pm?.isInteractive ?: true
         if (
             currentSession.isActive &&
+            currentSession.focusMode == FocusMode.STRICT_LOCKDOWN &&
             currentSession.strictGuard &&
             !userUnlocked &&
             !completedShown &&
@@ -339,6 +341,7 @@ class FocusLockActivity : ComponentActivity() {
             )
         if (
             currentSession.isActive &&
+            currentSession.focusMode == FocusMode.STRICT_LOCKDOWN &&
             currentSession.strictGuard &&
             !userUnlocked &&
             !completedShown &&

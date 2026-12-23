@@ -8,7 +8,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -21,17 +20,16 @@ import com.example.data.local.FocusMode
 import com.example.focus.formatCountdown
 
 /**
- * Instant full-screen blocking shield rendered using TYPE_ACCESSIBILITY_OVERLAY.
- * Unlike startActivity(), an Accessibility overlay is:
- *  - Never blocked by Android 10–16 Background Activity Launch (BAL) restrictions
- *  - Never delayed by gesture navigation animations
- *  - Requires ZERO extra permissions (uses the existing Accessibility Guard)
- *  - Gives the user a direct foreground tap target ("Return to Focus Lock") that is BAL-exempt
+ * Steady, non-flashing full-screen blocking shield rendered via TYPE_ACCESSIBILITY_OVERLAY.
+ *
+ * Uses FLAG_NOT_FOCUSABLE so it NEVER steals Accessibility rootInActiveWindow focus from the
+ * underlying app (preventing the self-hide strobe loop where the overlay detects its own package
+ * and hides/re-shows endlessly), while still intercepting all touches over the blocked app.
  */
 internal class FocusShieldOverlayManager(
     private val service: AccessibilityService,
+    private val onGoHome: () -> Unit,
     private val onReturnToFocus: () -> Unit,
-    private val onOpenAllowedApp: () -> Unit,
     private val onOpenDialer: () -> Unit,
 ) {
     private val windowManager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -41,13 +39,19 @@ internal class FocusShieldOverlayManager(
     private var titleView: TextView? = null
     private var messageView: TextView? = null
     private var timerView: TextView? = null
-    private var allowedAppBtn: Button? = null
+    private var primaryBtn: Button? = null
+    private var focusTimerBtn: Button? = null
     private var isAdded = false
+    private var currentMode: FocusMode = FocusMode.STRICT_LOCKDOWN
+
+    var currentBlockedPackage: String? = null
+        private set
 
     val isShowing: Boolean
         get() = isAdded && rootView != null
 
     fun show(
+        blockedPackage: String,
         kicker: String,
         title: String,
         message: String,
@@ -58,6 +62,9 @@ internal class FocusShieldOverlayManager(
         if (!isAdded || rootView == null) {
             attachOverlay()
         }
+        currentBlockedPackage = blockedPackage
+        currentMode = focusMode
+
         val accentHex = if (isHardBlock) "#EF4444" else "#F59E0B"
         val badgeBg = if (isHardBlock) "#2B1518" else "#2A2112"
         kickerView?.apply {
@@ -68,7 +75,21 @@ internal class FocusShieldOverlayManager(
         titleView?.text = title
         messageView?.text = message
         timerView?.text = "${formatCountdown(remainingMillis)} remaining"
-        allowedAppBtn?.visibility = if (focusMode == FocusMode.BLOCK_SELECTED_APPS) View.VISIBLE else View.GONE
+
+        if (focusMode == FocusMode.BLOCK_SELECTED_APPS) {
+            // Digital Wellbeing style: Go Back Home exits smoothly; Focus Timer opens Vigil
+            primaryBtn?.apply {
+                text = "Go Back Home"
+                setOnClickListener { onGoHome() }
+            }
+            focusTimerBtn?.visibility = View.VISIBLE
+        } else {
+            primaryBtn?.apply {
+                text = "Return to Focus Lock"
+                setOnClickListener { onReturnToFocus() }
+            }
+            focusTimerBtn?.visibility = View.GONE
+        }
     }
 
     fun updateCountdown(remainingMillis: Long) {
@@ -77,33 +98,30 @@ internal class FocusShieldOverlayManager(
     }
 
     fun hide() {
-        val view = rootView ?: return
-        if (isAdded) {
-            runCatching { windowManager.removeViewImmediate(view) }
-                .onFailure { runCatching { windowManager.removeView(view) } }
-        }
+        val view = rootView
         isAdded = false
+        currentBlockedPackage = null
         rootView = null
         kickerView = null
         titleView = null
         messageView = null
         timerView = null
-        allowedAppBtn = null
+        primaryBtn = null
+        focusTimerBtn = null
+
+        if (view != null) {
+            runCatching { windowManager.removeViewImmediate(view) }
+                .onFailure { runCatching { windowManager.removeView(view) } }
+        }
     }
 
     private fun attachOverlay() {
         val context = service
-        val outer = object : FrameLayout(context) {
-            override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
-                // Consume hardware Back so the shield cannot be dismissed behind a blocked app
-                if (event?.keyCode == KeyEvent.KEYCODE_BACK) return true
-                return super.dispatchKeyEvent(event)
-            }
-        }.apply {
+        val outer = FrameLayout(context).apply {
             setBackgroundColor(Color.parseColor("#FA0D1117"))
             isClickable = true
-            isFocusable = true
-            isFocusableInTouchMode = true
+            isFocusable = false
+            isFocusableInTouchMode = false
         }
 
         val card = LinearLayout(context).apply {
@@ -149,33 +167,36 @@ internal class FocusShieldOverlayManager(
         }
         timerView = timer
 
-        val returnBtn = Button(context).apply {
-            text = "Return to Focus Lock"
+        val primary = Button(context).apply {
+            text = "Go Back Home"
             isAllCaps = false
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             background = roundedBg("#EF4444", cornerDp = 16f)
             minHeight = dp(50)
-            setOnClickListener { onReturnToFocus() }
+            setOnClickListener {
+                if (currentMode == FocusMode.BLOCK_SELECTED_APPS) onGoHome() else onReturnToFocus()
+            }
         }
+        primaryBtn = primary
 
         val secondaryRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
 
-        val allowedBtn = Button(context).apply {
-            text = "Allowed App"
+        val timerBtn = Button(context).apply {
+            text = "Focus Timer"
             isAllCaps = false
             setTextColor(Color.parseColor("#E6EDF3"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             background = roundedBg("#21262D", cornerDp = 14f, strokeHex = "#3B434E")
             minHeight = dp(48)
-            setOnClickListener { onOpenAllowedApp() }
+            setOnClickListener { onReturnToFocus() }
         }
-        allowedAppBtn = allowedBtn
+        focusTimerBtn = timerBtn
 
         val callBtn = Button(context).apply {
             text = "Phone Call"
@@ -189,7 +210,7 @@ internal class FocusShieldOverlayManager(
         }
 
         secondaryRow.addView(
-            allowedBtn,
+            timerBtn,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             },
@@ -210,7 +231,7 @@ internal class FocusShieldOverlayManager(
             },
         )
         card.addView(
-            returnBtn,
+            primary,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
                 bottomMargin = dp(10)
             },
@@ -236,11 +257,14 @@ internal class FocusShieldOverlayManager(
             insets
         }
 
+        // FLAG_NOT_FOCUSABLE keeps the overlay from becoming rootInActiveWindow (which caused strobe loops)
+        // while keeping all buttons clickable and blocking touches to the app behind it.
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,

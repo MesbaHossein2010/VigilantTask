@@ -1,7 +1,16 @@
 package com.example.util
 
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,13 +19,46 @@ import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.Locale
 import javax.net.ssl.SSLException
+
+enum class UpdateStage {
+    IDLE,
+    CONNECTING,
+    DOWNLOADING,
+    VERIFYING,
+    SAVING,
+    OPENED_INSTALLER,
+    NEEDS_INSTALL_PERMISSION,
+    MANUAL_INSTALL_REQUIRED,
+    FAILED,
+}
+
+data class UpdateProgress(
+    val stage: UpdateStage,
+    val message: String,
+    val detail: String? = null,
+    val progress: Float? = null, // 0f..1f when total size is known; null = indeterminate
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val savedFileName: String? = null,
+    val savedFile: File? = null,
+    val canRetryInstallWithoutRedownload: Boolean = false,
+    val isError: Boolean = false,
+) {
+    val isBusy: Boolean
+        get() = stage == UpdateStage.CONNECTING ||
+            stage == UpdateStage.DOWNLOADING ||
+            stage == UpdateStage.VERIFYING ||
+            stage == UpdateStage.SAVING
+}
 
 data class GitHubReleaseInfo(
     val title: String,
@@ -285,76 +327,364 @@ object GitHubUpdateChecker {
 
     suspend fun downloadAndInstall(
         context: Context,
-        apkUrl: String,
-        onProgress: (String) -> Unit,
-    ): Boolean = withContext(Dispatchers.IO) {
+        release: GitHubReleaseInfo,
+        forceRedownload: Boolean = false,
+        onProgress: (UpdateProgress) -> Unit,
+    ): UpdateProgress = withContext(Dispatchers.IO) {
+        val apkUrl = release.apkDownloadUrl
+        if (apkUrl.isNullOrBlank()) {
+            val fail = UpdateProgress(
+                stage = UpdateStage.FAILED,
+                message = "No direct APK file was found on this release.",
+                detail = "Open GitHub Releases in your browser to download it manually.",
+                isError = true,
+            )
+            withContext(Dispatchers.Main) { onProgress(fail) }
+            return@withContext fail
+        }
+
+        val safeVersion = release.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "latest" }
+        val displayName = "Vigil-v$safeVersion.apk"
         val tempFile = File(context.cacheDir, "vigil_update.apk.part")
-        val targetFile = File(context.cacheDir, "vigil_update.apk")
+        val targetFile = File(context.cacheDir, displayName)
+
+        suspend fun emit(p: UpdateProgress) {
+            withContext(Dispatchers.Main) { onProgress(p) }
+        }
 
         try {
-            withContext(Dispatchers.Main) { onProgress("Downloading update...") }
-            val conn = openWithRedirects(
-                apkUrl,
-                accept = "application/vnd.android.package-archive, application/octet-stream, */*",
-                connectTimeout = 15_000,
-                readTimeout = 30_000,
-            ) ?: run {
-                withContext(Dispatchers.Main) { onProgress("Download failed: too many redirects.") }
-                return@withContext false
-            }
+            // Reuse already verified cached APK when user taps retry/re-open instead of re-downloading
+            val needsDownload = forceRedownload || !targetFile.exists() || targetFile.length() < MIN_APK_BYTES || !hasZipMagicBytes(targetFile)
 
-            try {
-                if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+            if (needsDownload) {
+                emit(
+                    UpdateProgress(
+                        stage = UpdateStage.CONNECTING,
+                        message = "Connecting to GitHub...",
+                        detail = "Preparing $displayName",
+                        progress = null,
+                    )
+                )
+
+                val conn = openWithRedirects(
+                    apkUrl,
+                    accept = "application/vnd.android.package-archive, application/octet-stream, */*",
+                    connectTimeout = 15_000,
+                    readTimeout = 30_000,
+                ) ?: run {
+                    val fail = UpdateProgress(
+                        stage = UpdateStage.FAILED,
+                        message = "Too many redirects from GitHub.",
+                        detail = "Try opening the Releases page in your browser instead.",
+                        isError = true,
+                    )
+                    emit(fail)
+                    return@withContext fail
+                }
+
+                try {
                     val code = conn.responseCode
-                    withContext(Dispatchers.Main) { onProgress("Download failed (HTTP $code).") }
-                    return@withContext false
-                }
-
-                val expectedLength = conn.contentLengthLong
-                if (tempFile.exists()) tempFile.delete()
-
-                conn.inputStream.use { input ->
-                    tempFile.outputStream().use { output ->
-                        input.copyTo(output)
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        val fail = UpdateProgress(
+                            stage = UpdateStage.FAILED,
+                            message = "Download failed (HTTP $code).",
+                            detail = when (code) {
+                                404 -> "The release APK asset could not be found. It may have been removed or renamed on GitHub."
+                                403, 429 -> "GitHub temporarily rate-limited or blocked this download. Try again shortly or open it in your browser."
+                                in 500..599 -> "GitHub's servers returned an error (HTTP $code). Please try again shortly."
+                                else -> "GitHub returned an unexpected response (HTTP $code)."
+                            },
+                            isError = true,
+                        )
+                        emit(fail)
+                        return@withContext fail
                     }
-                }
 
-                if (tempFile.length() < MIN_APK_BYTES || (expectedLength > 0L && tempFile.length() != expectedLength)) {
-                    tempFile.delete()
-                    withContext(Dispatchers.Main) { onProgress("Download incomplete. Please try again.") }
-                    return@withContext false
-                }
+                    val expectedLength = conn.contentLengthLong
+                    if (tempFile.exists()) tempFile.delete()
 
-                if (!hasZipMagicBytes(tempFile)) {
-                    tempFile.delete()
-                    withContext(Dispatchers.Main) { onProgress("Downloaded file is not a valid APK.") }
-                    return@withContext false
-                }
+                    val buffer = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    var lastReportTime = 0L
 
-                if (targetFile.exists()) targetFile.delete()
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
+                    emit(
+                        UpdateProgress(
+                            stage = UpdateStage.DOWNLOADING,
+                            message = "Downloading update...",
+                            detail = if (expectedLength > 0L) "0 MB / ${formatBytes(expectedLength)}" else "Starting download...",
+                            progress = if (expectedLength > 0L) 0f else null,
+                            bytesDownloaded = 0L,
+                            totalBytes = expectedLength,
+                        )
+                    )
+
+                    conn.inputStream.use { input ->
+                        tempFile.outputStream().use { output ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportTime >= 80L || (expectedLength > 0L && downloaded >= expectedLength)) {
+                                    lastReportTime = now
+                                    val frac = if (expectedLength > 0L) {
+                                        (downloaded.toFloat() / expectedLength.toFloat()).coerceIn(0f, 1f)
+                                    } else null
+                                    val pctText = frac?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
+                                    emit(
+                                        UpdateProgress(
+                                            stage = UpdateStage.DOWNLOADING,
+                                            message = "Downloading $displayName",
+                                            detail = if (expectedLength > 0L) {
+                                                "${formatBytes(downloaded)} / ${formatBytes(expectedLength)}$pctText"
+                                            } else {
+                                                "${formatBytes(downloaded)} downloaded"
+                                            },
+                                            progress = frac,
+                                            bytesDownloaded = downloaded,
+                                            totalBytes = expectedLength,
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    emit(
+                        UpdateProgress(
+                            stage = UpdateStage.VERIFYING,
+                            message = "Verifying APK integrity...",
+                            detail = formatBytes(downloaded),
+                            progress = 1f,
+                            bytesDownloaded = downloaded,
+                            totalBytes = expectedLength,
+                        )
+                    )
+
+                    if (tempFile.length() < MIN_APK_BYTES || (expectedLength > 0L && tempFile.length() != expectedLength)) {
+                        val got = tempFile.length()
+                        tempFile.delete()
+                        val fail = UpdateProgress(
+                            stage = UpdateStage.FAILED,
+                            message = "Download incomplete.",
+                            detail = if (expectedLength > 0L) {
+                                "Only ${formatBytes(got)} of ${formatBytes(expectedLength)} arrived before the connection ended."
+                            } else {
+                                "Only ${formatBytes(got)} received — the file is smaller than a valid Vigil APK."
+                            },
+                            isError = true,
+                        )
+                        emit(fail)
+                        return@withContext fail
+                    }
+
+                    if (!hasZipMagicBytes(tempFile)) {
+                        tempFile.delete()
+                        val fail = UpdateProgress(
+                            stage = UpdateStage.FAILED,
+                            message = "Downloaded file is not a valid APK.",
+                            detail = "GitHub or your network returned a non-APK response (such as an error page). Try opening the Releases page in your browser.",
+                            isError = true,
+                        )
+                        emit(fail)
+                        return@withContext fail
+                    }
+
+                    // Remove older cached APK files so cache stays lean
+                    context.cacheDir.listFiles()?.forEach { f ->
+                        if (f.name.startsWith("Vigil-v") && f.name.endsWith(".apk") && f.name != displayName) {
+                            f.delete()
+                        }
+                    }
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tempFile.renameTo(targetFile)) {
+                        tempFile.copyTo(targetFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                } finally {
+                    conn.disconnect()
                 }
-            } finally {
-                conn.disconnect()
             }
 
-            withContext(Dispatchers.Main) {
-                onProgress("Opening installer...")
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", targetFile)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // Decide cleanly how to hand off to Android installer — NEVER silently fail & loop
+            val hasManifestPerm = hasRequestInstallPermission(context)
+            val canInstallDirectly = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                (hasManifestPerm && context.packageManager.canRequestPackageInstalls())
+
+            if (!canInstallDirectly) {
+                if (hasManifestPerm) {
+                    val needsPerm = UpdateProgress(
+                        stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
+                        message = "Permission needed to install updates",
+                        detail = "Enable \"Install unknown apps\" for Vigil, then tap \"Re-open Installer\" — no re-download needed.",
+                        progress = 1f,
+                        savedFileName = displayName,
+                        savedFile = targetFile,
+                        canRetryInstallWithoutRedownload = true,
+                    )
+                    emit(needsPerm)
+                    return@withContext needsPerm
+                } else {
+                    emit(
+                        UpdateProgress(
+                            stage = UpdateStage.SAVING,
+                            message = "Saving to Downloads...",
+                            detail = displayName,
+                            progress = 1f,
+                        )
+                    )
+                    val savedOk = saveApkToDownloads(context, targetFile, displayName)
+                    val manual = UpdateProgress(
+                        stage = UpdateStage.MANUAL_INSTALL_REQUIRED,
+                        message = if (savedOk) "Saved to Downloads/$displayName" else "APK downloaded and verified",
+                        detail = if (savedOk) {
+                            "Android blocks silent in-app install in this build (Google Play policy). Tap \"Open Downloads\" and tap $displayName to update in place."
+                        } else {
+                            "Android blocks in-app install in this build (Google Play policy). Tap \"Open in Browser\" to install from GitHub."
+                        },
+                        progress = 1f,
+                        savedFileName = displayName,
+                        savedFile = targetFile,
+                        canRetryInstallWithoutRedownload = true,
+                    )
+                    emit(manual)
+                    return@withContext manual
+                }
+            }
+
+            val launched = launchPackageInstaller(context, targetFile)
+            val result = if (launched.first) {
+                UpdateProgress(
+                    stage = UpdateStage.OPENED_INSTALLER,
+                    message = "Installer opened",
+                    detail = "Confirm the update on Android's screen. If you closed it, tap \"Re-open Installer\" below.",
+                    progress = 1f,
+                    savedFileName = displayName,
+                    savedFile = targetFile,
+                    canRetryInstallWithoutRedownload = true,
+                )
+            } else {
+                UpdateProgress(
+                    stage = UpdateStage.FAILED,
+                    message = "Could not open Android installer.",
+                    detail = launched.second,
+                    savedFileName = displayName,
+                    savedFile = targetFile,
+                    canRetryInstallWithoutRedownload = true,
+                    isError = true,
+                )
+            }
+            emit(result)
+            result
+        } catch (e: Exception) {
+            tempFile.delete()
+            val fail = UpdateProgress(
+                stage = UpdateStage.FAILED,
+                message = "Update failed: ${describeException(e)}",
+                detail = detailedExceptionHint(e),
+                isError = true,
+            )
+            emit(fail)
+            fail
+        }
+    }
+
+    fun hasRequestInstallPermission(context: Context): Boolean {
+        return runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            }
+            info.requestedPermissions?.contains("android.permission.REQUEST_INSTALL_PACKAGES") == true
+        }.getOrDefault(false)
+    }
+
+    fun launchPackageInstaller(context: Context, apkFile: File): Pair<Boolean, String?> {
+        return try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true to null
+        } catch (e: ActivityNotFoundException) {
+            false to "No APK installer app was found on this device. Open the file from your Downloads folder."
+        } catch (e: Exception) {
+            false to (e.message?.takeIf { it.isNotBlank() } ?: "Android blocked launching the installer.")
+        }
+    }
+
+    fun openDownloadsApp(context: Context): Boolean {
+        return runCatching {
+            val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openUnknownSourcesSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
             }
-            true
-        } catch (e: Exception) {
-            tempFile.delete()
-            withContext(Dispatchers.Main) { onProgress("Update failed: ${describeException(e)}") }
+        }
+    }
+
+    private fun saveApkToDownloads(context: Context, sourceFile: File, displayName: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+                try {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        sourceFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: return false
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(itemUri, values, null, null)
+                    true
+                } catch (e: Exception) {
+                    resolver.delete(itemUri, null, null)
+                    false
+                }
+            } else {
+                false
+            }
+        } catch (_: Exception) {
             false
+        }
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes < 0L) return "0 B"
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1.0) {
+            String.format(Locale.US, "%.1f MB", mb)
+        } else {
+            val kb = bytes / 1024.0
+            String.format(Locale.US, "%.0f KB", kb.coerceAtLeast(1.0))
         }
     }
 
@@ -410,11 +740,22 @@ object GitHubUpdateChecker {
         return null
     }
 
-    private fun describeException(e: Exception): String = when (e) {
-        is UnknownHostException -> "DNS error"
-        is SocketTimeoutException -> "timed out"
-        is SSLException -> "SSL error"
+    private fun describeException(e: Exception): String = when {
+        e is UnknownHostException -> "DNS error"
+        e is SocketTimeoutException -> "timed out"
+        e is SSLException -> "SSL error"
+        e is IOException && (e.message?.contains("ENOSPC", true) == true || e.message?.contains("No space", true) == true) ->
+            "storage full"
         else -> e.message?.take(60)?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+    }
+
+    private fun detailedExceptionHint(e: Exception): String = when {
+        e is UnknownHostException -> "Could not reach GitHub. Check your internet connection or VPN."
+        e is SocketTimeoutException -> "The download timed out. Your connection may be slow or blocking GitHub."
+        e is SSLException -> "A secure HTTPS connection could not be established. Check your device date/time or proxy."
+        e is IOException && (e.message?.contains("ENOSPC", true) == true || e.message?.contains("No space", true) == true) ->
+            "Free up some storage space on your device and try downloading again."
+        else -> "You can also open GitHub Releases in your browser to download the APK directly."
     }
 
     private fun hasZipMagicBytes(file: File): Boolean = runCatching {

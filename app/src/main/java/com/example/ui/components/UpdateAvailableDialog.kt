@@ -20,7 +20,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +44,8 @@ import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import com.example.util.GitHubReleaseInfo
 import com.example.util.GitHubUpdateChecker
+import com.example.util.UpdateProgress
+import com.example.util.UpdateStage
 import kotlinx.coroutines.launch
 
 @Composable
@@ -60,25 +61,25 @@ fun UpdateAvailableDialog(
     val scope = rememberCoroutineScope()
     val semantic = VigilThemeTokens.colors
 
-    var isDownloading by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var hasError by remember { mutableStateOf(false) }
+    var progress by remember {
+        mutableStateOf(UpdateProgress(stage = UpdateStage.IDLE, message = ""))
+    }
     var autoStarted by remember { mutableStateOf(false) }
 
-    val startUpdate: () -> Unit = {
+    val startUpdate: (Boolean) -> Unit = { forceRedownload ->
         val apkUrl = release.apkDownloadUrl
         if (apkUrl.isNullOrBlank()) {
             uriHandler.openUri(GitHubUpdateChecker.RELEASES_PAGE_URL)
             onDismiss()
         } else {
             scope.launch {
-                isDownloading = true
-                hasError = false
-                val ok = GitHubUpdateChecker.downloadAndInstall(context, apkUrl) { msg ->
-                    statusMessage = msg
+                GitHubUpdateChecker.downloadAndInstall(
+                    context = context,
+                    release = release,
+                    forceRedownload = forceRedownload,
+                ) { next ->
+                    progress = next
                 }
-                hasError = !ok
-                isDownloading = false
             }
         }
     }
@@ -86,12 +87,12 @@ fun UpdateAvailableDialog(
     LaunchedEffect(autoStartDownload) {
         if (autoStartDownload && !autoStarted) {
             autoStarted = true
-            startUpdate()
+            startUpdate(false)
         }
     }
 
     Dialog(
-        onDismissRequest = { if (!isDownloading) onRemindLater() },
+        onDismissRequest = { if (!progress.isBusy) onRemindLater() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
@@ -152,7 +153,7 @@ fun UpdateAvailableDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 200.dp)
                             .verticalScroll(rememberScrollState())
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -171,53 +172,40 @@ fun UpdateAvailableDialog(
                     }
                 }
 
-                if (statusMessage != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                UpdateProgressPanel(
+                    progress = progress,
+                    fallbackApkUrl = release.apkDownloadUrl,
+                    onRetryInstaller = { startUpdate(false) },
+                    onRetryDownload = { startUpdate(true) },
+                )
+
+                if (progress.stage == UpdateStage.IDLE || progress.isBusy) {
+                    Button(
+                        onClick = { startUpdate(false) },
+                        enabled = !progress.isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("update_dialog_install_button"),
                     ) {
-                        if (isDownloading) {
+                        if (progress.isBusy) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                when (progress.stage) {
+                                    UpdateStage.CONNECTING -> "Connecting..."
+                                    UpdateStage.VERIFYING -> "Verifying..."
+                                    UpdateStage.SAVING -> "Saving..."
+                                    else -> "Downloading..."
+                                }
+                            )
+                        } else {
+                            Text(if (release.apkDownloadUrl.isNullOrBlank()) "Open Releases Page" else "Update Now")
                         }
-                        Text(
-                            text = statusMessage!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hasError) semantic.critical else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = startUpdate,
-                    enabled = !isDownloading,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("update_dialog_install_button"),
-                ) {
-                    if (isDownloading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Downloading...")
-                    } else {
-                        Text(if (release.apkDownloadUrl.isNullOrBlank()) "Open Releases Page" else "Update Now")
-                    }
-                }
-
-                if (hasError) {
-                    OutlinedButton(
-                        onClick = { uriHandler.openUri(GitHubUpdateChecker.RELEASES_PAGE_URL) },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Open GitHub Releases in Browser")
                     }
                 }
 
@@ -230,7 +218,7 @@ fun UpdateAvailableDialog(
                 ) {
                     TextButton(
                         onClick = onNeverShowAgain,
-                        enabled = !isDownloading,
+                        enabled = !progress.isBusy,
                         modifier = Modifier.testTag("update_dialog_never_button"),
                     ) {
                         Text(
@@ -242,7 +230,7 @@ fun UpdateAvailableDialog(
                     }
                     TextButton(
                         onClick = onRemindLater,
-                        enabled = !isDownloading,
+                        enabled = !progress.isBusy,
                         modifier = Modifier.testTag("update_dialog_later_button"),
                     ) {
                         Text(

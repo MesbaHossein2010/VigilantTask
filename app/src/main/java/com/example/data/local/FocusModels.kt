@@ -10,7 +10,7 @@ enum class FocusMode(
     ),
     BLOCK_SELECTED_APPS(
         label = "Block Selected Apps",
-        description = "Stays in Focus Lock. Launch one unblocked app at a time from the menu; Home or switching apps bounces you right back.",
+        description = "Use Home, Phone, and unlocked apps freely. Opening any blocked app shows a steady blocking screen until your timer ends.",
     );
 
     companion object {

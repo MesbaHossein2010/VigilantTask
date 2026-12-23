@@ -82,12 +82,15 @@ import com.example.ui.components.GoogleTasksImportSheet
 import com.example.ui.components.PermissionGuideDialog
 import com.example.ui.components.PermissionGuideSpec
 import com.example.ui.components.SoundPickerDialog
+import com.example.ui.components.UpdateProgressPanel
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import com.example.util.GitHubReleaseInfo
 import com.example.util.GitHubUpdateChecker
 import com.example.util.OemAutoStartHelper
 import com.example.util.UpdateCheckResult
+import com.example.util.UpdateProgress
+import com.example.util.UpdateStage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -672,7 +675,9 @@ fun SettingsScreen(
                         var updateError by remember { mutableStateOf(false) }
                         var latestRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
                         var isCheckingUpdate by remember { mutableStateOf(false) }
-                        var isInstalling by remember { mutableStateOf(false) }
+                        var updateProgress by remember {
+                            mutableStateOf(UpdateProgress(stage = UpdateStage.IDLE, message = ""))
+                        }
                         val hasUpdate = latestRelease?.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) == true
 
                         fun applyResult(result: UpdateCheckResult) {
@@ -690,6 +695,20 @@ fun SettingsScreen(
                                     latestRelease = null
                                     updateError = true
                                     updateStatus = result.message
+                                }
+                            }
+                        }
+
+                        fun runUpdate(forceRedownload: Boolean) {
+                            val release = latestRelease ?: return
+                            scope.launch {
+                                updateError = false
+                                GitHubUpdateChecker.downloadAndInstall(
+                                    context = context,
+                                    release = release,
+                                    forceRedownload = forceRedownload,
+                                ) { next ->
+                                    updateProgress = next
                                 }
                             }
                         }
@@ -730,6 +749,12 @@ fun SettingsScreen(
                                     maxLines = 4,
                                 )
                             }
+                            UpdateProgressPanel(
+                                progress = updateProgress,
+                                fallbackApkUrl = latestRelease?.apkDownloadUrl,
+                                onRetryInstaller = { runUpdate(false) },
+                                onRetryDownload = { runUpdate(true) },
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -739,13 +764,14 @@ fun SettingsScreen(
                                         scope.launch {
                                             isCheckingUpdate = true
                                             updateError = false
+                                            updateProgress = UpdateProgress(stage = UpdateStage.IDLE, message = "")
                                             updateStatus = "Checking GitHub releases..."
                                             val result = GitHubUpdateChecker.fetchLatestRelease()
                                             isCheckingUpdate = false
                                             applyResult(result)
                                         }
                                     },
-                                    enabled = !isCheckingUpdate && !isInstalling,
+                                    enabled = !isCheckingUpdate && !updateProgress.isBusy,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
                                 ) {
@@ -753,23 +779,25 @@ fun SettingsScreen(
                                 }
 
                                 val apkUrl = latestRelease?.apkDownloadUrl
-                                if (apkUrl != null && hasUpdate) {
+                                if (apkUrl != null && hasUpdate &&
+                                    (updateProgress.stage == UpdateStage.IDLE || updateProgress.isBusy)
+                                ) {
                                     Button(
-                                        onClick = {
-                                            scope.launch {
-                                                isInstalling = true
-                                                val ok = GitHubUpdateChecker.downloadAndInstall(context, apkUrl) { msg ->
-                                                    updateStatus = msg
-                                                }
-                                                updateError = !ok
-                                                isInstalling = false
-                                            }
-                                        },
-                                        enabled = !isInstalling,
+                                        onClick = { runUpdate(false) },
+                                        enabled = !updateProgress.isBusy,
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
                                     ) {
-                                        Text(if (isInstalling) "Downloading..." else "Install Update", maxLines = 1)
+                                        Text(
+                                            when (updateProgress.stage) {
+                                                UpdateStage.CONNECTING -> "Connecting..."
+                                                UpdateStage.VERIFYING -> "Verifying..."
+                                                UpdateStage.SAVING -> "Saving..."
+                                                UpdateStage.DOWNLOADING -> "Downloading..."
+                                                else -> "Install Update"
+                                            },
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
