@@ -213,6 +213,11 @@ jobs:
             exit 1
           fi
           echo "Verified google_app_id and google_api_key are bundled in debug build."
+          if grep -rq "recaptcha_site_key" app/src/main/res/values/ 2>/dev/null; then
+            echo "Verified recaptcha_site_key is present for App Check on real devices."
+          else
+            echo "::warning::recaptcha_site_key is missing in app/src/main/res/values/firebase_applet_config.xml! App Check on real phones requires it."
+          fi
 
       - name: Align, sign (v2+v3), and verify APK artifact
         id: apk_verify

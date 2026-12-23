@@ -254,7 +254,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: Exception) {
                 Log.e(TAG, "Quick voice command failed", e)
                 _quickVoiceState.value = QuickVoiceState.Error(
-                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't process voice command.",
+                    formatAssistantError(e, "Couldn't process voice command."),
                 )
             }
         }
@@ -295,8 +295,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Voice transcription failed", e)
-                _voiceError.value = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Couldn't transcribe audio right now."
+                _voiceError.value = formatAssistantError(e, "Couldn't transcribe audio right now.")
             } finally {
                 _isTranscribing.value = false
             }
@@ -406,8 +405,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Assistant call failed", e)
-                val friendly = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Couldn't reach Gemini right now. Please try again."
+                val friendly = formatAssistantError(e, "Couldn't reach Gemini right now. Please try again.")
                 appendError(friendly)
             }
         }
