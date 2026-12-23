@@ -14,6 +14,7 @@ sealed class AssistantAction {
         val title: String,
         val notes: String = "",
         val dueIso: String? = null,
+        val dueInMinutes: Int? = null,
         val hasExactTime: Boolean = true,
         val priority: TaskPriority = TaskPriority.MEDIUM,
         val listName: String? = null,
@@ -31,6 +32,7 @@ sealed class AssistantAction {
         val title: String? = null,
         val notes: String? = null,
         val dueIso: String? = null,
+        val dueInMinutes: Int? = null,
         val clearDueDate: Boolean = false,
         val hasExactTime: Boolean? = null,
         val priority: TaskPriority? = null,
@@ -50,7 +52,8 @@ sealed class AssistantAction {
 
     data class RescheduleTask(
         val taskId: Long,
-        val dueIso: String,
+        val dueIso: String? = null,
+        val dueInMinutes: Int? = null,
         val hasExactTime: Boolean = true,
         override val summary: String,
     ) : AssistantAction()

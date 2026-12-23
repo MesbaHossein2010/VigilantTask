@@ -22,6 +22,8 @@ import com.example.data.local.VigilSoundCatalog
 import com.example.focus.FocusLockActivity
 import com.example.focus.FocusNotificationHelper
 import com.example.guard.VigilGuardBridge
+import com.example.util.TimeFormatters
+import com.example.util.VigilDiagnostics
 import com.example.widget.WidgetConfigStore
 import com.example.widget.WidgetUpdater
 import kotlinx.coroutines.CancellationException
@@ -470,7 +472,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             when (action) {
                 is AssistantAction.CreateTask -> {
                     val listId = resolveOrCreateListId(action.listName)
-                    val dueMillis = action.dueIso?.let { parseLocalIsoToMillis(it, action.hasExactTime) }
+                    val (dueMillis, resolvedExact) = resolveSchedule(
+                        dueInMinutes = action.dueInMinutes,
+                        dueIso = action.dueIso,
+                        hasExactTime = action.hasExactTime,
+                    )
+                    if (dueMillis == null && (!action.dueIso.isNullOrBlank() || action.dueInMinutes != null)) {
+                        VigilDiagnostics.warn(TAG, "CreateTask due lost: dueInMin=${action.dueInMinutes} dueIso=${action.dueIso}")
+                    } else {
+                        VigilDiagnostics.log(TAG, "CreateTask saved: hasDue=${dueMillis != null} exact=$resolvedExact")
+                    }
                     val delivery = action.deliveryMode ?: DeliveryMode.defaultForPriority(action.priority)
                     val soundKey = if (delivery == DeliveryMode.FULL_SCREEN_ALARM) {
                         settings.defaultAlarmSoundKey
@@ -482,7 +493,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         action.preReminderMinutes
                             .filter { mins -> dueMillis == null || (dueMillis - mins * 60_000L) > nowMillis + 30_000L }
                             .joinToString(",")
-                    } else if (dueMillis != null && action.hasExactTime && delivery != DeliveryMode.STANDARD) {
+                    } else if (dueMillis != null && resolvedExact && delivery != DeliveryMode.STANDARD) {
                         settings.defaultPreReminders
                             .filter { mins -> (dueMillis - mins * 60_000L) > nowMillis + 60_000L }
                             .joinToString(",")
@@ -494,7 +505,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         priorityLevel = action.priority.level,
                         isStarred = action.isStarred,
                         dueTimeMillis = dueMillis,
-                        hasExactTime = if (dueMillis != null) action.hasExactTime else false,
+                        hasExactTime = if (dueMillis != null) resolvedExact else false,
                         deliveryModeName = delivery.name,
                         preRemindersCsv = preCsv,
                         soundKey = soundKey,
@@ -505,7 +516,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         SubtaskEntity(taskId = 0L, title = title, sortOrder = idx)
                     }
                     repository.saveTask(entity, subs)
-                    AppliedActionBadge(label = "Added: ${action.title}", succeeded = true)
+                    val whenLabel = if (dueMillis != null) {
+                        TimeFormatters.formatDueSummary(dueMillis, resolvedExact)
+                    } else {
+                        "Anytime"
+                    }
+                    AppliedActionBadge(label = "Added: ${action.title} · $whenLabel", succeeded = true)
                 }
 
                 is AssistantAction.UpdateTask -> {
@@ -515,22 +531,22 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val newListId = if (!action.listName.isNullOrBlank()) {
                         resolveOrCreateListId(action.listName)
                     } else old.listId
-                    val newDueMillis = when {
-                        action.clearDueDate -> null
-                        action.dueIso != null -> parseLocalIsoToMillis(
-                            action.dueIso,
-                            action.hasExactTime ?: action.dueIso.contains("T"),
+                    val (newDueMillis, newExact) = when {
+                        action.clearDueDate -> null to false
+                        action.dueInMinutes != null || action.dueIso != null -> resolveSchedule(
+                            dueInMinutes = action.dueInMinutes,
+                            dueIso = action.dueIso,
+                            hasExactTime = action.hasExactTime ?: (action.dueInMinutes != null || action.dueIso?.contains("T") == true || action.dueIso?.contains(":") == true),
                         )
-                        else -> old.dueTimeMillis
+                        else -> old.dueTimeMillis to old.hasExactTime
                     }
                     val updated = old.copy(
                         listId = newListId,
                         title = action.title ?: old.title,
                         notes = action.notes ?: old.notes,
                         dueTimeMillis = newDueMillis,
-                        hasExactTime = if (newDueMillis == null) false
-                        else action.hasExactTime ?: (action.dueIso?.contains("T") ?: old.hasExactTime),
-                        snoozedUntilMillis = if (action.clearDueDate || action.dueIso != null) null else old.snoozedUntilMillis,
+                        hasExactTime = if (newDueMillis == null) false else newExact,
+                        snoozedUntilMillis = if (action.clearDueDate || action.dueIso != null || action.dueInMinutes != null) null else old.snoozedUntilMillis,
                         priorityLevel = action.priority?.level ?: old.priorityLevel,
                         deliveryModeName = action.deliveryMode?.name ?: old.deliveryModeName,
                         preRemindersCsv = action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv,
@@ -555,20 +571,30 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 is AssistantAction.RescheduleTask -> {
                     val existing = repository.getTaskWithDetails(action.taskId)
                         ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
-                    val newMillis = parseLocalIsoToMillis(action.dueIso, action.hasExactTime)
-                        ?: return AppliedActionBadge("Invalid date format", false)
+                    val (newMillis, resolvedExact) = resolveSchedule(
+                        dueInMinutes = action.dueInMinutes,
+                        dueIso = action.dueIso,
+                        hasExactTime = action.hasExactTime,
+                    )
+                    if (newMillis == null) {
+                        VigilDiagnostics.warn(TAG, "RescheduleTask unparsed: dueInMin=${action.dueInMinutes} dueIso=${action.dueIso}")
+                        return AppliedActionBadge("Couldn't read new date/time", false)
+                    }
                     repository.rescheduleTaskTo(action.taskId, newMillis)
-                    if (existing.task.hasExactTime != action.hasExactTime) {
+                    if (existing.task.hasExactTime != resolvedExact) {
                         repository.saveTask(
                             existing.task.copy(
                                 dueTimeMillis = newMillis,
-                                hasExactTime = action.hasExactTime,
+                                hasExactTime = resolvedExact,
                                 snoozedUntilMillis = null,
                             ),
                             existing.subtasks,
                         )
                     }
-                    AppliedActionBadge(label = "Rescheduled: ${existing.task.title}", succeeded = true)
+                    AppliedActionBadge(
+                        label = "Rescheduled: ${existing.task.title} · ${TimeFormatters.formatDueSummary(newMillis, resolvedExact)}",
+                        succeeded = true,
+                    )
                 }
 
                 is AssistantAction.SnoozeTask -> {
@@ -763,17 +789,94 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         return AppliedActionBadge(label = "Setting updated: $key → $value", succeeded = true)
     }
 
-    private fun parseLocalIsoToMillis(iso: String, hasExactTime: Boolean): Long? {
+    private fun resolveSchedule(
+        dueInMinutes: Int?,
+        dueIso: String?,
+        hasExactTime: Boolean,
+    ): Pair<Long?, Boolean> {
+        if (dueInMinutes != null && dueInMinutes > 0) {
+            return (System.currentTimeMillis() + dueInMinutes.toLong() * 60_000L) to true
+        }
+        val clean = dueIso?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: return null to false
+        return parseLocalIsoToMillis(clean, hasExactTime)
+    }
+
+    private fun parseLocalIsoToMillis(iso: String, hasExactTime: Boolean): Pair<Long?, Boolean> {
         val clean = iso.trim()
-        val formats = if (hasExactTime || clean.contains("T") || clean.contains(" ")) {
-            listOf("yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd")
+        val lower = clean.lowercase(Locale.US)
+        val now = System.currentTimeMillis()
+
+        // Handle keyword/relative strings defensively in case the model puts one in dueIso
+        if (lower == "now") return now to true
+        if (lower == "today") return endOfDayMillis(offsetDays = 0) to false
+        if (lower == "tomorrow") return endOfDayMillis(offsetDays = 1) to false
+        val relMatch = Regex("""(?:in\s+)?(\d+)\s*(min|mins|minute|minutes|m|hr|hrs|hour|hours|h)(?:\s+from\s+now)?""").matchEntire(lower)
+        if (relMatch != null) {
+            val amount = relMatch.groupValues[1].toLongOrNull() ?: 0L
+            val unit = relMatch.groupValues[2]
+            val mult = if (unit.startsWith("h")) 60L * 60_000L else 60_000L
+            if (amount > 0L) return (now + amount * mult) to true
+        }
+
+        // Handle time-only formats like "17:30" or "5:30 PM"
+        val timeOnlyFormats = listOf("HH:mm:ss", "HH:mm", "h:mm a", "h:mma", "h a", "ha")
+        for (pattern in timeOnlyFormats) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val parsed = fmt.parse(clean.uppercase(Locale.US)) ?: continue
+                val tCal = Calendar.getInstance().apply { time = parsed }
+                val cal = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, tCal.get(Calendar.HOUR_OF_DAY))
+                    set(Calendar.MINUTE, tCal.get(Calendar.MINUTE))
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                    if (timeInMillis < now - 5L * 60_000L) add(Calendar.DAY_OF_YEAR, 1)
+                }
+                return cal.timeInMillis to true
+            } catch (_: Exception) {
+                // Not a time-only string
+            }
+        }
+
+        // Try ISO-8601 with optional timezone/milliseconds, then standard local formats
+        val tzFormats = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSX",
+            "yyyy-MM-dd'T'HH:mm:ssX",
+            "yyyy-MM-dd'T'HH:mmX",
+        )
+        for (pattern in tzFormats) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val date = fmt.parse(clean) ?: continue
+                return date.time to true
+            } catch (_: Exception) {
+                // Try next
+            }
+        }
+
+        // Strip trailing 'Z' or fractional seconds if non-standard local string
+        val normalized = clean
+            .replace(Regex("""\.\d+"""), "")
+            .replace("T", " ")
+            .replace(Regex("""Z$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        val formats = if (hasExactTime || normalized.contains(" ") || normalized.contains(":")) {
+            listOf(
+                "yyyy-MM-dd HH:mm:ss",
+                "yyyy-MM-dd HH:mm",
+                "yyyy-MM-dd h:mm a",
+                "yyyy-MM-dd h:mma",
+                "yyyy-MM-dd",
+            )
         } else {
-            listOf("yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm")
+            listOf("yyyy-MM-dd", "yyyy-MM-dd HH:mm")
         }
         for (pattern in formats) {
             try {
                 val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
-                val date = fmt.parse(clean) ?: continue
+                val date = fmt.parse(normalized) ?: continue
                 if (pattern == "yyyy-MM-dd") {
                     // Date-only tasks stay in "Today" all day instead of turning overdue after 9:00 AM.
                     val cal = Calendar.getInstance().apply {
@@ -783,13 +886,22 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         set(Calendar.SECOND, 59)
                         set(Calendar.MILLISECOND, 0)
                     }
-                    return cal.timeInMillis
+                    return cal.timeInMillis to false
                 }
-                return date.time
+                return date.time to hasExactTime
             } catch (_: Exception) {
                 // Try next format
             }
         }
-        return null
+        VigilDiagnostics.warn(TAG, "Failed to parse dueIso='$clean'")
+        return null to false
     }
+
+    private fun endOfDayMillis(offsetDays: Int): Long = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, offsetDays)
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
 }

@@ -89,9 +89,10 @@ class VigilAssistantEngine(private val context: Context) {
             "taskId" to Schema.integer(description = "Existing task ID for update/complete/reschedule/snooze/delete."),
             "title" to Schema.string(description = "Task title."),
             "notes" to Schema.string(description = "Task notes or details."),
-            "dueIso" to Schema.string(description = "Local date-time yyyy-MM-dd'T'HH:mm or date-only yyyy-MM-dd."),
+            "dueIso" to Schema.string(description = "Local date-time yyyy-MM-dd'T'HH:mm or date-only yyyy-MM-dd. Use for fixed clock times or dates."),
+            "dueInMinutes" to Schema.integer(description = "Relative offset in minutes from NOW (e.g., 15 for 'in 15 minutes', 60 for 'in 1 hour'). Prefer this for relative times so the app computes the exact local timestamp."),
             "clearDueDate" to Schema.boolean(description = "True to remove the due date on update_task."),
-            "hasExactTime" to Schema.boolean(description = "True if a specific clock time is set, false for date-only."),
+            "hasExactTime" to Schema.boolean(description = "True if a specific clock time or dueInMinutes is set, false for date-only."),
             "priority" to Schema.enumeration(
                 values = listOf("LOW", "MEDIUM", "HIGH", "CRITICAL"),
                 description = "Task priority level.",
@@ -126,6 +127,7 @@ class VigilAssistantEngine(private val context: Context) {
             "title",
             "notes",
             "dueIso",
+            "dueInMinutes",
             "clearDueDate",
             "hasExactTime",
             "priority",
@@ -403,10 +405,11 @@ class VigilAssistantEngine(private val context: Context) {
             ACTION & TIMING RULES:
             1. Answer questions about tasks, overdue items, schedule, or Vigil features accurately using the live snapshot.
             2. Multiple requests in one message: emit ONE action per task/change. Never copy or leak the priority, time, delivery mode, or list from one task onto another task in the same message.
-            3. Timing rules — use the exact anchors in the snapshot (never guess clock math or invent times):
-               - Specific clock time or relative offset (e.g., "in 15 minutes", "in 1 hour", "at 6pm"): set `dueIso` to `yyyy-MM-dd'T'HH:mm` and `hasExactTime=true`. Use `PLUS_15_MIN` / `PLUS_1_HOUR` anchors directly when applicable.
+            3. Timing rules — prefer `dueInMinutes` for relative times so the app never misses a timestamp:
+               - Relative offsets ("in 15 minutes", "15 min from now", "in 1 hour", "in 2 hours"): ALWAYS set `dueInMinutes` (e.g. `15`, `60`, `120`) AND `hasExactTime=true` (you may also set `dueIso` using `PLUS_15_MIN` / `PLUS_1_HOUR`).
+               - Fixed clock times ("at 6pm", "tomorrow at 9:30"): set `dueIso` to `yyyy-MM-dd'T'HH:mm` and `hasExactTime=true`.
                - Date-only phrases ("any time today", "sometime today", "today", "tomorrow" with no clock time): set `dueIso` to `yyyy-MM-dd` (`TODAY_DATE` or `TOMORROW_DATE`) and `hasExactTime=false`. Do NOT invent a clock time like 09:00 or 12:00.
-               - Unscheduled phrases ("anytime", "whenever", no day specified): omit `dueIso` and set `hasExactTime=false`.
+               - Unscheduled phrases ("anytime", "whenever", no day specified): omit both `dueInMinutes` and `dueIso` and set `hasExactTime=false`.
             4. Priority & delivery defaults:
                - Only set priority higher/lower than `MEDIUM` when the user asks or a deadline/image clearly calls for it.
                - If the user asks for `LOW` priority, date-only, or a casual test reminder, use `STANDARD` delivery mode unless they ask for persistent or alarm.
@@ -543,14 +546,24 @@ class VigilAssistantEngine(private val context: Context) {
         return AssistantTurnResult(reply = reply, actions = actions)
     }
 
+    private fun JSONObject.optNonNullString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key).trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    }
+
+    private fun JSONObject.optPositiveInt(key: String): Int? {
+        if (!has(key) || isNull(key)) return null
+        val v = optInt(key, -1)
+        return v.takeIf { it > 0 }
+    }
+
     private fun parseAction(obj: JSONObject): AssistantAction? {
-        val type = obj.optString("type").trim()
-        val summary = obj.optString("summary").trim().ifBlank { type.replace("_", " ") }
+        val type = obj.optNonNullString("type") ?: return null
+        val summary = obj.optNonNullString("summary") ?: type.replace("_", " ")
         return when (type) {
             "create_task" -> {
-                val title = obj.optString("title").trim()
-                if (title.isBlank()) return null
-                val preCsv = obj.optString("preRemindersCsv").trim()
+                val title = obj.optNonNullString("title") ?: return null
+                val preCsv = obj.optNonNullString("preRemindersCsv").orEmpty()
                 val preList = preCsv.split(",")
                     .mapNotNull { it.trim().toIntOrNull() }
                     .filter { it > 0 }
@@ -559,26 +572,39 @@ class VigilAssistantEngine(private val context: Context) {
                 val subsArray = obj.optJSONArray("subtasks")
                 val subs = if (subsArray != null) {
                     (0 until subsArray.length())
-                        .mapNotNull { subsArray.optString(it).trim().takeIf(String::isNotEmpty) }
+                        .mapNotNull {
+                            if (subsArray.isNull(it)) null
+                            else subsArray.optString(it).trim().takeIf { s -> s.isNotEmpty() && !s.equals("null", true) }
+                        }
                 } else emptyList()
-                val prio = obj.optString("priority").takeIf { it.isNotBlank() }?.let {
-                    runCatching { TaskPriority.valueOf(it) }.getOrNull()
+                val prio = obj.optNonNullString("priority")?.let {
+                    runCatching { TaskPriority.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                 } ?: TaskPriority.MEDIUM
-                val delivery = obj.optString("deliveryMode").takeIf { it.isNotBlank() }?.let {
-                    runCatching { DeliveryMode.valueOf(it) }.getOrNull()
+                val delivery = obj.optNonNullString("deliveryMode")?.let {
+                    runCatching { DeliveryMode.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                 }
-                val recurrence = obj.optString("recurrence").takeIf { it.isNotBlank() }?.let {
-                    runCatching { RecurrenceType.valueOf(it) }.getOrNull()
+                val recurrence = obj.optNonNullString("recurrence")?.let {
+                    runCatching { RecurrenceType.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                 } ?: RecurrenceType.NONE
-                val dueIso = obj.optString("dueIso").trim().takeIf { it.isNotEmpty() }
+                val dueIso = obj.optNonNullString("dueIso")
+                val dueInMinutes = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
+                val hasExactTime = when {
+                    dueInMinutes != null -> true
+                    obj.has("hasExactTime") && !obj.isNull("hasExactTime") -> obj.optBoolean("hasExactTime", true)
+                    else -> dueIso?.contains("T") == true || dueIso?.contains(":") == true
+                }
+                com.example.util.VigilDiagnostics.log(
+                    "Assistant",
+                    "Parsed create_task dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} exact=$hasExactTime prio=${prio.name} mode=${delivery?.name ?: "default"}",
+                )
                 AssistantAction.CreateTask(
                     title = title,
-                    notes = obj.optString("notes").trim(),
+                    notes = obj.optNonNullString("notes").orEmpty(),
                     dueIso = dueIso,
-                    hasExactTime = if (obj.has("hasExactTime")) obj.optBoolean("hasExactTime", true)
-                    else dueIso?.contains("T") == true,
+                    dueInMinutes = dueInMinutes,
+                    hasExactTime = hasExactTime,
                     priority = prio,
-                    listName = obj.optString("listName").trim().takeIf { it.isNotEmpty() },
+                    listName = obj.optNonNullString("listName"),
                     deliveryMode = delivery,
                     preReminderMinutes = preList,
                     recurrence = recurrence,
@@ -591,40 +617,46 @@ class VigilAssistantEngine(private val context: Context) {
             "update_task" -> {
                 val id = obj.optLong("taskId", -1L)
                 if (id <= 0L) return null
-                val preList = if (obj.has("preRemindersCsv")) {
-                    obj.optString("preRemindersCsv")
-                        .split(",")
+                val preList = obj.optNonNullString("preRemindersCsv")?.let { csv ->
+                    csv.split(",")
                         .mapNotNull { it.trim().toIntOrNull() }
                         .filter { it > 0 }
                         .distinct()
                         .sortedDescending()
-                } else null
+                }
+                val dueIso = obj.optNonNullString("dueIso")
+                val dueInMinutes = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
                 AssistantAction.UpdateTask(
                     taskId = id,
-                    title = if (obj.has("title")) obj.optString("title").trim().takeIf { it.isNotEmpty() } else null,
-                    notes = if (obj.has("notes")) obj.optString("notes").trim() else null,
-                    dueIso = if (obj.has("dueIso")) obj.optString("dueIso").trim().takeIf { it.isNotEmpty() } else null,
+                    title = obj.optNonNullString("title"),
+                    notes = if (obj.has("notes") && !obj.isNull("notes")) obj.optString("notes").trim() else null,
+                    dueIso = dueIso,
+                    dueInMinutes = dueInMinutes,
                     clearDueDate = obj.optBoolean("clearDueDate", false),
-                    hasExactTime = if (obj.has("hasExactTime")) obj.optBoolean("hasExactTime") else null,
-                    priority = obj.optString("priority").takeIf { it.isNotBlank() }?.let {
-                        runCatching { TaskPriority.valueOf(it) }.getOrNull()
+                    hasExactTime = when {
+                        dueInMinutes != null -> true
+                        obj.has("hasExactTime") && !obj.isNull("hasExactTime") -> obj.optBoolean("hasExactTime")
+                        else -> null
                     },
-                    listName = obj.optString("listName").trim().takeIf { it.isNotEmpty() },
-                    deliveryMode = obj.optString("deliveryMode").takeIf { it.isNotBlank() }?.let {
-                        runCatching { DeliveryMode.valueOf(it) }.getOrNull()
+                    priority = obj.optNonNullString("priority")?.let {
+                        runCatching { TaskPriority.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                    },
+                    listName = obj.optNonNullString("listName"),
+                    deliveryMode = obj.optNonNullString("deliveryMode")?.let {
+                        runCatching { DeliveryMode.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                     },
                     preReminderMinutes = preList,
-                    recurrence = obj.optString("recurrence").takeIf { it.isNotBlank() }?.let {
-                        runCatching { RecurrenceType.valueOf(it) }.getOrNull()
+                    recurrence = obj.optNonNullString("recurrence")?.let {
+                        runCatching { RecurrenceType.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                     },
-                    isStarred = if (obj.has("isStarred")) obj.optBoolean("isStarred") else null,
+                    isStarred = if (obj.has("isStarred") && !obj.isNull("isStarred")) obj.optBoolean("isStarred") else null,
                     summary = summary,
                 )
             }
             "complete_task" -> {
                 val id = obj.optLong("taskId", -1L)
                 if (id <= 0L) return null
-                val completed = if (obj.has("completed")) obj.optBoolean("completed", true) else true
+                val completed = if (obj.has("completed") && !obj.isNull("completed")) obj.optBoolean("completed", true) else true
                 AssistantAction.CompleteTask(
                     taskId = id,
                     completed = completed,
@@ -633,13 +665,18 @@ class VigilAssistantEngine(private val context: Context) {
             }
             "reschedule_task" -> {
                 val id = obj.optLong("taskId", -1L)
-                val dueIso = obj.optString("dueIso").trim()
-                if (id <= 0L || dueIso.isBlank()) return null
+                val dueIso = obj.optNonNullString("dueIso")
+                val dueInMinutes = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
+                if (id <= 0L || (dueIso == null && dueInMinutes == null)) return null
                 AssistantAction.RescheduleTask(
                     taskId = id,
                     dueIso = dueIso,
-                    hasExactTime = if (obj.has("hasExactTime")) obj.optBoolean("hasExactTime", true)
-                    else dueIso.contains("T"),
+                    dueInMinutes = dueInMinutes,
+                    hasExactTime = when {
+                        dueInMinutes != null -> true
+                        obj.has("hasExactTime") && !obj.isNull("hasExactTime") -> obj.optBoolean("hasExactTime", true)
+                        else -> dueIso?.contains("T") == true || dueIso?.contains(":") == true
+                    },
                     summary = summary,
                 )
             }
