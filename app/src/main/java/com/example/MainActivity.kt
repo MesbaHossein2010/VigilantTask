@@ -13,7 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -65,19 +70,32 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AssistantViewModel
+import com.example.ai.QuickVoiceState
+import com.example.ai.VoiceRecorderHelper
 import com.example.ai.configureAppCheck
+import kotlinx.coroutines.delay
 import com.example.alarm.CustomMinutesSnoozeDialog
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.TaskPriority
@@ -85,6 +103,7 @@ import com.example.data.local.ThemeMode
 import com.example.ui.AppTab
 import com.example.ui.SnackbarMessage
 import com.example.ui.VigilViewModel
+import com.example.ui.components.QuickVoiceOverlayBar
 import com.example.ui.components.TaskEditorContent
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.components.VigilAssistantSheet
@@ -278,11 +297,111 @@ private fun VigilRootApp(
     val snackbarHostState = remember { SnackbarHostState() }
     var showAssistantSheet by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val quickRecorder = remember(context) { VoiceRecorderHelper(context) }
+    val quickVoiceState by assistantViewModel.quickVoiceState.collectAsStateWithLifecycle()
+    val pendingConfirmations by assistantViewModel.pendingConfirmations.collectAsStateWithLifecycle()
+    var isQuickRecording by remember { mutableStateOf(false) }
+    var quickRecordingSeconds by remember { mutableIntStateOf(0) }
+    val quickWaveLevels = remember { mutableStateListOf<Float>().apply { repeat(12) { add(0.15f) } } }
+
+    val startQuickVoiceCapture = {
+        assistantViewModel.dismissQuickVoice()
+        val file = quickRecorder.startRecording()
+        if (file != null) {
+            quickRecordingSeconds = 0
+            quickWaveLevels.indices.forEach { quickWaveLevels[it] = 0.15f }
+            isQuickRecording = true
+        } else {
+            assistantViewModel.showQuickVoiceError("Couldn't start microphone recording.")
+        }
+    }
+
+    val quickMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startQuickVoiceCapture()
+        } else {
+            assistantViewModel.showQuickVoiceError(context.getString(R.string.assistant_mic_permission_denied))
+        }
+    }
+
+    val triggerQuickVoice = {
+        if (isQuickRecording) {
+            isQuickRecording = false
+            val file = quickRecorder.stopAndGetFile()
+            if (file != null) {
+                assistantViewModel.runQuickVoiceCommand(file)
+            } else {
+                assistantViewModel.showQuickVoiceError("Recording was too short. Tap again and speak briefly.")
+            }
+        } else {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                startQuickVoiceCapture()
+            } else {
+                quickMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val openFullAssistantChat = {
+        if (isQuickRecording) {
+            isQuickRecording = false
+            quickRecorder.stopAndDelete()
+        }
+        assistantViewModel.dismissQuickVoice()
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        showAssistantSheet = true
+    }
+
+    DisposableEffect(quickRecorder) {
+        onDispose { quickRecorder.stopAndDelete() }
+    }
+
+    LaunchedEffect(isQuickRecording) {
+        if (!isQuickRecording) return@LaunchedEffect
+        var elapsedMs = 0L
+        while (isQuickRecording) {
+            val amp = quickRecorder.readNormalizedAmplitude()
+            quickWaveLevels.removeAt(0)
+            quickWaveLevels.add((0.14f + amp * 0.86f).coerceIn(0.14f, 1f))
+            delay(100L)
+            elapsedMs += 100L
+            quickRecordingSeconds = (elapsedMs / 1000L).toInt()
+            if (elapsedMs >= 60_000L) {
+                isQuickRecording = false
+                quickRecorder.stopAndGetFile()?.let { assistantViewModel.runQuickVoiceCommand(it) }
+                break
+            }
+        }
+    }
+
+    LaunchedEffect(quickVoiceState) {
+        val state = quickVoiceState
+        if (state is QuickVoiceState.Done && state.pendingConfirmationId == null) {
+            delay(6_000L)
+            if (assistantViewModel.quickVoiceState.value === state) {
+                assistantViewModel.dismissQuickVoice()
+            }
+        }
+    }
+
     LaunchedEffect(openAssistantTrigger) {
         if (openAssistantTrigger) {
             showAssistantSheet = true
             onAssistantTriggerConsumed()
         }
+    }
+
+    val quickPendingConfirm = remember(quickVoiceState, pendingConfirmations) {
+        val id = (quickVoiceState as? QuickVoiceState.Done)?.pendingConfirmationId
+        if (id != null) pendingConfirmations.firstOrNull { it.id == id } else null
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -417,14 +536,12 @@ private fun VigilRootApp(
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Add task")
                             }
-                            FloatingActionButton(
-                                onClick = { showAssistantSheet = true },
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            VigilAiFab(
+                                isRecording = isQuickRecording,
+                                onTap = triggerQuickVoice,
+                                onLongPress = openFullAssistantChat,
                                 modifier = Modifier.testTag("fab_assistant_rail"),
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = "Ask Vigil AI")
-                            }
+                            )
                         }
                     },
                 ) {
@@ -445,6 +562,36 @@ private fun VigilRootApp(
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     mainContent(Modifier.fillMaxSize())
+                    QuickVoiceOverlayBar(
+                        isRecording = isQuickRecording,
+                        recordingSeconds = quickRecordingSeconds,
+                        waveLevels = quickWaveLevels,
+                        quickState = quickVoiceState,
+                        pendingConfirmation = quickPendingConfirm,
+                        onCancelRecording = {
+                            isQuickRecording = false
+                            quickRecorder.stopAndDelete()
+                        },
+                        onFinishRecording = {
+                            isQuickRecording = false
+                            val file = quickRecorder.stopAndGetFile()
+                            if (file != null) assistantViewModel.runQuickVoiceCommand(file)
+                            else assistantViewModel.showQuickVoiceError("Recording was too short.")
+                        },
+                        onDismiss = assistantViewModel::dismissQuickVoice,
+                        onOpenChat = { showAssistantSheet = true },
+                        onConfirmPending = { id ->
+                            assistantViewModel.confirmPendingAction(id)
+                            assistantViewModel.dismissQuickVoice()
+                        },
+                        onSkipPending = { id ->
+                            assistantViewModel.dismissPendingAction(id)
+                            assistantViewModel.dismissQuickVoice()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                    )
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
@@ -537,18 +684,12 @@ private fun VigilRootApp(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            FloatingActionButton(
-                                onClick = { showAssistantSheet = true },
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                shape = RoundedCornerShape(18.dp),
+                            VigilAiFab(
+                                isRecording = isQuickRecording,
+                                onTap = triggerQuickVoice,
+                                onLongPress = openFullAssistantChat,
                                 modifier = Modifier.testTag("fab_assistant"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "Ask Vigil AI",
-                                )
-                            }
+                            )
                             ExtendedFloatingActionButton(
                                 onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
                                 containerColor = MaterialTheme.colorScheme.secondary,
@@ -562,7 +703,39 @@ private fun VigilRootApp(
                     }
                 },
             ) { innerPadding ->
-                mainContent(Modifier.fillMaxSize().padding(innerPadding))
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    mainContent(Modifier.fillMaxSize())
+                    QuickVoiceOverlayBar(
+                        isRecording = isQuickRecording,
+                        recordingSeconds = quickRecordingSeconds,
+                        waveLevels = quickWaveLevels,
+                        quickState = quickVoiceState,
+                        pendingConfirmation = quickPendingConfirm,
+                        onCancelRecording = {
+                            isQuickRecording = false
+                            quickRecorder.stopAndDelete()
+                        },
+                        onFinishRecording = {
+                            isQuickRecording = false
+                            val file = quickRecorder.stopAndGetFile()
+                            if (file != null) assistantViewModel.runQuickVoiceCommand(file)
+                            else assistantViewModel.showQuickVoiceError("Recording was too short.")
+                        },
+                        onDismiss = assistantViewModel::dismissQuickVoice,
+                        onOpenChat = { showAssistantSheet = true },
+                        onConfirmPending = { id ->
+                            assistantViewModel.confirmPendingAction(id)
+                            assistantViewModel.dismissQuickVoice()
+                        },
+                        onSkipPending = { id ->
+                            assistantViewModel.dismissPendingAction(id)
+                            assistantViewModel.dismissQuickVoice()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                    )
+                }
             }
         }
 
@@ -603,6 +776,61 @@ private fun VigilRootApp(
             viewModel = assistantViewModel,
             onDismiss = { showAssistantSheet = false },
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VigilAiFab(
+    isRecording: Boolean,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bg = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primaryContainer
+    val fg = if (isRecording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimaryContainer
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = bg,
+        shadowElevation = 6.dp,
+        tonalElevation = 3.dp,
+        modifier = modifier
+            .size(56.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .semantics {
+                contentDescription = if (isRecording) {
+                    "Stop recording and send voice command"
+                } else {
+                    "Tap to speak to Vigil AI, hold to open chat"
+                }
+            }
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = if (isRecording) "Send voice command" else "Speak to Vigil AI",
+                onLongClickLabel = "Open Vigil AI chat",
+                onClick = onTap,
+                onLongClick = onLongPress,
+            ),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = if (isRecording) Icons.Rounded.Mic else Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(24.dp),
+            )
+            if (!isRecording) {
+                Icon(
+                    imageVector = Icons.Rounded.Mic,
+                    contentDescription = null,
+                    tint = fg.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(7.dp)
+                        .size(12.dp),
+                )
+            }
+        }
     }
 }
 

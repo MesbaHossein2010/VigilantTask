@@ -22,14 +22,24 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
+        val firebaseApp = if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
+        } else {
+            FirebaseApp.getInstance()
+        }
+
+        if (firebaseApp == null) {
+            Log.e(
+                TAG,
+                "FirebaseApp could not initialize. Ensure app/google-services.json is present when building this APK.",
+            )
+            return
         }
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
+                val persistenceKey = firebaseApp.persistenceKey
                 val prefs = context.getSharedPreferences(
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE,
@@ -69,5 +79,19 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    }
+}
+
+/** Returns true if FirebaseApp is initialized (or initializes cleanly from bundled google-services resources). */
+fun isFirebaseInitialized(context: Context): Boolean {
+    return try {
+        if (FirebaseApp.getApps(context).isNotEmpty()) {
+            true
+        } else {
+            FirebaseApp.initializeApp(context) != null
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "Firebase initialization check failed", e)
+        false
     }
 }

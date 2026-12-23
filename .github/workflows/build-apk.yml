@@ -116,6 +116,19 @@ jobs:
           path: debug.keystore
           key: vigil-debug-keystore-v1
 
+      - name: Check Firebase config (google-services.json)
+        env:
+          GS_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GS_SECRET" ]; then
+            echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+            printf '%s' "$GS_SECRET" | tr -d '\r\n ' | base64 -d > app/google-services.json
+          elif [ -f app/google-services.json ]; then
+            echo "Using app/google-services.json from repository."
+          else
+            echo "::warning::app/google-services.json is missing! Vigil AI (Gemini) requires it. Add app/google-services.json to the repo or set the GOOGLE_SERVICES_JSON_BASE64 GitHub Secret."
+          fi
+
       - name: Make gradlew executable
         run: chmod +x gradlew
 

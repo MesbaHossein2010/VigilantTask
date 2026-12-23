@@ -41,6 +41,20 @@ import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "AssistantViewModel"
+private const val MISSING_FIREBASE_CONFIG_MSG =
+    "Firebase isn't configured in this build (missing app/google-services.json). Add it to your GitHub repo or GOOGLE_SERVICES_JSON_BASE64 secret and rebuild, or run from AI Studio."
+
+sealed interface QuickVoiceState {
+    data object Idle : QuickVoiceState
+    data object Transcribing : QuickVoiceState
+    data class Applying(val transcript: String) : QuickVoiceState
+    data class Done(
+        val reply: String,
+        val badges: List<AppliedActionBadge>,
+        val pendingConfirmationId: String? = null,
+    ) : QuickVoiceState
+    data class Error(val message: String) : QuickVoiceState
+}
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as VigilApplication
@@ -72,6 +86,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _voiceError = MutableStateFlow<String?>(null)
     val voiceError: StateFlow<String?> = _voiceError.asStateFlow()
+
+    private val _quickVoiceState = MutableStateFlow<QuickVoiceState>(QuickVoiceState.Idle)
+    val quickVoiceState: StateFlow<QuickVoiceState> = _quickVoiceState.asStateFlow()
+
+    private fun ensureFirebaseReadyError(): String? =
+        if (isFirebaseInitialized(app)) null else MISSING_FIREBASE_CONFIG_MSG
 
     private var lastFailedPrompt: String? = null
     private var lastFailedImageUri: Uri? = null
@@ -137,8 +157,119 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         _voiceError.value = null
     }
 
+    fun dismissQuickVoice() {
+        _quickVoiceState.value = QuickVoiceState.Idle
+    }
+
+    fun showQuickVoiceError(message: String) {
+        _quickVoiceState.value = QuickVoiceState.Error(message)
+    }
+
+    fun runQuickVoiceCommand(file: File) {
+        if (_quickVoiceState.value is QuickVoiceState.Transcribing ||
+            _quickVoiceState.value is QuickVoiceState.Applying
+        ) return
+        ensureFirebaseReadyError()?.let { err ->
+            runCatching { file.delete() }
+            _quickVoiceState.value = QuickVoiceState.Error(err)
+            return
+        }
+        _quickVoiceState.value = QuickVoiceState.Transcribing
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    try {
+                        if (file.exists()) file.readBytes() else ByteArray(0)
+                    } finally {
+                        runCatching { file.delete() }
+                    }
+                }
+                if (bytes.isEmpty()) {
+                    _quickVoiceState.value = QuickVoiceState.Error("Recording was empty. Try speaking closer to the mic.")
+                    return@launch
+                }
+                val transcript = engine.transcribeAudio(bytes, mimeType = "audio/mp4")
+                if (transcript.isBlank()) {
+                    _quickVoiceState.value = QuickVoiceState.Error("No clear speech detected. Try again.")
+                    return@launch
+                }
+
+                _quickVoiceState.value = QuickVoiceState.Applying(transcript)
+                val historySnapshot = _messages.value
+                _messages.update {
+                    it + AssistantMessage(
+                        id = UUID.randomUUID().toString(),
+                        role = MessageRole.USER,
+                        text = transcript,
+                    )
+                }
+
+                val tasks = repository.allTasksWithDetails.first()
+                val lists = repository.allLists.first()
+                val settings = settingsRepo.getSettings()
+                val turn = engine.runTurn(
+                    userPrompt = transcript,
+                    imageUri = null,
+                    recentMessages = historySnapshot,
+                    tasks = tasks,
+                    lists = lists,
+                    settings = settings,
+                )
+
+                val applied = mutableListOf<AppliedActionBadge>()
+                val queued = mutableListOf<PendingConfirmation>()
+                val messageId = UUID.randomUUID().toString()
+                for (action in turn.actions) {
+                    if (action.isDestructive) {
+                        queued.add(
+                            PendingConfirmation(
+                                id = UUID.randomUUID().toString(),
+                                messageId = messageId,
+                                action = action,
+                            )
+                        )
+                    } else {
+                        applied.add(executeAction(action, settings))
+                    }
+                }
+                if (queued.isNotEmpty()) {
+                    _pendingConfirmations.update { it + queued }
+                }
+                _messages.update {
+                    it + AssistantMessage(
+                        id = messageId,
+                        role = MessageRole.ASSISTANT,
+                        text = turn.reply,
+                        appliedActions = applied,
+                        pendingCount = queued.size,
+                    )
+                }
+                _quickVoiceState.value = QuickVoiceState.Done(
+                    reply = turn.reply,
+                    badges = applied,
+                    pendingConfirmationId = queued.firstOrNull()?.id,
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Quick voice command timed out", e)
+                _quickVoiceState.value = QuickVoiceState.Error("Request timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Quick voice command failed", e)
+                _quickVoiceState.value = QuickVoiceState.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't process voice command.",
+                )
+            }
+        }
+    }
+
     fun transcribeVoiceFile(file: File) {
         if (_isTranscribing.value) return
+        ensureFirebaseReadyError()?.let { err ->
+            runCatching { file.delete() }
+            _voiceError.value = err
+            return
+        }
         _voiceError.value = null
         _isTranscribing.value = true
         viewModelScope.launch {
@@ -206,10 +337,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val historySnapshot = _messages.value
         _messages.update { it + userMsg }
         _attachedImageUri.value = null
-        _statusHint.value = if (imageUri != null) "Reading screenshot..." else "Thinking..."
-        _status.value = AssistantStatus.Thinking
         lastFailedPrompt = prompt
         lastFailedImageUri = imageUri
+
+        ensureFirebaseReadyError()?.let { err ->
+            appendError(err)
+            return
+        }
+
+        _statusHint.value = if (imageUri != null) "Reading screenshot..." else "Thinking..."
+        _status.value = AssistantStatus.Thinking
 
         viewModelScope.launch {
             try {
