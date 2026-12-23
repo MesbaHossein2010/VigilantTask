@@ -29,8 +29,10 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
@@ -94,6 +97,7 @@ import com.example.util.OemAutoStartHelper
 import com.example.util.UpdateCheckResult
 import com.example.util.UpdateProgress
 import com.example.util.UpdateStage
+import com.example.util.VigilDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -973,6 +977,90 @@ fun SettingsScreen(
                                 ) {
                                     Text("Reset dismissed update prompt")
                                 }
+                            }
+                        }
+                    }
+
+                    item {
+                        var copiedHint by remember { mutableStateOf<String?>(null) }
+                        var logCount by remember { mutableStateOf(VigilDiagnostics.entryCount()) }
+
+                        SettingsCard(
+                            title = "Diagnostic Logs",
+                            icon = Icons.Rounded.BugReport,
+                            accent = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Text(
+                                text = "Copy or share device model, Android version, permission status, App Check state, and recent error/crash logs for bug reports. No tasks, notes, or chat messages are included.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "$logCount event${if (logCount == 1) "" else "s"} stored locally",
+                                style = MonoTimeStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (copiedHint != null) {
+                                Text(
+                                    text = copiedHint!!,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = semantic.success,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val len = VigilDiagnostics.copyReportToClipboard(context, settings)
+                                        logCount = VigilDiagnostics.entryCount()
+                                        copiedHint = "Copied diagnostic report ($len chars) to clipboard."
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("about_copy_logs_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy Logs", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        VigilDiagnostics.shareReport(context, settings)
+                                        copiedHint = null
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("about_share_logs_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Share", maxLines = 1)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    VigilDiagnostics.clear(context)
+                                    logCount = VigilDiagnostics.entryCount()
+                                    copiedHint = "Cleared previous logs."
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("about_clear_logs_button"),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Clear Stored Logs")
                             }
                         }
                     }

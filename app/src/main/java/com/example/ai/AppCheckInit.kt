@@ -83,31 +83,37 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 DebugAppCheckProviderFactory.getInstance(),
             )
             activeAppCheckMode = "debug-intent"
+            com.example.util.VigilDiagnostics.log(TAG, "App Check mode=debug-intent")
             Log.d(TAG, "DebugAppCheckProviderFactory installed with Intent debug token.")
         } else if (BuildConfig.DEBUG && hasSavedIntentToken) {
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance(),
             )
             activeAppCheckMode = "debug-saved"
+            com.example.util.VigilDiagnostics.log(TAG, "App Check mode=debug-saved")
             Log.d(TAG, "DebugAppCheckProviderFactory installed with previously saved Intent debug token.")
         } else if (!recaptchaSiteKey.isNullOrBlank()) {
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 RecaptchaAppCheckProviderFactory.getInstance(recaptchaSiteKey),
             )
             activeAppCheckMode = "recaptcha"
+            com.example.util.VigilDiagnostics.log(TAG, "App Check mode=recaptcha")
             Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
         } else if (BuildConfig.DEBUG) {
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance(),
             )
             activeAppCheckMode = "debug-unregistered"
+            com.example.util.VigilDiagnostics.warn(TAG, "App Check mode=debug-unregistered (missing recaptcha_site_key)")
             Log.w(TAG, "No Intent debug token and no recaptcha_site_key found; falling back to DebugAppCheckProviderFactory.")
         } else {
             activeAppCheckMode = "missing-recaptcha-key"
+            com.example.util.VigilDiagnostics.error(TAG, "recaptcha_site_key missing in release build")
             Log.e(TAG, "recaptcha_site_key string resource not found in package.")
         }
     } catch (e: Exception) {
         activeAppCheckMode = "error"
+        com.example.util.VigilDiagnostics.error(TAG, "Failed to initialize App Check", e)
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }

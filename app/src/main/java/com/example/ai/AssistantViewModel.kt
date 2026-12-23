@@ -253,6 +253,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Quick voice command failed", e)
+                com.example.util.VigilDiagnostics.error(TAG, "Quick voice failed (appCheck=$activeAppCheckMode)", e)
                 _quickVoiceState.value = QuickVoiceState.Error(
                     formatAssistantError(e, "Couldn't process voice command."),
                 )
@@ -295,6 +296,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Voice transcription failed", e)
+                com.example.util.VigilDiagnostics.error(TAG, "Voice transcribe failed (appCheck=$activeAppCheckMode)", e)
                 _voiceError.value = formatAssistantError(e, "Couldn't transcribe audio right now.")
             } finally {
                 _isTranscribing.value = false
@@ -405,6 +407,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Assistant call failed", e)
+                com.example.util.VigilDiagnostics.error(TAG, "Assistant call failed (appCheck=$activeAppCheckMode)", e)
                 val friendly = formatAssistantError(e, "Couldn't reach Gemini right now. Please try again.")
                 appendError(friendly)
             }
@@ -474,10 +477,15 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     } else {
                         settings.defaultNotifSoundKey
                     }
+                    val nowMillis = System.currentTimeMillis()
                     val preCsv = if (action.preReminderMinutes.isNotEmpty()) {
-                        action.preReminderMinutes.joinToString(",")
-                    } else if (dueMillis != null && delivery != DeliveryMode.STANDARD) {
-                        settings.defaultPreReminders.joinToString(",")
+                        action.preReminderMinutes
+                            .filter { mins -> dueMillis == null || (dueMillis - mins * 60_000L) > nowMillis + 30_000L }
+                            .joinToString(",")
+                    } else if (dueMillis != null && action.hasExactTime && delivery != DeliveryMode.STANDARD) {
+                        settings.defaultPreReminders
+                            .filter { mins -> (dueMillis - mins * 60_000L) > nowMillis + 60_000L }
+                            .joinToString(",")
                     } else ""
                     val entity = TaskEntity(
                         listId = listId,
@@ -625,6 +633,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to apply assistant action: $action", e)
+            com.example.util.VigilDiagnostics.error(TAG, "Action failed: ${action::class.java.simpleName}", e)
             AppliedActionBadge(label = "Failed: ${action.summary}", succeeded = false)
         }
     }
@@ -766,11 +775,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
                 val date = fmt.parse(clean) ?: continue
                 if (pattern == "yyyy-MM-dd") {
+                    // Date-only tasks stay in "Today" all day instead of turning overdue after 9:00 AM.
                     val cal = Calendar.getInstance().apply {
                         time = date
-                        set(Calendar.HOUR_OF_DAY, 9)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
+                        set(Calendar.HOUR_OF_DAY, 23)
+                        set(Calendar.MINUTE, 59)
+                        set(Calendar.SECOND, 59)
                         set(Calendar.MILLISECOND, 0)
                     }
                     return cal.timeInMillis

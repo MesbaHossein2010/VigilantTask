@@ -120,7 +120,12 @@ object UpdateNotifier {
 
         // System tray notifications are strictly for Stable releases only.
         val result = GitHubUpdateChecker.fetchLatestRelease(com.example.data.local.UpdateChannel.STABLE)
-        if (result !is UpdateCheckResult.Success) return
+        if (result !is UpdateCheckResult.Success) {
+            if (result is UpdateCheckResult.Error) {
+                VigilDiagnostics.warn("UpdateNotifier", "Background stable check failed: ${result.message}")
+            }
+            return
+        }
         val release = result.release
         if (release.isPrerelease) return
         if (!shouldPromptRelease(release, settings, now)) return
@@ -128,6 +133,7 @@ object UpdateNotifier {
         // Don't re-post the exact same tray notification unless Remind Later expired and cleared the key
         if (settings.updateLastNotifiedVersionKey == release.uniqueKey) return
 
+        VigilDiagnostics.log("UpdateNotifier", "Posting stable update notification for ${release.tagName}")
         postUpdateNotification(context, release)
         app.settingsRepository.update { it.copy(updateLastNotifiedVersionKey = release.uniqueKey) }
     }
