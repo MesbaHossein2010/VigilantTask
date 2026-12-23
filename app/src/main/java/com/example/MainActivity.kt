@@ -94,7 +94,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AssistantViewModel
 import com.example.ai.QuickVoiceState
 import com.example.ai.VoiceRecorderHelper
-import com.example.ai.configureAppCheck
 import kotlinx.coroutines.delay
 import com.example.alarm.CustomMinutesSnoozeDialog
 import com.example.alarm.VigilNotificationHelper
@@ -129,8 +128,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Must run before setContent, ViewModels, or any Firebase call.
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleDeepLinkIntent(intent)
 
@@ -302,6 +299,8 @@ private fun VigilRootApp(
     val quickRecorder = remember(context) { VoiceRecorderHelper(context) }
     val quickVoiceState by assistantViewModel.quickVoiceState.collectAsStateWithLifecycle()
     val pendingConfirmations by assistantViewModel.pendingConfirmations.collectAsStateWithLifecycle()
+    val hasApiKey by assistantViewModel.hasApiKey.collectAsStateWithLifecycle()
+    val aiButtonDismissed by assistantViewModel.aiButtonDismissed.collectAsStateWithLifecycle()
     var isQuickRecording by remember { mutableStateOf(false) }
     var quickRecordingSeconds by remember { mutableIntStateOf(0) }
     val quickWaveLevels = remember { mutableStateListOf<Float>().apply { repeat(12) { add(0.15f) } } }
@@ -329,7 +328,10 @@ private fun VigilRootApp(
     }
 
     val triggerQuickVoice = {
-        if (isQuickRecording) {
+        if (!hasApiKey) {
+            // First-time openers without a key see the why/how tutorial & dismiss option directly
+            showAssistantSheet = true
+        } else if (isQuickRecording) {
             isQuickRecording = false
             val file = quickRecorder.stopAndGetFile()
             if (file != null) {
@@ -536,12 +538,14 @@ private fun VigilRootApp(
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Add task")
                             }
-                            VigilAiFab(
-                                isRecording = isQuickRecording,
-                                onTap = triggerQuickVoice,
-                                onLongPress = openFullAssistantChat,
-                                modifier = Modifier.testTag("fab_assistant_rail"),
-                            )
+                            if (!aiButtonDismissed) {
+                                VigilAiFab(
+                                    isRecording = isQuickRecording,
+                                    onTap = triggerQuickVoice,
+                                    onLongPress = openFullAssistantChat,
+                                    modifier = Modifier.testTag("fab_assistant_rail"),
+                                )
+                            }
                         }
                     },
                 ) {
@@ -684,12 +688,14 @@ private fun VigilRootApp(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            VigilAiFab(
-                                isRecording = isQuickRecording,
-                                onTap = triggerQuickVoice,
-                                onLongPress = openFullAssistantChat,
-                                modifier = Modifier.testTag("fab_assistant"),
-                            )
+                            if (!aiButtonDismissed) {
+                                VigilAiFab(
+                                    isRecording = isQuickRecording,
+                                    onTap = triggerQuickVoice,
+                                    onLongPress = openFullAssistantChat,
+                                    modifier = Modifier.testTag("fab_assistant"),
+                                )
+                            }
                             ExtendedFloatingActionButton(
                                 onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
                                 containerColor = MaterialTheme.colorScheme.secondary,

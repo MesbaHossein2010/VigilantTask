@@ -98,6 +98,10 @@ import com.example.util.UpdateCheckResult
 import com.example.util.UpdateProgress
 import com.example.util.UpdateStage
 import com.example.util.VigilDiagnostics
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.runtime.collectAsState
+import com.example.ai.GeminiApiKeyStore
+import com.example.ui.components.AiApiKeySetupForm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1065,6 +1069,68 @@ fun SettingsScreen(
                             ) {
                                 Text("Clear Stored Logs")
                             }
+                        }
+                    }
+
+                    item {
+                        val aiButtonDismissed by remember {
+                            GeminiApiKeyStore.observeAiButtonDismissed(context)
+                        }.collectAsState()
+                        val hasSavedKey by remember {
+                            GeminiApiKeyStore.observeHasKey(context)
+                        }.collectAsState()
+
+                        SettingsCard(
+                            title = "Vigil AI & API Key",
+                            icon = Icons.Rounded.AutoAwesome,
+                            accent = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Text(
+                                text = "Bring your own free Gemini API key — or connect any OpenAI-compatible provider (OpenRouter, Groq, OpenAI, or self-hosted). Direct HTTPS with no Firebase, no reCAPTCHA, and no VPN blocks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Show AI Button on Tasks screen",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = if (aiButtonDismissed) {
+                                            "Currently hidden. Toggle on or save a key to bring it back."
+                                        } else {
+                                            "Visible next to New Task button."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = !aiButtonDismissed,
+                                    onCheckedChange = { show ->
+                                        GeminiApiKeyStore.setAiButtonDismissed(context, !show)
+                                    },
+                                    modifier = Modifier.testTag("about_ai_button_visibility_switch"),
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            AiApiKeySetupForm(
+                                showTutorial = true,
+                                tutorialInitiallyExpanded = !hasSavedKey,
+                                tagPrefix = "settings_ai_setup",
+                            )
                         }
                     }
                 }

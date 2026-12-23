@@ -90,7 +90,37 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private val _quickVoiceState = MutableStateFlow<QuickVoiceState>(QuickVoiceState.Idle)
     val quickVoiceState: StateFlow<QuickVoiceState> = _quickVoiceState.asStateFlow()
 
-    private fun ensureFirebaseReadyError(): String? = firebaseInitError(app)
+    val hasApiKey: StateFlow<Boolean> = GeminiApiKeyStore.observeHasKey(app)
+    val activeProvider: StateFlow<AiProvider> = GeminiApiKeyStore.observeProvider(app)
+    val aiButtonDismissed: StateFlow<Boolean> = GeminiApiKeyStore.observeAiButtonDismissed(app)
+
+    private fun ensureApiKeyReadyError(): String? = if (GeminiApiKeyStore.hasKey(app)) {
+        null
+    } else {
+        "Add your free Gemini (or compatible) API key to use Vigil AI. Paste it right here or in Settings → About & Credits."
+    }
+
+    fun saveProviderConfig(
+        provider: AiProvider,
+        rawKey: String,
+        customBaseUrl: String = "",
+        customModel: String = "",
+    ): Result<String> = GeminiApiKeyStore.saveConfig(app, provider, rawKey, customBaseUrl, customModel)
+
+    fun saveApiKey(rawKey: String): Result<String> = GeminiApiKeyStore.saveKey(app, rawKey)
+
+    fun clearApiKey() = GeminiApiKeyStore.clearKey(app)
+
+    fun dismissAiButton() = GeminiApiKeyStore.setAiButtonDismissed(app, true)
+
+    fun showAiButton() = GeminiApiKeyStore.setAiButtonDismissed(app, false)
+
+    suspend fun testConnection(
+        provider: AiProvider,
+        rawKey: String,
+        customBaseUrl: String = "",
+        customModel: String = "",
+    ): Result<String> = engine.testConnection(provider, rawKey, customBaseUrl, customModel)
 
     private var lastFailedPrompt: String? = null
     private var lastFailedImageUri: Uri? = null
@@ -168,7 +198,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         if (_quickVoiceState.value is QuickVoiceState.Transcribing ||
             _quickVoiceState.value is QuickVoiceState.Applying
         ) return
-        ensureFirebaseReadyError()?.let { err ->
+        ensureApiKeyReadyError()?.let { err ->
             runCatching { file.delete() }
             _quickVoiceState.value = QuickVoiceState.Error(err)
             return
@@ -255,7 +285,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Quick voice command failed", e)
-                com.example.util.VigilDiagnostics.error(TAG, "Quick voice failed (appCheck=$activeAppCheckMode)", e)
+                com.example.util.VigilDiagnostics.error(TAG, "Quick voice failed", e)
                 _quickVoiceState.value = QuickVoiceState.Error(
                     formatAssistantError(e, "Couldn't process voice command."),
                 )
@@ -265,7 +295,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun transcribeVoiceFile(file: File) {
         if (_isTranscribing.value) return
-        ensureFirebaseReadyError()?.let { err ->
+        ensureApiKeyReadyError()?.let { err ->
             runCatching { file.delete() }
             _voiceError.value = err
             return
@@ -298,7 +328,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Voice transcription failed", e)
-                com.example.util.VigilDiagnostics.error(TAG, "Voice transcribe failed (appCheck=$activeAppCheckMode)", e)
+                com.example.util.VigilDiagnostics.error(TAG, "Voice transcribe failed", e)
                 _voiceError.value = formatAssistantError(e, "Couldn't transcribe audio right now.")
             } finally {
                 _isTranscribing.value = false
@@ -340,7 +370,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         lastFailedPrompt = prompt
         lastFailedImageUri = imageUri
 
-        ensureFirebaseReadyError()?.let { err ->
+        ensureApiKeyReadyError()?.let { err ->
             appendError(err)
             return
         }
@@ -409,7 +439,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Assistant call failed", e)
-                com.example.util.VigilDiagnostics.error(TAG, "Assistant call failed (appCheck=$activeAppCheckMode)", e)
+                com.example.util.VigilDiagnostics.error(TAG, "Assistant call failed", e)
                 val friendly = formatAssistantError(e, "Couldn't reach Gemini right now. Please try again.")
                 appendError(friendly)
             }

@@ -6,8 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.example.BuildConfig
-import com.example.ai.activeAppCheckMode
-import com.example.ai.isFirebaseInitialized
+import com.example.ai.GeminiApiKeyStore
+import com.example.ai.lastSuccessfulGeminiModel
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.AlarmSettings
 import com.example.guard.VigilGuardBridge
@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 
 /**
  * Privacy-safe rolling diagnostic logger for beta testers.
- * Captures device/OS environment, permission readiness, App Check/AI mode,
+ * Captures device/OS environment, permission readiness, Gemini BYOK readiness,
  * update events, and uncaught crashes — NEVER logs task titles, notes,
  * chat messages, voice transcripts, emails, or API keys.
  */
@@ -126,7 +126,7 @@ object VigilDiagnostics {
             true
         }
         val abis = Build.SUPPORTED_ABIS.joinToString(", ")
-        val firebaseReady = isFirebaseInitialized(appCtx)
+        val geminiKeyConfigured = GeminiApiKeyStore.hasKey(appCtx)
         val lastCheckAgo = if (settings.updateLastCheckMillis > 0L) {
             val mins = ((System.currentTimeMillis() - settings.updateLastCheckMillis) / 60_000L).coerceAtLeast(0L)
             "${mins}m ago"
@@ -167,12 +167,9 @@ object VigilDiagnostics {
             appendLine("Install Unknown Apps: $canInstallUnknown")
             appendLine()
             appendLine("[AI & Updates]")
-            appendLine("Firebase Initialized: $firebaseReady")
-            appendLine("App Check Provider: $activeAppCheckMode")
-            appendLine("App Check Token State: ${com.example.ai.lastAppCheckTokenState}")
-            com.example.ai.lastAppCheckError?.takeIf { it.isNotBlank() }?.let {
-                appendLine("App Check Last Error: $it")
-            }
+            appendLine("AI Provider: ${GeminiApiKeyStore.getProvider(appCtx).name}")
+            appendLine("AI API Key Configured: $geminiKeyConfigured")
+            appendLine("AI Active Model: ${lastSuccessfulGeminiModel ?: GeminiApiKeyStore.getPreferredModel(appCtx) ?: "auto"}")
             appendLine("Update Channel: ${settings.updateChannel.name}")
             appendLine("Auto Update Notifications: ${settings.autoCheckUpdatesEnabled} (lastCheck=$lastCheckAgo)")
             appendLine()
