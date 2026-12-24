@@ -696,8 +696,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val nextNagMissed = if (nextNagging && (nextExpMillis == null || nextExpMillis > nowMillis)) false else old.nagMissed
                     val nextNaggingMode = when {
                         !nextNagging || nextExpMillis == null -> TaskEntity.NAG_MODE_FIXED
-                        action.naggingMode.equals(TaskEntity.NAG_MODE_FIXED, ignoreCase = true) -> TaskEntity.NAG_MODE_FIXED
-                        action.naggingMode.equals(TaskEntity.NAG_MODE_ESCALATING, ignoreCase = true) ||
+                        action.naggingMode?.equals(TaskEntity.NAG_MODE_FIXED, ignoreCase = true) == true -> TaskEntity.NAG_MODE_FIXED
+                        action.naggingMode?.equals(TaskEntity.NAG_MODE_ESCALATING, ignoreCase = true) == true ||
                             action.escalatePinPercent != null ||
                             action.escalateAlarmPercent != null -> {
                             val (oldPin, oldAlarm) = TaskEntity.parseEscalationPermilles(old.naggingMode)
