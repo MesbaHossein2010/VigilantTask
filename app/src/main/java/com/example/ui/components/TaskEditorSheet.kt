@@ -45,8 +45,7 @@ fun TaskEditorContent(
     val (parsedPin, parsedAlarm) = remember(naggingMode) {
         TaskEntity.parseEscalationPermilles(naggingMode)
     }
-    var pinPercent by remember(naggingMode) { mutableStateOf((parsedPin / 10).coerceIn(5, 90)) }
-    var alarmPercent by remember(naggingMode) { mutableStateOf((parsedAlarm / 10).coerceIn(pinPercent + 5, 95)) }
+
 
     var subtasks by remember(existing) { 
         mutableStateOf(existing?.subtasks?.map { it.title } ?: emptyList()) 
@@ -162,13 +161,12 @@ fun TaskEditorContent(
                     Text("Drag the two nodes to configure when notifications transition from ignorable to pinned, then to full alarms.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     EscalationTimelineSlider(
-                        pinPercent = pinPercent,
-                        alarmPercent = alarmPercent,
-                        totalNags = 10,
-                        onThresholdsChanged = { newPin: Int, newAlarm: Int ->
-                            pinPercent = newPin
-                            alarmPercent = newAlarm
-                            naggingMode = TaskEntity.encodeEscalatingMode(newPin * 10, newAlarm * 10)
+                        windowStartMillis = task?.nagWindowStartMillis,
+                        expirationTimeMillis = task?.expirationTimeMillis,
+                        pinPermille = parsedPin,
+                        alarmPermille = parsedAlarm,
+                        onThresholdsChanged = { newPinP: Int, newAlarmP: Int ->
+                            naggingMode = TaskEntity.encodeEscalatingMode(newPinP, newAlarmP)
                         }
                     )
                 }

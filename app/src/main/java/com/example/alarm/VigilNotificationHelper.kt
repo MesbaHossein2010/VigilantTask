@@ -395,6 +395,20 @@ object VigilNotificationHelper {
                 "+${settings.defaultSnoozeMinutes}m",
                 snoozePending,
             )
+        val snooze10Intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_SNOOZE
+            putExtra(EXTRA_TASK_ID, task.id)
+            putExtra(EXTRA_SNOOZE_MINUTES, 10)
+            putExtra(EXTRA_NOTIF_ID, notifId)
+            putExtra(EXTRA_IS_TEST, isTest)
+        }
+        val snooze10Pending = PendingIntent.getBroadcast(
+            context,
+            notifId + 6,
+            snooze10Intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_DISMISS
             putExtra(EXTRA_TASK_ID, task.id)
@@ -412,7 +426,17 @@ object VigilNotificationHelper {
         if (task.isNagging) {
             builder.addAction(
                 R.drawable.ic_stat_vigil,
-                context.getString(R.string.action_dismiss),
+                "+10m",
+                snooze10Pending,
+            )
+            builder.addAction(
+                R.drawable.ic_stat_vigil,
+                context.getString(R.string.action_reschedule),
+                reschedulePending,
+            )
+            builder.addAction(
+                R.drawable.ic_stat_vigil,
+                "Okay",
                 dismissPending,
             )
         } else {
