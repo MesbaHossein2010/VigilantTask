@@ -27,6 +27,10 @@ sealed class AssistantAction {
         val isStarred: Boolean = false,
         val subtasks: List<String> = emptyList(),
         val alarmVolumePercent: Int? = null,
+        val isNagging: Boolean = false,
+        val expirationIso: String? = null,
+        val isRenotifyOverdue: Boolean = false,
+        val renotifyIntervalMinutes: Int = 30,
         override val summary: String,
     ) : AssistantAction()
 
@@ -45,6 +49,10 @@ sealed class AssistantAction {
         val recurrence: RecurrenceType? = null,
         val isStarred: Boolean? = null,
         val alarmVolumePercent: Int? = null,
+        val isNagging: Boolean? = null,
+        val expirationIso: String? = null,
+        val isRenotifyOverdue: Boolean? = null,
+        val renotifyIntervalMinutes: Int? = null,
         override val summary: String,
     ) : AssistantAction()
 

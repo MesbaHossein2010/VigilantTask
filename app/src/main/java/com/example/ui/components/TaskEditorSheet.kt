@@ -53,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -184,6 +185,11 @@ fun TaskEditorContent(
     var recurrenceIntervalDays by remember(initialTask?.id) {
         mutableIntStateOf(initialTask?.recurrenceIntervalDays ?: 2)
     }
+    var isNagging by remember(initialTask?.id) { mutableStateOf(initialTask?.isNagging ?: false) }
+    var expirationTimeMillis by remember(initialTask?.id) { mutableStateOf(initialTask?.expirationTimeMillis) }
+    var isRenotifyOverdue by remember(initialTask?.id) { mutableStateOf(initialTask?.isRenotifyOverdue ?: false) }
+    var renotifyIntervalMinutes by remember(initialTask?.id) { mutableIntStateOf((initialTask?.renotifyIntervalMinutes ?: 30).coerceIn(1, 1440)) }
+    var renotifyCustomText by remember(initialTask?.id) { mutableStateOf((initialTask?.renotifyIntervalMinutes ?: 30).coerceIn(1, 1440).toString()) }
     val subtasks = remember(initialTask?.id) {
         mutableStateListOf<SubtaskEntity>().apply {
             if (existing != null) addAll(existing.subtasks.sortedBy { it.sortOrder })
@@ -192,6 +198,7 @@ fun TaskEditorContent(
     var newSubtaskText by remember { mutableStateOf("") }
 
     var showDatePicker by remember { mutableStateOf(false) }
+    var showExpirationDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var showSoundPicker by remember { mutableStateOf(false) }
     var showCustomPreDialog by remember { mutableStateOf(false) }
@@ -222,6 +229,12 @@ fun TaskEditorContent(
                 customDismissModeName = customDismissModeName,
                 recurrenceName = recurrence.name,
                 recurrenceIntervalDays = recurrenceIntervalDays,
+                isNagging = isNagging,
+                expirationTimeMillis = if (isNagging) expirationTimeMillis else null,
+                isRenotifyOverdue = if (!isNagging && dueTimeMillis != null) isRenotifyOverdue else false,
+                renotifyIntervalMinutes = renotifyIntervalMinutes.coerceIn(1, 1440),
+                streakCount = initialTask?.streakCount ?: 0,
+                lastStreakDateKey = initialTask?.lastStreakDateKey ?: "",
                 snoozedUntilMillis = null,
                 snoozeCount = 0,
                 createdAt = initialTask?.createdAt ?: System.currentTimeMillis(),
@@ -252,7 +265,12 @@ fun TaskEditorContent(
                     )
                 }
                 Text(
-                    text = if (isNew) "New Task" else "Edit Task",
+                    text = when {
+                        isNew && isNagging -> "New Nagging Task"
+                        isNew -> "New Task"
+                        isNagging -> "Edit Nagging Task"
+                        else -> "Edit Task"
+                    },
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -314,6 +332,62 @@ fun TaskEditorContent(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+        // Task Type Selector
+        EditorSectionHeader("Task Type")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                Triple(false, "Regular Task", Icons.Rounded.Schedule),
+                Triple(true, "Nagging Task", Icons.Rounded.NotificationsActive),
+            ).forEach { (nagOption, label, icon) ->
+                val selected = isNagging == nagOption
+                val accent = if (nagOption) semantic.critical else MaterialTheme.colorScheme.primary
+                Surface(
+                    onClick = { isNagging = nagOption },
+                    color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        if (selected) 1.5.dp else 1.dp,
+                        if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(if (nagOption) "task_type_nagging" else "task_type_regular"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = if (nagOption) "Accelerating reminders" else "Scheduled date & time",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Title & Notes
         OutlinedTextField(
             value = title,
@@ -490,134 +564,294 @@ fun TaskEditorContent(
                 }
             }
         }
-        if (dueTimeMillis == null) {
-            Text(
-                text = "Pick a date & time below to schedule this ${deliveryMode.label.lowercase()}.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-            )
-        }
-
-        // Target Date & Expiration Horizon
-        EditorSectionHeader("Target Date & Expiration Horizon")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = { showDatePicker = true },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
+        if (isNagging) {
+            // Dedicated Nagging Schedule & Expiration section (replaces Anytime tasks)
+            EditorSectionHeader("Nagging Schedule & Expiration")
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, semantic.critical.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Accelerating Reminder Curve",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Morning ~4.5h · Afternoon ~2.5h · Evening ~1.5h · Night ~45m. Resets at 3:00 AM for night-owl streaks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if ((initialTask?.streakCount ?: 0) > 0) {
+                            Surface(
+                                color = semantic.medium.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(99.dp),
+                            ) {
+                                Text(
+                                    text = "${initialTask?.streakCount}-day",
+                                    style = MonoTimeStyle,
+                                    color = semantic.medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = expirationTimeMillis?.let {
+                            "Expires: ${TimeFormatters.formatDateLabel(it)}"
+                        } ?: "Expiration Deadline (Optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    val nowMillis = remember { System.currentTimeMillis() }
+                    val endToday = remember(nowMillis) { TimeFormatters.endOfTodayMillis(nowMillis) }
+                    val endWeek = remember(nowMillis) { TimeFormatters.endOfWeekMillis(nowMillis) }
+                    val endMonth = remember(nowMillis) { TimeFormatters.endOfMonthMillis(nowMillis) }
+                    val isSameExpDay: (Long?) -> Boolean = { candidate ->
+                        if (candidate == null) expirationTimeMillis == null
+                        else expirationTimeMillis != null &&
+                            TimeFormatters.formatDateLabel(expirationTimeMillis!!, nowMillis) ==
+                            TimeFormatters.formatDateLabel(candidate, nowMillis)
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            null to "No Expiration",
+                            endToday to "End of Today",
+                            endWeek to "End of Week",
+                            endMonth to "End of Month",
+                        ).forEach { (millis, label) ->
+                            FilterChip(
+                                selected = isSameExpDay(millis),
+                                onClick = { expirationTimeMillis = millis },
+                                label = { Text(label) },
+                            )
+                        }
+                        FilterChip(
+                            selected = expirationTimeMillis != null &&
+                                !isSameExpDay(endToday) && !isSameExpDay(endWeek) && !isSameExpDay(endMonth),
+                            onClick = { showExpirationDatePicker = true },
+                            label = { Text("Pick Date") },
+                            leadingIcon = { Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                        )
+                    }
+                }
+            }
+        } else {
+            if (dueTimeMillis == null) {
                 Text(
-                    text = dueTimeMillis?.let { TimeFormatters.formatDateLabel(it) } ?: "Pick Target Date",
-                    maxLines = 1,
+                    text = "Pick a date & time below to schedule this ${deliveryMode.label.lowercase()}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
                 )
             }
-            if (hasExactTime) {
+
+            // Target Date & Time
+            EditorSectionHeader("Target Date & Time")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(
-                    onClick = {
-                        if (dueTimeMillis == null) dueTimeMillis = System.currentTimeMillis() + 3600_000L
-                        showTimePicker = true
-                    },
+                    onClick = { showDatePicker = true },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = dueTimeMillis?.let { TimeFormatters.formatClockTime(it) } ?: "Pick Time",
+                        text = dueTimeMillis?.let { TimeFormatters.formatDateLabel(it) } ?: "Pick Target Date",
                         maxLines = 1,
                     )
                 }
-            }
-        }
-
-        // Quick expiration horizon presets
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val horizonPresets = listOf(
-                "Today" to Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
-                }.timeInMillis,
-                "Tomorrow" to Calendar.getInstance().apply {
-                    add(Calendar.DAY_OF_YEAR, 1)
-                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
-                }.timeInMillis,
-                "This Week" to Calendar.getInstance().apply {
-                    set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
-                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
-                    if (timeInMillis <= System.currentTimeMillis()) add(Calendar.WEEK_OF_YEAR, 1)
-                }.timeInMillis,
-                "Next Week" to (System.currentTimeMillis() + 7L * 24L * 60L * 60L * 1000L),
-            )
-            horizonPresets.forEach { (label, ts) ->
-                FilterChip(
-                    selected = false,
-                    onClick = {
-                        dueTimeMillis = ts
-                        hasExactTime = false // expiration date without exact alarm time
-                    },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                )
-            }
-            if (dueTimeMillis != null) {
-                FilterChip(
-                    selected = false,
-                    onClick = { dueTimeMillis = null; hasExactTime = true },
-                    label = { Text("Clear Date", style = MaterialTheme.typography.labelSmall) },
-                    leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                )
-            }
-        }
-
-        // Exact Time Alarm Toggle
-        if (dueTimeMillis != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Exact Time Alarm",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = if (hasExactTime) "Rings and alerts at specific clock time." else "Target expiration date only (no alarm).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                androidx.compose.material3.Switch(
-                    checked = hasExactTime,
-                    onCheckedChange = { checked ->
-                        hasExactTime = checked
-                        if (checked && dueTimeMillis != null) {
+                if (hasExactTime) {
+                    OutlinedButton(
+                        onClick = {
+                            if (dueTimeMillis == null) dueTimeMillis = System.currentTimeMillis() + 3600_000L
                             showTimePicker = true
-                        }
-                    },
-                    modifier = Modifier.testTag("exact_time_switch"),
-                )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = dueTimeMillis?.let { TimeFormatters.formatClockTime(it) } ?: "Pick Time",
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
-        }
 
-        // Schedule-specific Alert Options (Pre-reminders, Sound, Tweaks, Repeat)
-        if (dueTimeMillis != null) {
-
-            // Pre-Reminders multi-select
-            EditorSectionHeader("Pre-Reminders (before due time)")
+            // Quick date presets
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val nowMs = System.currentTimeMillis()
+                val horizonPresets = listOf(
+                    "Today" to TimeFormatters.endOfTodayMillis(nowMs),
+                    "Tomorrow" to TimeFormatters.endOfTomorrowMillis(nowMs),
+                    "This Week" to TimeFormatters.endOfWeekMillis(nowMs),
+                    "Next Week" to (nowMs + 7L * 24L * 60L * 60L * 1000L),
+                )
+                horizonPresets.forEach { (label, ts) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            dueTimeMillis = ts
+                            hasExactTime = false
+                        },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+                if (dueTimeMillis != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { dueTimeMillis = null; hasExactTime = true },
+                        label = { Text("Clear Date", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                    )
+                }
+            }
+
+            // Exact Time Alarm Toggle
+            if (dueTimeMillis != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Exact Time Alarm",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (hasExactTime) "Rings and alerts at specific clock time." else "Target date only (no exact alarm).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = hasExactTime,
+                        onCheckedChange = { checked ->
+                            hasExactTime = checked
+                            if (checked && dueTimeMillis != null) {
+                                showTimePicker = true
+                            }
+                        },
+                        modifier = Modifier.testTag("exact_time_switch"),
+                    )
+                }
+
+                // Re-notify When Overdue (Regular tasks)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Re-notify When Overdue",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "If ignored or left uncompleted past due time, re-alert every ${TimeFormatters.formatIntervalCompact(renotifyIntervalMinutes)}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = isRenotifyOverdue,
+                                onCheckedChange = { isRenotifyOverdue = it },
+                                modifier = Modifier.testTag("task_renotify_overdue_switch"),
+                            )
+                        }
+                        if (isRenotifyOverdue) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text("Re-notify interval", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h", 240 to "4h").forEach { (mins, label) ->
+                                    FilterChip(
+                                        selected = renotifyIntervalMinutes == mins,
+                                        onClick = {
+                                            renotifyIntervalMinutes = mins
+                                            renotifyCustomText = mins.toString()
+                                        },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("renotify_preset_$mins"),
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = renotifyCustomText,
+                                onValueChange = { raw ->
+                                    val digits = raw.filter(Char::isDigit).take(4)
+                                    renotifyCustomText = digits
+                                    digits.toIntOrNull()?.let { parsed ->
+                                        if (parsed in 1..1440) renotifyIntervalMinutes = parsed
+                                    }
+                                },
+                                label = { Text("Custom minutes (1–1440)") },
+                                suffix = { Text("min") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("task_renotify_minutes_input"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Schedule-specific Alert Options (Pre-reminders for regular, Sound/Volume/Tweaks for all scheduled or nagging, Repeat for regular)
+        if (dueTimeMillis != null || isNagging) {
+
+            // Pre-Reminders multi-select (Regular scheduled tasks only)
+            if (!isNagging && dueTimeMillis != null) {
+                EditorSectionHeader("Pre-Reminders (before due time)")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 listOf(5, 10, 15, 30, 60, 120, 1440).forEach { min ->
                     val selected = preReminders.contains(min)
                     FilterChip(
@@ -633,6 +867,7 @@ fun TaskEditorContent(
                     onClick = { showCustomPreDialog = true },
                     label = { Text("+ Custom") },
                 )
+            }
             }
 
             // Unique Sound Picker for this task
@@ -850,35 +1085,37 @@ fun TaskEditorContent(
                 }
             }
 
-            // Recurrence
-            EditorSectionHeader("Repeat")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                RecurrenceType.entries.forEach { r ->
-                    FilterChip(
-                        selected = recurrence == r,
-                        onClick = { recurrence = r },
-                        label = { Text(r.label) },
-                        leadingIcon = if (recurrence == r && r != RecurrenceType.NONE) {
-                            { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        } else null,
-                    )
-                }
-            }
-            if (recurrence == RecurrenceType.CUSTOM_DAYS) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            // Recurrence (Regular tasks only)
+            if (!isNagging) {
+                EditorSectionHeader("Repeat")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("Repeat every", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays - 1).coerceAtLeast(1) }) {
-                        Text("-")
+                    RecurrenceType.entries.forEach { r ->
+                        FilterChip(
+                            selected = recurrence == r,
+                            onClick = { recurrence = r },
+                            label = { Text(r.label) },
+                            leadingIcon = if (recurrence == r && r != RecurrenceType.NONE) {
+                                { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                            } else null,
+                        )
                     }
-                    Text("$recurrenceIntervalDays days", style = MonoTimeStyle)
-                    OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays + 1).coerceAtMost(365) }) {
-                        Text("+")
+                }
+                if (recurrence == RecurrenceType.CUSTOM_DAYS) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Repeat every", style = MaterialTheme.typography.bodyMedium)
+                        OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays - 1).coerceAtLeast(1) }) {
+                            Text("-")
+                        }
+                        Text("$recurrenceIntervalDays days", style = MonoTimeStyle)
+                        OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays + 1).coerceAtMost(365) }) {
+                            Text("+")
+                        }
                     }
                 }
             }
@@ -985,6 +1222,37 @@ fun TaskEditorContent(
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("Cancel") } },
         ) {
             DatePicker(state = state)
+        }
+    }
+
+    if (showExpirationDatePicker) {
+        val expState = rememberDatePickerState(initialSelectedDateMillis = expirationTimeMillis ?: System.currentTimeMillis())
+        DatePickerDialog(
+            onDismissRequest = { showExpirationDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val selectedUtc = expState.selectedDateMillis
+                    if (selectedUtc != null) {
+                        val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                            timeInMillis = selectedUtc
+                        }
+                        val target = Calendar.getInstance().apply {
+                            set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                            set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                            set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                            set(Calendar.HOUR_OF_DAY, 23)
+                            set(Calendar.MINUTE, 59)
+                            set(Calendar.SECOND, 59)
+                            set(Calendar.MILLISECOND, 999)
+                        }
+                        expirationTimeMillis = target.timeInMillis
+                    }
+                    showExpirationDatePicker = false
+                }) { Text("Set Expiration") }
+            },
+            dismissButton = { TextButton(onClick = { showExpirationDatePicker = false }) { Text("Cancel") } },
+        ) {
+            DatePicker(state = expState)
         }
     }
 

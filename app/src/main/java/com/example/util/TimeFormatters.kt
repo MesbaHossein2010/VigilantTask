@@ -143,4 +143,65 @@ object TimeFormatters {
     fun isFutureAfterToday(millis: Long, nowMillis: Long = System.currentTimeMillis()): Boolean {
         return millis > endOfTodayMillis(nowMillis)
     }
+
+    /**
+     * Returns the streak date key using a 3:00 AM reset hour (night-owl friendly).
+     * If it is 2:30 AM, it counts as the previous calendar day's session.
+     */
+    fun nightOwlDateKey(nowMillis: Long = System.currentTimeMillis()): String {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            add(Calendar.HOUR_OF_DAY, -3)
+        }
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return fmt.format(cal.time)
+    }
+
+    /**
+     * Computes the next accelerating nagging interval in milliseconds based on time of day:
+     * - Morning (6am - 12pm): ~4.5 hours
+     * - Afternoon (12pm - 6pm): ~2.5 hours
+     * - Evening (6pm - 10pm): ~1.5 hours
+     * - Night (10pm - 6am): ~45 minutes
+     */
+    fun computeAcceleratingNagIntervalMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val minutes = when (hour) {
+            in 6..11 -> 270L
+            in 12..17 -> 150L
+            in 18..21 -> 90L
+            else -> 45L
+        }
+        return minutes * 60_000L
+    }
+
+    fun formatIntervalCompact(minutes: Int): String = when {
+        minutes < 60 -> "${minutes}m"
+        minutes % 60 == 0 -> "${minutes / 60}h"
+        else -> "${minutes / 60}h ${minutes % 60}m"
+    }
+
+    fun endOfWeekMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+            if (timeInMillis <= nowMillis) add(Calendar.WEEK_OF_YEAR, 1)
+        }.timeInMillis
+    }
+
+    fun endOfMonthMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+    }
 }

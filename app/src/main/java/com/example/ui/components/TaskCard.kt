@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -79,6 +83,7 @@ fun TaskCard(
     item: TaskWithDetails,
     list: TaskListEntity?,
     isSelected: Boolean = false,
+    isNotified: Boolean = false,
     onClick: () -> Unit,
     onToggleComplete: () -> Unit,
     onToggleStar: () -> Unit,
@@ -103,6 +108,7 @@ fun TaskCard(
 
     val borderStroke = when {
         isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        isNotified && !task.isCompleted -> BorderStroke(1.5.dp, semantic.medium.copy(alpha = 0.7f))
         isOverdue -> BorderStroke(1.dp, semantic.critical.copy(alpha = 0.45f))
         task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM && !task.isCompleted ->
             BorderStroke(1.dp, pColor.copy(alpha = 0.35f))
@@ -145,9 +151,18 @@ fun TaskCard(
                     .testTag("task_check_${task.id}"),
                 contentAlignment = Alignment.Center,
             ) {
+                val checkScale by animateFloatAsState(
+                    targetValue = if (task.isCompleted) 1.12f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "check_scale",
+                )
                 Box(
                     modifier = Modifier
                         .size(24.dp)
+                        .scale(checkScale)
                         .clip(CircleShape)
                         .background(if (task.isCompleted) semantic.success else Color.Transparent)
                         .border(
@@ -227,7 +242,11 @@ fun TaskCard(
                     task.preReminderMinutes.isNotEmpty() ||
                     item.subtasks.isNotEmpty() ||
                     task.recurrence != RecurrenceType.NONE ||
-                    task.deliveryMode != DeliveryMode.STANDARD
+                    task.deliveryMode != DeliveryMode.STANDARD ||
+                    task.isNagging ||
+                    task.isRenotifyOverdue ||
+                    task.streakCount > 0 ||
+                    (isNotified && !task.isCompleted)
 
                 if (hasMetadata) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -235,6 +254,14 @@ fun TaskCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (isNotified && !task.isCompleted) {
+                            MetaBadge(
+                                icon = Icons.Rounded.NotificationsActive,
+                                text = if (task.deliveryMode == DeliveryMode.PERSISTENT) "Pinned in shade" else "In notifications",
+                                tint = semantic.medium,
+                                bg = semantic.medium.copy(alpha = 0.16f),
+                            )
+                        }
                         if (trigger != null) {
                             MetaBadge(
                                 icon = when {
@@ -282,6 +309,43 @@ fun TaskCard(
                                 text = "$doneCount/${item.subtasks.size}",
                                 tint = if (doneCount == item.subtasks.size) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
                                 bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+
+                        if (task.streakCount > 0) {
+                            val streakScale by animateFloatAsState(
+                                targetValue = if (task.isCompleted) 1.08f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                                label = "streak_scale",
+                            )
+                            MetaBadge(
+                                icon = Icons.Rounded.Star,
+                                text = "${task.streakCount}-day streak",
+                                tint = semantic.medium,
+                                bg = semantic.medium.copy(alpha = 0.16f),
+                                modifier = Modifier.scale(streakScale),
+                            )
+                        }
+
+                        if (task.isNagging) {
+                            val expSuffix = task.expirationTimeMillis?.let {
+                                " · until ${TimeFormatters.formatDateLabel(it, now)}"
+                            }.orEmpty()
+                            MetaBadge(
+                                icon = Icons.Rounded.NotificationsActive,
+                                text = "Nagging$expSuffix",
+                                tint = semantic.critical,
+                                bg = semantic.critical.copy(alpha = 0.13f),
+                            )
+                        } else if (task.isRenotifyOverdue && !task.isCompleted) {
+                            MetaBadge(
+                                icon = Icons.Rounded.NotificationsActive,
+                                text = "Re-notify ${TimeFormatters.formatIntervalCompact(task.renotifyIntervalMinutes)}",
+                                tint = semantic.high,
+                                bg = semantic.high.copy(alpha = 0.13f),
                             )
                         }
 
@@ -346,9 +410,10 @@ private fun MetaBadge(
     text: String,
     tint: Color,
     bg: Color,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .padding(horizontal = 7.dp, vertical = 3.dp),

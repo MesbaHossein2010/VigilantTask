@@ -3,6 +3,7 @@ package com.example.guard
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -107,7 +108,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
                     val snap = VigilGuardBridge.readSnapshot(this)
                     val stillBlockedVisible = snap.focusActive && visible.any { p ->
                         snap.blockedPackages.contains(p) ||
-                            (snap.blockSettingsDuringFocus && isSettingsPackage(p))
+                            (snap.blockSettingsDuringFocus && isCoreSettingsPackage(p))
                     }
                     val strictStillOutside = snap.focusActive &&
                         snap.focusMode == FocusMode.STRICT_LOCKDOWN &&
@@ -226,7 +227,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         // Ignore transient notifications/overlay events coming from Vigil itself,
         // while still catching blocked apps open simultaneously in split-screen/floating windows.
         if (primaryPkg == packageName || primaryPkg == "com.example") {
-            val blockedSplit = findBlockedVisiblePackage(visiblePkgs, snap)
+            val blockedSplit = findBlockedVisiblePackage(visiblePkgs, snap, className)
             if (blockedSplit == null) {
                 if (fromWatchdog || isVigilForegroundActivity(className)) {
                     overlayManagerSafeHide()
@@ -237,7 +238,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
 
         // If user is actively inside the Dialer/In-Call UI, allow it (and don't leak bypass to other apps)
         if (isLikelyDialerPackage(primaryPkg)) {
-            val blockedSplit = findBlockedVisiblePackage(visiblePkgs, snap)
+            val blockedSplit = findBlockedVisiblePackage(visiblePkgs, snap, className)
             if (blockedSplit != null) {
                 // Even if Dialer is in split-screen alongside a blocked app, block it!
                 showSteadyShield(
@@ -257,10 +258,17 @@ class VigilGuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Keyboards & permission dialogs are always allowed with zero overlay
-        if (primaryPkg in cachedImePackages || isPermissionController(primaryPkg)) {
-            overlayManagerSafeHide()
-            return
+        // Keyboards, permission dialogs & OEM game-booster/sidebar overlays are always allowed with zero shield
+        if (primaryPkg in cachedImePackages || isPermissionController(primaryPkg) || isGameHelperOverlay(primaryPkg, className, snap.blockedPackages)) {
+            if (snap.focusMode == FocusMode.BLOCK_SELECTED_APPS) {
+                val otherBlocked = findBlockedVisiblePackage(visiblePkgs.drop(1), snap, "")
+                if (otherBlocked == null) {
+                    overlayManagerSafeHide()
+                    return
+                }
+            } else {
+                return
+            }
         }
 
         // Camera bypass ONLY permits the camera app itself — leaving Camera for any other app
@@ -279,6 +287,17 @@ class VigilGuardAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Brief launch grace while an allowed app launched from FocusLockActivity is starting up
+        // (never exempts blocked apps, Settings, or Recents).
+        if (snap.isInAllowedLaunchGrace(now) &&
+            !isRecents &&
+            !snap.blockedPackages.contains(primaryPkg) &&
+            !(snap.blockSettingsDuringFocus && isCoreSettingsPackage(primaryPkg))
+        ) {
+            overlayManagerSafeHide()
+            return
+        }
+
         // Brief launch grace while the Dialer activity is transitioning onto screen
         // (Recents is never exempted so swiping into the app switcher immediately re-locks.)
         if (snap.callBypassActive && !isRecents && (isHome || isTransientHelperPackage(primaryPkg, className))) {
@@ -286,7 +305,7 @@ class VigilGuardAccessibilityService : AccessibilityService() {
         }
 
         // Check ALL visible app windows first so split-screen / floating-window bypasses can't slip through
-        val blockedSplitOrForeground = findBlockedVisiblePackage(visiblePkgs, snap)
+        val blockedSplitOrForeground = findBlockedVisiblePackage(visiblePkgs, snap, className)
         if (blockedSplitOrForeground != null) {
             // The user left dialer/camera for a blocked app — kill any temporary bypass immediately
             if (snap.callBypassActive) VigilGuardBridge.clearCallBypass(this)
@@ -359,11 +378,21 @@ class VigilGuardAccessibilityService : AccessibilityService() {
     private fun findBlockedVisiblePackage(
         visiblePkgs: List<String>,
         snap: VigilGuardBridge.Snapshot,
+        primaryClassName: String,
     ): String? {
-        for (pkg in visiblePkgs) {
+        for ((index, pkg) in visiblePkgs.withIndex()) {
             if (pkg == packageName || pkg == "com.example") continue
             if (isLikelyDialerPackage(pkg) || pkg in cachedImePackages || isPermissionController(pkg)) continue
-            if (snap.blockSettingsDuringFocus && isSettingsPackage(pkg)) return pkg
+            val cls = if (index == 0) primaryClassName else ""
+            if (isGameHelperOverlay(pkg, cls, snap.blockedPackages)) continue
+            if (snap.blockSettingsDuringFocus && isSettingsPackage(pkg)) {
+                // Only block OEM security-center packages (which host Game Turbo / sidebar overlays)
+                // when they are the actual foreground primary window and not a game overlay.
+                if (isCoreSettingsPackage(pkg) || (index == 0 && !isGameOverlayClassName(cls))) {
+                    return pkg
+                }
+                continue
+            }
             if (snap.blockedPackages.contains(pkg)) return pkg
         }
         return null
@@ -416,25 +445,49 @@ class VigilGuardAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Returns ALL visible TYPE_APPLICATION window packages ordered from highest layer (topmost) down,
-     * so split-screen and floating-window blocked apps can never bypass the Focus guard.
+     * Returns visible TYPE_APPLICATION window packages ordered from highest layer (topmost) down.
+     * Filters out zero-size/invisible helper windows and stops at an opaque fullscreen active window
+     * so stale/occluded background windows (e.g. a previous app behind an allowed game like Chess.com)
+     * never cause false-positive blocks, while real split-screen and floating windows stay caught.
      */
     private fun detectVisibleApplicationPackages(): List<String> {
         val windowList = runCatching { windows }.getOrNull().orEmpty()
-        val appPkgs = windowList
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.coerceAtLeast(1)
+        val screenH = dm.heightPixels.coerceAtLeast(1)
+        val rect = Rect()
+
+        val orderedWindows = windowList
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .sortedWith(
                 compareByDescending<AccessibilityWindowInfo> { it.isActive || it.isFocused }
                     .thenByDescending { it.layer }
             )
-            .mapNotNull { w ->
-                runCatching { w.root?.packageName?.toString() }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-            }
-            .distinct()
 
-        if (appPkgs.isNotEmpty()) return appPkgs
+        val visiblePkgs = mutableListOf<String>()
+        for (w in orderedWindows) {
+            val pkg = runCatching { w.root?.packageName?.toString() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: continue
+            val hasBounds = runCatching {
+                w.getBoundsInScreen(rect)
+                rect.width() >= 60 && rect.height() >= 60
+            }.getOrDefault(false)
+            if (!hasBounds) continue
+
+            if (pkg !in visiblePkgs) visiblePkgs.add(pkg)
+
+            // If the topmost active/focused window fills the screen (>= 88% width & height),
+            // ignore occluded windows strictly behind it (avoids false positives during app launches).
+            val coversScreen = (w.isActive || w.isFocused) &&
+                rect.width() >= (screenW * 0.88f) &&
+                rect.height() >= (screenH * 0.88f)
+            if (coversScreen && visiblePkgs.size == 1) {
+                return visiblePkgs
+            }
+        }
+
+        if (visiblePkgs.isNotEmpty()) return visiblePkgs
 
         // Only fall back to rootInActiveWindow when our overlay is NOT attached
         if (::overlayManager.isInitialized && overlayManager.isShowing) {
@@ -567,6 +620,31 @@ class VigilGuardAccessibilityService : AccessibilityService() {
     private fun isSettingsPackage(pkg: String): Boolean =
         VigilGuardBridge.isSettingsPackage(pkg)
 
+    private fun isCoreSettingsPackage(pkg: String): Boolean =
+        pkg == "com.android.settings" || pkg == "com.samsung.android.settings"
+
+    private fun isGameOverlayClassName(className: String): Boolean {
+        if (className.isBlank()) return false
+        val lower = className.lowercase()
+        return lower.contains("gameturbo") ||
+            lower.contains("gamebooster") ||
+            lower.contains("gamespace") ||
+            lower.contains("gametools") ||
+            lower.contains("gamedock") ||
+            lower.contains("gamecenter") ||
+            lower.contains("toolbox") ||
+            lower.contains("sidebar") ||
+            lower.contains("freeform") ||
+            lower.contains("floatwin") ||
+            lower.contains("floating")
+    }
+
+    private fun isGameHelperOverlay(pkg: String, className: String, blockedPackages: Set<String>): Boolean {
+        if (pkg in GAME_HELPER_PACKAGES && pkg !in blockedPackages) return true
+        if (pkg in SETTINGS_OVERLAY_HOSTS && isGameOverlayClassName(className)) return true
+        return false
+    }
+
     private fun isLikelyCameraPackage(pkg: String): Boolean =
         pkg.contains("camera", ignoreCase = true) ||
             pkg == "com.google.android.GoogleCamera" ||
@@ -615,6 +693,28 @@ class VigilGuardAccessibilityService : AccessibilityService() {
             "com.samsung.android.app.spage",
             "com.samsung.android.app.clipboardedge",
             "com.samsung.android.app.cocktailbarservice",
+        )
+
+        private val SETTINGS_OVERLAY_HOSTS = setOf(
+            "com.miui.securitycenter",
+            "com.coloros.safecenter",
+            "com.oppo.safe",
+            "com.iqoo.secure",
+            "com.huawei.systemmanager",
+            "com.oneplus.security",
+            "com.vivo.permissionmanager",
+        )
+
+        private val GAME_HELPER_PACKAGES = setOf(
+            "com.samsung.android.game.gametools",
+            "com.samsung.android.game.gos",
+            "com.samsung.android.game.gamehome",
+            "com.miui.gamebooster",
+            "com.xiaomi.joyose",
+            "com.oneplus.gamespace",
+            "com.oplus.games",
+            "com.coloros.gamespace",
+            "com.google.android.play.games",
         )
 
         @Volatile

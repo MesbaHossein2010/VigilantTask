@@ -54,6 +54,13 @@ object TaskBackupManager {
                     put("customDismissModeName", task.customDismissModeName ?: JSONObject.NULL)
                     put("recurrenceName", task.recurrenceName)
                     put("recurrenceIntervalDays", task.recurrenceIntervalDays)
+                    put("isNagging", task.isNagging)
+                    put("naggingMode", task.naggingMode)
+                    put("expirationTimeMillis", task.expirationTimeMillis ?: JSONObject.NULL)
+                    put("streakCount", task.streakCount)
+                    put("lastStreakDateKey", task.lastStreakDateKey)
+                    put("isRenotifyOverdue", task.isRenotifyOverdue)
+                    put("renotifyIntervalMinutes", task.renotifyIntervalMinutes)
                     put("snoozedUntilMillis", task.snoozedUntilMillis ?: JSONObject.NULL)
                     put("snoozeCount", task.snoozeCount)
                     put("createdAt", task.createdAt)
@@ -137,6 +144,13 @@ object TaskBackupManager {
                     customDismissModeName = if (obj.isNull("customDismissModeName")) null else obj.getString("customDismissModeName"),
                     recurrenceName = obj.optString("recurrenceName", "NONE"),
                     recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1),
+                    isNagging = obj.optBoolean("isNagging", false),
+                    naggingMode = obj.optString("naggingMode", "ACCELERATING"),
+                    expirationTimeMillis = if (obj.isNull("expirationTimeMillis")) null else obj.getLong("expirationTimeMillis"),
+                    streakCount = obj.optInt("streakCount", 0),
+                    lastStreakDateKey = obj.optString("lastStreakDateKey", ""),
+                    isRenotifyOverdue = obj.optBoolean("isRenotifyOverdue", false),
+                    renotifyIntervalMinutes = obj.optInt("renotifyIntervalMinutes", 30).coerceIn(1, 1440),
                     snoozedUntilMillis = if (obj.isNull("snoozedUntilMillis")) null else obj.getLong("snoozedUntilMillis"),
                     snoozeCount = obj.optInt("snoozeCount", 0),
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis()),

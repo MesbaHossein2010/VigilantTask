@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -50,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,10 +64,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.VigilAssistantEngine
 import com.example.guard.InstalledAppInfo
 import com.example.guard.InstalledAppsHelper
 import com.example.ui.theme.MonoTimeStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -157,7 +163,7 @@ fun AccessibilityDisclosureDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BlockedAppsPickerSheet(
     initialSelection: Set<String>,
@@ -165,10 +171,15 @@ fun BlockedAppsPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var apps by remember { mutableStateOf<List<InstalledAppInfo>?>(null) }
     var search by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(initialSelection) }
+    var aiDistractions by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var aiAnalyzing by remember { mutableStateOf(false) }
+    var aiStatusMessage by remember { mutableStateOf<String?>(null) }
+    var aiStatusIsError by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) {
@@ -244,7 +255,56 @@ fun BlockedAppsPickerSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FilterChip(
+                    selected = aiDistractions.isNotEmpty(),
+                    enabled = !aiAnalyzing && !apps.isNullOrEmpty(),
+                    onClick = {
+                        val loadedApps = apps ?: return@FilterChip
+                        aiAnalyzing = true
+                        aiStatusMessage = "Asking your AI to spot distracting apps..."
+                        aiStatusIsError = false
+                        scope.launch {
+                            val result = VigilAssistantEngine(context).classifyDistractionApps(
+                                apps = loadedApps,
+                                onProgressText = { msg -> aiStatusMessage = msg },
+                            )
+                            aiAnalyzing = false
+                            result.onSuccess { flagged ->
+                                aiDistractions = flagged
+                                selected = selected + flagged
+                                aiStatusIsError = false
+                                aiStatusMessage = if (flagged.isEmpty()) {
+                                    "AI didn't find obvious distractions to add."
+                                } else {
+                                    "AI flagged ${flagged.size} distraction${if (flagged.size == 1) "" else "s"} — review & tap Save."
+                                }
+                            }.onFailure { err ->
+                                aiStatusIsError = true
+                                aiStatusMessage = err.message ?: "AI detection failed. Try again."
+                            }
+                        }
+                    },
+                    leadingIcon = {
+                        if (aiAnalyzing) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    },
+                    label = { Text(if (aiAnalyzing) "Analyzing..." else "AI Detect") },
+                    modifier = Modifier.testTag("blocked_apps_ai_detect"),
+                )
                 FilterChip(
                     selected = false,
                     onClick = {
@@ -254,7 +314,7 @@ fun BlockedAppsPickerSheet(
                             .toSet()
                         selected = selected + socialPkgs
                     },
-                    label = { Text("Select Social & Distractions") },
+                    label = { Text("Quick Select Distractions") },
                     modifier = Modifier.testTag("blocked_apps_select_social"),
                 )
                 if (selected.isNotEmpty()) {
@@ -263,6 +323,30 @@ fun BlockedAppsPickerSheet(
                         onClick = { selected = emptySet() },
                         label = { Text("Clear") },
                         modifier = Modifier.testTag("blocked_apps_clear"),
+                    )
+                }
+            }
+
+            if (aiStatusMessage != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (aiStatusIsError) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = aiStatusMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (aiStatusIsError) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -303,6 +387,7 @@ fun BlockedAppsPickerSheet(
                         AppPickerRow(
                             app = app,
                             checked = checked,
+                            isAiFlagged = aiDistractions.contains(app.packageName),
                             onToggle = {
                                 selected = if (checked) selected - app.packageName else selected + app.packageName
                             },
@@ -320,6 +405,7 @@ fun BlockedAppsPickerSheet(
 private fun AppPickerRow(
     app: InstalledAppInfo,
     checked: Boolean,
+    isAiFlagged: Boolean = false,
     onToggle: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -368,15 +454,15 @@ private fun AppPickerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (app.isCommonDistraction) {
+                if (isAiFlagged || app.isCommonDistraction) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        color = if (isAiFlagged) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
                     ) {
                         Text(
-                            text = "DISTRACTION",
+                            text = if (isAiFlagged) "AI · DISTRACTION" else "DISTRACTION",
                             style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = if (isAiFlagged) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }

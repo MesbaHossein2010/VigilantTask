@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +23,9 @@ import com.example.data.local.DeliveryMode
 import com.example.data.local.TaskEntity
 import com.example.data.local.VigilSoundCatalog
 import com.example.util.TimeFormatters
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object VigilNotificationHelper {
     const val CHANNEL_ALARM_ID = "vigil_full_screen_alarms_v1"
@@ -46,6 +50,32 @@ object VigilNotificationHelper {
     const val ACTION_REPOST_CHECK = "com.example.alarm.ACTION_REPOST_CHECK"
     const val ACTION_FIRE_MAIN = "com.example.alarm.ACTION_FIRE_MAIN"
     const val ACTION_FIRE_PRE = "com.example.alarm.ACTION_FIRE_PRE"
+
+    private val _activeNotifiedTaskIds = MutableStateFlow<Set<Long>>(emptySet())
+    val activeNotifiedTaskIds: StateFlow<Set<Long>> = _activeNotifiedTaskIds.asStateFlow()
+
+    fun getActiveNotifiedTaskIds(context: Context): Set<Long> {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val activeIds = runCatching {
+            nm.activeNotifications
+                .asSequence()
+                .filter { sbn ->
+                    !sbn.notification.extras.getBoolean(EXTRA_IS_PRE_REMINDER, false) &&
+                        !sbn.notification.extras.getBoolean(EXTRA_IS_TEST, false)
+                }
+                .mapNotNull { sbn ->
+                    val tid = sbn.notification.extras.getLong(EXTRA_TASK_ID, -1L)
+                    tid.takeIf { it > 0L }
+                }
+                .toSet()
+        }.getOrDefault(emptySet())
+        _activeNotifiedTaskIds.value = activeIds
+        return activeIds
+    }
+
+    fun refreshActiveNotifications(context: Context) {
+        getActiveNotifiedTaskIds(context)
+    }
 
     fun notificationIdForTask(taskId: Long, isPreReminder: Boolean = false, preMinutes: Int = 0): Int {
         val base = (taskId.hashCode() and 0x00FFFFFF)
@@ -179,6 +209,13 @@ object VigilNotificationHelper {
             .setOngoing(true)
             .setAutoCancel(false)
             .setSilent(true)
+            .addExtras(
+                Bundle().apply {
+                    putLong(EXTRA_TASK_ID, taskId)
+                    putBoolean(EXTRA_IS_PRE_REMINDER, false)
+                    putBoolean(EXTRA_IS_TEST, isTest)
+                }
+            )
             .setContentIntent(fullScreenPendingIntent)
             .setFullScreenIntent(fullScreenPendingIntent, true)
             .addAction(
@@ -317,6 +354,13 @@ object VigilNotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(isPersistent)
             .setAutoCancel(!isPersistent)
+            .addExtras(
+                Bundle().apply {
+                    putLong(EXTRA_TASK_ID, task.id)
+                    putBoolean(EXTRA_IS_PRE_REMINDER, isPreReminder)
+                    putBoolean(EXTRA_IS_TEST, isTest)
+                }
+            )
             .setContentIntent(openPending)
             .addAction(
                 R.drawable.ic_stat_vigil,
@@ -344,6 +388,9 @@ object VigilNotificationHelper {
             }
         }
         nm.notify(notifId, notification)
+        if (!isPreReminder && !isTest) {
+            refreshActiveNotifications(context)
+        }
     }
 
     private fun createReschedulePendingIntent(
@@ -374,6 +421,7 @@ object VigilNotificationHelper {
         preReminderMinutes.forEach { min ->
             nm.cancel(notificationIdForTask(taskId, isPreReminder = true, preMinutes = min))
         }
+        refreshActiveNotifications(context)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {

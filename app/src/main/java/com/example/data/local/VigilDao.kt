@@ -45,7 +45,7 @@ interface VigilDao {
     @Query("SELECT * FROM tasks WHERE id = :taskId LIMIT 1")
     suspend fun getTaskById(taskId: Long): TaskEntity?
 
-    @Query("SELECT * FROM tasks WHERE isCompleted = 0 AND (dueTimeMillis IS NOT NULL OR snoozedUntilMillis IS NOT NULL)")
+    @Query("SELECT * FROM tasks WHERE isCompleted = 0 AND (dueTimeMillis IS NOT NULL OR snoozedUntilMillis IS NOT NULL OR isNagging = 1)")
     suspend fun getScheduledActiveTasksSync(): List<TaskEntity>
 
     @Query("SELECT * FROM tasks WHERE isCompleted = 0 ORDER BY CASE WHEN dueTimeMillis IS NULL THEN 1 ELSE 0 END, COALESCE(snoozedUntilMillis, dueTimeMillis) ASC, priorityLevel DESC")

@@ -56,6 +56,14 @@ data class TaskEntity(
     val recurrenceIntervalDays: Int = 1,
     val snoozedUntilMillis: Long? = null,
     val snoozeCount: Int = 0,
+    // Smart Nagging & Habits
+    val isNagging: Boolean = false,
+    val naggingMode: String = "ACCELERATING", // ACCELERATING or FIXED
+    val expirationTimeMillis: Long? = null,
+    val streakCount: Int = 0,
+    val lastStreakDateKey: String = "",
+    val isRenotifyOverdue: Boolean = false,
+    val renotifyIntervalMinutes: Int = 30,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {

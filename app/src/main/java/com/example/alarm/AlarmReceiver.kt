@@ -22,6 +22,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 if (taskId <= 0L) return@launch
                 val task = app.dao.getTaskById(taskId) ?: return@launch
                 if (task.isCompleted) return@launch
+                val now = System.currentTimeMillis()
+                if (task.expirationTimeMillis != null && now > task.expirationTimeMillis) return@launch
                 val settings = app.settingsRepository.getSettings()
 
                 if (isPreReminder) {
@@ -46,6 +48,10 @@ class AlarmReceiver : BroadcastReceiver() {
                             )
                         }
                     }
+                    if (task.isNagging || task.isRenotifyOverdue) {
+                        AlarmScheduler.scheduleTask(context, task)
+                    }
+                    com.example.widget.WidgetUpdater.updateAllWidgets(context)
                 }
             } finally {
                 pendingResult.finish()

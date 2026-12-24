@@ -71,7 +71,7 @@ class VigilAssistantEngine(private val context: Context) {
         - "reply": short natural-language reply matching the exact tasks/actions emitted.
         - "createTasks": array of objects, each with ALL keys:
           "title" (string), "notes" (string),
-          "timingMode" ("RELATIVE_MINUTES" | "EXACT_DATETIME" | "DATE_ONLY" | "ANYTIME"),
+          "timingMode" ("RELATIVE_MINUTES" | "EXACT_DATETIME" | "DATE_ONLY" | "NAGGING"),
           "dueInMinutes" (integer, 0 if not RELATIVE_MINUTES),
           "dueIso" (string: "yyyy-MM-dd'T'HH:mm" for EXACT_DATETIME, "yyyy-MM-dd" for DATE_ONLY, "" otherwise),
           "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"),
@@ -82,8 +82,12 @@ class VigilAssistantEngine(private val context: Context) {
           "recurrenceIntervalDays" (integer, 1 if not CUSTOM_DAYS),
           "preRemindersCsv" (string, e.g. "30,10" or ""),
           "alarmVolumePercent" (integer 5..100 for FULL_SCREEN_ALARM, 0 for default 60%),
+          "isNagging" (boolean: true for nagging tasks / accelerating habit reminders),
+          "expirationIso" (string: "yyyy-MM-dd" or "yyyy-MM-dd'T'HH:mm" deadline when nagging task expires, or "" for no expiration),
+          "isRenotifyOverdue" (boolean: true on regular tasks to re-notify automatically if overdue/ignored),
+          "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
           "subtasks" (array of strings).
-        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
+        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "isNagging", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
     """.trimIndent()
 
     private val transcriptionSystemText =
@@ -101,17 +105,21 @@ class VigilAssistantEngine(private val context: Context) {
             put("properties", JSONObject().apply {
                 put("title", stringSchema("Short clean task name ONLY. Strip timing ('in 15 min', 'tomorrow'), priority ('low priority'), and notification words ('with pinned notification') out of the title."))
                 put("notes", stringSchema("Extra details or context, or empty string if none."))
-                put("timingMode", enumSchema(listOf("RELATIVE_MINUTES", "EXACT_DATETIME", "DATE_ONLY", "ANYTIME"), "RELATIVE_MINUTES for 'in N minutes/hours'; EXACT_DATETIME for fixed clock time; DATE_ONLY for 'any time today'/'tomorrow' without a clock time; ANYTIME when no day or time is given."))
+                put("timingMode", enumSchema(listOf("RELATIVE_MINUTES", "EXACT_DATETIME", "DATE_ONLY", "NAGGING"), "RELATIVE_MINUTES for 'in N minutes/hours'; EXACT_DATETIME for fixed clock time; DATE_ONLY for a date without clock time; NAGGING for accelerating nagging tasks/habits (no fixed clock time)."))
                 put("dueInMinutes", intSchema("Minutes from NOW when timingMode=RELATIVE_MINUTES (e.g. 215 for '215 minutes from now', 60 for 'in 1 hour'). Use 0 otherwise."))
                 put("dueIso", stringSchema("Local date-time yyyy-MM-dd'T'HH:mm when EXACT_DATETIME, date yyyy-MM-dd when DATE_ONLY, or empty string otherwise."))
                 put("priority", enumSchema(listOf("LOW", "MEDIUM", "HIGH", "CRITICAL"), "Task priority requested by user or inferred from urgency (default MEDIUM)."))
                 put("deliveryMode", enumSchema(listOf("STANDARD", "PERSISTENT", "FULL_SCREEN_ALARM"), "PERSISTENT for pinned/sticky/pinning notifications; FULL_SCREEN_ALARM for alarms/urgent deadlines; STANDARD for normal or gentle reminders."))
                 put("listName", stringSchema("Custom list name if mentioned, or empty string for default Inbox."))
                 put("isStarred", boolSchema("True if starred/flagged important, else false."))
-                put("recurrence", enumSchema(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY", "CUSTOM_DAYS"), "Recurrence pattern (NONE if one-time)."))
+                put("recurrence", enumSchema(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY", "CUSTOM_DAYS"), "Recurrence pattern (NONE if one-time or nagging)."))
                 put("recurrenceIntervalDays", intSchema("Day interval for CUSTOM_DAYS, else 1."))
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time (e.g. '30,10'), or empty string for default."))
                 put("alarmVolumePercent", intSchema("Alarm volume 5..100 for FULL_SCREEN_ALARM (soft=25, medium=55, loud=80, max=100). Use 0 for default 60%."))
+                put("isNagging", boolSchema("True when creating a nagging task / accelerating habit reminder (e.g. 'nag me', 'nagging', 'accelerating', 'keep reminding me', 'sometime today/habit'). False for regular tasks."))
+                put("expirationIso", stringSchema("Expiration deadline for nagging tasks as yyyy-MM-dd or yyyy-MM-dd'T'HH:mm (e.g. end of today, end of week, end of month), or empty string if none."))
+                put("isRenotifyOverdue", boolSchema("True on REGULAR tasks to automatically re-notify when overdue/ignored in notification shade. False if not requested or if isNagging=true."))
+                put("renotifyIntervalMinutes", intSchema("Minutes between overdue re-notifications (1..1440) when isRenotifyOverdue=true (e.g. 15, 30, 60). Use 0 for default (30)."))
                 put("subtasks", JSONObject().apply {
                     put("type", "ARRAY")
                     put("description", "Subtask titles, or empty array if none.")
@@ -121,7 +129,8 @@ class VigilAssistantEngine(private val context: Context) {
             put("required", JSONArray(listOf(
                 "title", "notes", "timingMode", "dueInMinutes", "dueIso",
                 "priority", "deliveryMode", "listName", "isStarred",
-                "recurrence", "recurrenceIntervalDays", "preRemindersCsv", "alarmVolumePercent", "subtasks",
+                "recurrence", "recurrenceIntervalDays", "preRemindersCsv", "alarmVolumePercent",
+                "isNagging", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "subtasks",
             )))
         }
 
@@ -148,6 +157,10 @@ class VigilAssistantEngine(private val context: Context) {
                 put("deliveryMode", enumSchema(listOf("STANDARD", "PERSISTENT", "FULL_SCREEN_ALARM"), "Alert delivery style (PERSISTENT = pinned/sticky notification)."))
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time."))
                 put("alarmVolumePercent", intSchema("Per-alarm volume 5..100 for update_task / create_task (soft=25, medium=55, loud=80, max=100)."))
+                put("isNagging", boolSchema("True to convert/set task as a nagging task (accelerating reminders); false for regular task."))
+                put("expirationIso", stringSchema("Expiration deadline date yyyy-MM-dd or yyyy-MM-dd'T'HH:mm for nagging task."))
+                put("isRenotifyOverdue", boolSchema("True to enable overdue re-notification on a regular task; false to disable."))
+                put("renotifyIntervalMinutes", intSchema("Minutes (1..1440) between overdue re-notifications on a regular task."))
                 put("recurrence", enumSchema(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY", "CUSTOM_DAYS"), "Recurrence pattern."))
                 put("isStarred", boolSchema("Whether the task is starred."))
                 put("completed", boolSchema("True to complete task, false to reopen."))
@@ -442,6 +455,116 @@ class VigilAssistantEngine(private val context: Context) {
             throw IllegalStateException("The AI returned an empty response. Please try again.")
         }
         return parseTurnJson(rawJson)
+    }
+
+    /**
+     * Uses the user's configured BYOK AI provider (Gemini or OpenAI-Compatible API) to classify
+     * installed apps as likely distractions vs productive/essential tools as a starting point
+     * for Focus Lock's Blocked/Allowed Apps picker.
+     */
+    suspend fun classifyDistractionApps(
+        apps: List<com.example.guard.InstalledAppInfo>,
+        onProgressText: (String) -> Unit = {},
+    ): Result<Set<String>> = withContext(Dispatchers.IO) {
+        if (apps.isEmpty()) return@withContext Result.success(emptySet())
+        val apiKey = GeminiApiKeyStore.getKey(context)
+            ?: return@withContext Result.failure(
+                IllegalStateException("Add your AI API key in Settings → Vigil AI & API Key to use AI detection.")
+            )
+        val provider = GeminiApiKeyStore.getProvider(context)
+        val allowedPackageSet = apps.map { it.packageName }.toSet()
+
+        val systemText = """
+            You help users pick distracting apps to block during a deep-focus study/work session on Android.
+            Given a list of installed apps (packageName and label), identify which ones are commonly
+            distracting (social media, short-form video, streaming/entertainment, casual or addictive games,
+            messaging apps primarily used for chatting rather than work, news feeds, shopping/browsing time sinks).
+            Do NOT flag essential utilities, phone/dialer, contacts, clocks, alarms, calculators, calendars,
+            notes, document editors, coding/study tools, educational apps, banking, maps/navigation, camera,
+            email/work tools, password managers, or health/fitness trackers.
+            Return ONLY package names from the provided list inside "distractionPackages".
+        """.trimIndent()
+
+        val appLines = apps.joinToString("\n") { "${it.packageName} | ${it.label}" }
+        val userPrompt = "Installed apps:\n$appLines"
+
+        try {
+            val rawJson = when (provider) {
+                AiProvider.GEMINI -> {
+                    val schema = JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("distractionPackages", JSONObject().apply {
+                                put("type", "ARRAY")
+                                put("items", stringSchema("Exact packageName of a distracting app from the input list."))
+                            })
+                        })
+                        put("required", JSONArray().put("distractionPackages"))
+                    }
+                    val parts = JSONArray().put(JSONObject().put("text", userPrompt))
+                    runAcrossGeminiModels(
+                        apiKey = apiKey,
+                        systemText = systemText,
+                        userParts = parts,
+                        maxOutputTokens = 2048,
+                        structuredSchema = schema,
+                        onProgressText = onProgressText,
+                    )
+                }
+                AiProvider.OPENAI_COMPATIBLE -> {
+                    val baseUrl = GeminiApiKeyStore.getCustomBaseUrl(context)
+                    val model = GeminiApiKeyStore.getCustomModel(context)
+                    if (baseUrl.isBlank() || model.isBlank()) {
+                        return@withContext Result.failure(
+                            IllegalStateException("Finish configuring your API URL and model in Settings → Vigil AI & API Key.")
+                        )
+                    }
+                    val messages = JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content",
+                            "$systemText\nReturn STRICT raw JSON only: {\"distractionPackages\": [\"pkg.name\", ...]}"))
+                        put(JSONObject().put("role", "user").put("content", userPrompt))
+                    }
+                    val payload = JSONObject().apply {
+                        put("model", model)
+                        put("messages", messages)
+                        put("temperature", 0.1)
+                        put("response_format", JSONObject().put("type", "json_object"))
+                    }
+                    val body = try {
+                        callOpenAiChat(baseUrl, apiKey, payload)
+                    } catch (e: GeminiApiException) {
+                        if (e.statusCode == 400 && "response_format" in e.message.lowercase(Locale.US)) {
+                            payload.remove("response_format")
+                            callOpenAiChat(baseUrl, apiKey, payload)
+                        } else {
+                            throw e
+                        }
+                    }
+                    lastSuccessfulGeminiModel = model
+                    extractOpenAiAssistantText(body)
+                }
+            }
+
+            val cleaned = rawJson.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val obj = JSONObject(cleaned)
+            val arr = obj.optJSONArray("distractionPackages") ?: JSONArray()
+            val detected = buildSet {
+                for (i in 0 until arr.length()) {
+                    val pkg = arr.optString(i).trim()
+                    if (pkg in allowedPackageSet) add(pkg)
+                }
+            }
+            Result.success(detected)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            VigilDiagnostics.warn(TAG, "AI distraction detection failed: ${e.message?.take(120)}")
+            Result.failure(Exception(formatAssistantError(e, "Couldn't analyze apps right now. Try again.")))
+        }
     }
 
     private suspend fun runOpenAiCompatibleTurn(
@@ -794,18 +917,20 @@ class VigilAssistantEngine(private val context: Context) {
             3. Set EVERY field on `createTasks` accurately:
                - "in N minutes / hours / N min from now": `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=N` (convert hours to minutes: 1h=60, 2h=120), `dueIso=""`.
                - Fixed clock time ("at 6pm", "tomorrow at 9:30"): `timingMode="EXACT_DATETIME"`, `dueInMinutes=0`, `dueIso="yyyy-MM-dd'T'HH:mm"`.
-               - Date-only ("any time today", "sometime today", "today", "tomorrow" with no clock time): `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE` (or `TOMORROW_DATE`).
-               - No day or time ("anytime", "whenever"): `timingMode="ANYTIME"`, `dueInMinutes=0`, `dueIso=""`.
+               - Date-only ("today", "tomorrow" with no clock time): `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE` (or `TOMORROW_DATE`).
+               - Nagging task ("nagging", "nag me", "accelerating", "study habit", "keep reminding me", "anytime/sometime today with reminders", "habit", "streak"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, and set `expirationIso` if a deadline is mentioned ("expires today/end of today" -> TODAY_DATE, "end of week" -> Sunday date yyyy-MM-dd, "end of month" -> last day of current month yyyy-MM-dd, else ""). Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
+               - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
                - Delivery words: "pin" / "pinning" / "pinned" / "sticky" → `PERSISTENT`; "alarm" / "ring" / "wake me" / urgent deadline → `FULL_SCREEN_ALARM`; otherwise `STANDARD`.
                - Alarm volume words: "soft/quiet/gentle" → `25`, "medium/normal" → `55`, "loud" → `80`, "max/full" → `100`, explicit percent → that number (`5..100`), otherwise `0` (default 60%).
             4. Examples:
-               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `alarmVolumePercent=0`.
+               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
                - "Wake me up tomorrow at 7am with a soft 30% alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `deliveryMode="FULL_SCREEN_ALARM"`, `alarmVolumePercent=30`.
-               - "Add a test task for any time today" → `title="Test task"`, `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE`, `priority="MEDIUM"`, `deliveryMode="STANDARD"`, `alarmVolumePercent=0`.
+               - "Add a nagging task to study expiring at the end of today" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `isNagging=true`, `expirationIso=TODAY_DATE`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="STANDARD"`.
+               - "Pin a task to pay rent at 6pm and re-notify me every 20 minutes if overdue" → `title="Pay rent"`, `timingMode="EXACT_DATETIME"`, `dueIso=TODAY_DATE+"T18:00"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `isRenotifyOverdue=true`, `renotifyIntervalMinutes=20`.
                - "Start a 10 min focus called Study with 200 steps challenge" → `actions`: `[{type:"start_focus", durationMinutes:10, label:"Study", challengeType:"WALK_STEPS", stepTarget:200, summary:"Start 10m focus · 200 steps"}]`.
                - "Start a 15 min focus with a random not so hard challenge" → `actions`: `[{type:"start_focus", durationMinutes:15, randomChallenge:true, challengeDifficulty:"EASY", summary:"Start 15m focus · Random easy challenge"}]`.
             5. Put non-create actions (`update_task`, `complete_task`, `reschedule_task`, `snooze_task`, `delete_task`, `clear_completed`, `create_list`, `update_setting`, `start_focus`) inside `actions`. Never invent task IDs.
-            6. On `update_task`, you can adjust an existing alarm's volume with `alarmVolumePercent` (5..100).
+            6. On `update_task`, you can adjust `alarmVolumePercent` (5..100), toggle/convert `isNagging` and `expirationIso`, or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
             7. On `start_focus`, if the user asks for a random/surprise challenge set `randomChallenge=true` and `challengeDifficulty` (`EASY`, `MEDIUM`, or `HARD`) — let the app pick randomly instead of claiming you picked a specific one before it runs.
             8. For destructive actions (`delete_task`, `clear_completed`), emit them in `actions` — the app asks the user to confirm before running.
             9. Attached images/screenshots: extract titles, dates, times, notes, and subtasks into `createTasks`.
@@ -839,7 +964,8 @@ class VigilAssistantEngine(private val context: Context) {
             - defaultPreReminders: comma-separated minutes, e.g. "30,15,5"
 
             VIGIL HELP FACTS:
-            - Tasks screen has collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Anytime, Completed), quick filters (All, High Priority, Starred), search, sort, and custom Lists.
+            - Tasks screen has collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Nagging Tasks, Completed), quick filters (All, High Priority, Starred), search, sort, and custom Lists.
+            - Anytime tasks were replaced by Nagging Tasks (built-in accelerating curve: ~4.5h morning, ~2.5h afternoon, ~1.5h evening, ~45m night, optional expiration deadline, and 3:00 AM night-owl streak reset). Regular tasks support optional Re-notify When Overdue with a custom minute interval.
             - Focus Lock has two modes: Full Phone Lockdown and Block Selected Apps (Digital Wellbeing-style shield over blocked apps while Home, Phone, and unlocked apps stay usable).
             - Completion chimes live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
             - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used.
@@ -897,7 +1023,7 @@ class VigilAssistantEngine(private val context: Context) {
                     val dueStr = t.dueTimeMillis?.let {
                         if (t.hasExactTime) taskDateFmt.format(Date(it))
                         else SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(it))
-                    } ?: "anytime"
+                    } ?: if (t.isNagging) "nagging" else "unscheduled"
                     val status = if (t.isCompleted) "DONE" else "OPEN"
                     val star = if (t.isStarred) " ★" else ""
                     val listName = listNames[t.listId] ?: "Inbox"
@@ -907,6 +1033,13 @@ class VigilAssistantEngine(private val context: Context) {
                     } else ""
                     append("  [id=${t.id}] $status$star \"${t.title}\" | due=$dueStr | prio=${t.priority.name} | mode=${t.deliveryMode.name}")
                     if (t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) append(" | vol=${t.alarmVolumePercent}%")
+                    if (t.isNagging) {
+                        append(" | NAGGING")
+                        t.expirationTimeMillis?.let { append(" exp=${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(it))}") }
+                        if (t.streakCount > 0) append(" streak=${t.streakCount}")
+                    } else if (t.isRenotifyOverdue) {
+                        append(" | renotify=${t.renotifyIntervalMinutes}m")
+                    }
                     append(" | list=$listName")
                     if (t.recurrence != RecurrenceType.NONE) append(" | rec=${t.recurrence.name}")
                     if (notesSnippet.isNotEmpty()) append(" | notes=$notesSnippet")
@@ -961,9 +1094,13 @@ class VigilAssistantEngine(private val context: Context) {
 
     private fun parseCreateTask(obj: JSONObject): AssistantAction.CreateTask? {
         val title = obj.optNonNullString("title") ?: return null
-        val timingMode = obj.optNonNullString("timingMode")?.uppercase(Locale.US) ?: "ANYTIME"
+        val timingMode = obj.optNonNullString("timingMode")?.uppercase(Locale.US) ?: "DATE_ONLY"
         val rawDueInMin = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
         val rawDueIso = obj.optNonNullString("dueIso")
+        val isNagging = obj.optBoolean("isNagging", false) || timingMode == "NAGGING"
+        val expirationIso = obj.optNonNullString("expirationIso")
+        val isRenotifyOverdue = !isNagging && obj.optBoolean("isRenotifyOverdue", false)
+        val renotifyIntervalMinutes = (obj.optPositiveInt("renotifyIntervalMinutes") ?: 30).coerceIn(1, 1440)
 
         val dueInMinutes: Int?
         val dueIso: String?
@@ -982,6 +1119,11 @@ class VigilAssistantEngine(private val context: Context) {
             "DATE_ONLY" -> {
                 dueInMinutes = null
                 dueIso = rawDueIso
+                hasExactTime = false
+            }
+            "NAGGING" -> {
+                dueInMinutes = null
+                dueIso = null
                 hasExactTime = false
             }
             else -> {
@@ -1017,7 +1159,7 @@ class VigilAssistantEngine(private val context: Context) {
         val alarmVol = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100)
         VigilDiagnostics.log(
             "Assistant",
-            "createTasks[] mode=$timingMode dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} exact=$hasExactTime prio=${prio.name} delivery=${delivery?.name ?: "default"} vol=${alarmVol ?: "default"}",
+            "createTasks[] mode=$timingMode nag=$isNagging exp=${expirationIso ?: "none"} renotify=$isRenotifyOverdue/${renotifyIntervalMinutes}m dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} prio=${prio.name} delivery=${delivery?.name ?: "default"} vol=${alarmVol ?: "default"}",
         )
         return AssistantAction.CreateTask(
             title = title,
@@ -1034,6 +1176,10 @@ class VigilAssistantEngine(private val context: Context) {
             isStarred = obj.optBoolean("isStarred", false),
             subtasks = subs,
             alarmVolumePercent = alarmVol,
+            isNagging = isNagging,
+            expirationIso = expirationIso,
+            isRenotifyOverdue = isRenotifyOverdue,
+            renotifyIntervalMinutes = renotifyIntervalMinutes,
             summary = "Add \"$title\"",
         )
     }
@@ -1104,6 +1250,10 @@ class VigilAssistantEngine(private val context: Context) {
                     isStarred = obj.optBoolean("isStarred", false),
                     subtasks = subs,
                     alarmVolumePercent = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100),
+                    isNagging = obj.optBoolean("isNagging", false),
+                    expirationIso = obj.optNonNullString("expirationIso"),
+                    isRenotifyOverdue = !obj.optBoolean("isNagging", false) && obj.optBoolean("isRenotifyOverdue", false),
+                    renotifyIntervalMinutes = (obj.optPositiveInt("renotifyIntervalMinutes") ?: 30).coerceIn(1, 1440),
                     summary = summary.ifBlank { "Add \"$title\"" },
                 )
             }
@@ -1144,6 +1294,10 @@ class VigilAssistantEngine(private val context: Context) {
                     },
                     isStarred = if (obj.has("isStarred") && !obj.isNull("isStarred")) obj.optBoolean("isStarred") else null,
                     alarmVolumePercent = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100),
+                    isNagging = if (obj.has("isNagging") && !obj.isNull("isNagging")) obj.optBoolean("isNagging") else null,
+                    expirationIso = obj.optNonNullString("expirationIso"),
+                    isRenotifyOverdue = if (obj.has("isRenotifyOverdue") && !obj.isNull("isRenotifyOverdue")) obj.optBoolean("isRenotifyOverdue") else null,
+                    renotifyIntervalMinutes = obj.optPositiveInt("renotifyIntervalMinutes")?.coerceIn(1, 1440),
                     summary = summary,
                 )
             }

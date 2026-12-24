@@ -36,7 +36,6 @@ object InstalledAppsHelper {
         "com.android.chrome",
         "com.spotify.music",
         "com.tiktok.lite",
-        "com.snapchat.android",
     )
 
     fun loadLaunchableApps(context: Context): List<InstalledAppInfo> {
@@ -86,12 +85,25 @@ object InstalledAppsHelper {
     }
 
     private fun isLikelyDistraction(pkg: String, label: String): Boolean {
+        if (pkg in SYSTEM_GAME_HELPERS) return false
         if (pkg in commonDistractionPackages) return true
         val lower = "$pkg $label".lowercase()
         return listOf(
             "instagram", "tiktok", "youtube", "reddit", "twitter", "snapchat",
             "facebook", "discord", "twitch", "netflix", "threads", "pinterest",
-            "chrome", "browser", "game", "telegram", "whatsapp",
-        ).any { lower.contains(it) }
+            "chrome", "browser", "telegram", "whatsapp",
+        ).any { lower.contains(it) } ||
+            (lower.contains("game") && !lower.contains("play games") && !lower.contains("game booster") && !lower.contains("game tools") && !lower.contains("game space"))
     }
+
+    private val SYSTEM_GAME_HELPERS = setOf(
+        "com.samsung.android.game.gametools",
+        "com.samsung.android.game.gos",
+        "com.miui.gamebooster",
+        "com.xiaomi.joyose",
+        "com.oneplus.gamespace",
+        "com.oplus.games",
+        "com.coloros.gamespace",
+        "com.google.android.play.games",
+    )
 }

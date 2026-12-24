@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
@@ -50,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -71,6 +73,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.SmartList
@@ -94,7 +100,7 @@ private enum class TaskFlapKey {
     TODAY,
     TOMORROW,
     UPCOMING,
-    ANYTIME,
+    NAGGING,
     COMPLETED,
 }
 
@@ -129,6 +135,8 @@ fun TasksScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val activeNotifiedTaskIds by VigilNotificationHelper.activeNotifiedTaskIds.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     // Default flap expansion state inspired by Todoist Upcoming / Things 3
     val flapExpanded = remember {
@@ -137,15 +145,28 @@ fun TasksScreen(
             TaskFlapKey.TODAY to true,
             TaskFlapKey.TOMORROW to true,
             TaskFlapKey.UPCOMING to false,
-            TaskFlapKey.ANYTIME to false,
+            TaskFlapKey.NAGGING to true,
             TaskFlapKey.COMPLETED to false,
         )
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        VigilNotificationHelper.refreshActiveNotifications(context)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                now = System.currentTimeMillis()
+                VigilNotificationHelper.refreshActiveNotifications(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000L)
             now = System.currentTimeMillis()
+            VigilNotificationHelper.refreshActiveNotifications(context)
         }
     }
 
@@ -225,40 +246,45 @@ fun TasksScreen(
         }
     }
 
+    val startOfToday = remember(now) { TimeFormatters.startOfTodayMillis(now) }
     val endOfToday = remember(now) { TimeFormatters.endOfTodayMillis(now) }
     val endOfTomorrow = remember(now) { TimeFormatters.endOfTomorrowMillis(now) }
 
-    val overdueTasks = remember(filteredAll, now) {
-        filteredAll.filter { !it.task.isCompleted && (it.task.effectiveTriggerMillis ?: Long.MAX_VALUE) < now }
-    }
-    val todayTasks = remember(filteredAll, now, endOfToday) {
+    val overdueTasks = remember(filteredAll, now, startOfToday, endOfToday, activeNotifiedTaskIds) {
         filteredAll.filter {
             val trig = it.task.effectiveTriggerMillis
-            !it.task.isCompleted && trig != null && trig in now..endOfToday
+            val isNotifiedToday = it.task.id in activeNotifiedTaskIds && trig != null && trig in startOfToday..endOfToday
+            !it.task.isCompleted && !it.task.isNagging && trig != null && trig < now && !isNotifiedToday
+        }
+    }
+    val todayTasks = remember(filteredAll, now, startOfToday, endOfToday, activeNotifiedTaskIds) {
+        filteredAll.filter {
+            val trig = it.task.effectiveTriggerMillis
+            val isNotifiedToday = it.task.id in activeNotifiedTaskIds && trig != null && trig in startOfToday..endOfToday
+            !it.task.isCompleted && !it.task.isNagging && (trig == null || trig in now..endOfToday || isNotifiedToday)
         }
     }
     val tomorrowTasks = remember(filteredAll, endOfToday, endOfTomorrow) {
         filteredAll.filter {
             val trig = it.task.effectiveTriggerMillis
-            !it.task.isCompleted && trig != null && trig > endOfToday && trig <= endOfTomorrow
+            !it.task.isCompleted && !it.task.isNagging && trig != null && trig > endOfToday && trig <= endOfTomorrow
         }
     }
     val upcomingTasks = remember(filteredAll, endOfTomorrow) {
         filteredAll.filter {
             val trig = it.task.effectiveTriggerMillis
-            !it.task.isCompleted && trig != null && trig > endOfTomorrow
+            !it.task.isCompleted && !it.task.isNagging && trig != null && trig > endOfTomorrow
         }
     }
-    val anytimeTasks = remember(filteredAll) {
-        filteredAll.filter { !it.task.isCompleted && it.task.effectiveTriggerMillis == null }
+    val naggingTasks = remember(filteredAll) {
+        filteredAll.filter { !it.task.isCompleted && it.task.isNagging }
     }
     val completedTasks = remember(filteredAll) {
         filteredAll.filter { it.task.isCompleted }
     }
 
-    // If user only has Anytime tasks (no scheduled ones), auto-expand Anytime so page never feels blank
     val hasScheduledActive = overdueTasks.isNotEmpty() || todayTasks.isNotEmpty() ||
-        tomorrowTasks.isNotEmpty() || upcomingTasks.isNotEmpty()
+        tomorrowTasks.isNotEmpty() || upcomingTasks.isNotEmpty() || naggingTasks.isNotEmpty()
     val forceExpandForSearch = searchQuery.isNotBlank()
 
     val highPriorityCount = remember(allTasks) {
@@ -471,7 +497,8 @@ fun TasksScreen(
             } else {
                 // 1. OVERDUE Flap (always red accent for instant danger hierarchy)
                 if (overdueTasks.isNotEmpty()) {
-                    val expanded = forceExpandForSearch || (flapExpanded[TaskFlapKey.OVERDUE] ?: true)
+                    val hasNotified = overdueTasks.any { it.task.id in activeNotifiedTaskIds }
+                    val expanded = forceExpandForSearch || hasNotified || (flapExpanded[TaskFlapKey.OVERDUE] ?: true)
                     item(key = "flap_overdue") {
                         CollapsibleSectionFlap(
                             title = "Overdue",
@@ -491,6 +518,7 @@ fun TasksScreen(
                                 item = details,
                                 list = listsById[details.task.listId],
                                 isSelected = selectedTaskId == details.task.id,
+                                isNotified = details.task.id in activeNotifiedTaskIds,
                                 onClick = { onTaskClick(details.task.id) },
                                 onToggleComplete = { onToggleComplete(details.task) },
                                 onToggleStar = { onToggleStar(details.task) },
@@ -502,7 +530,8 @@ fun TasksScreen(
 
                 // 2. TODAY Flap
                 if (todayTasks.isNotEmpty()) {
-                    val expanded = forceExpandForSearch || (flapExpanded[TaskFlapKey.TODAY] ?: true)
+                    val hasNotified = todayTasks.any { it.task.id in activeNotifiedTaskIds }
+                    val expanded = forceExpandForSearch || hasNotified || (flapExpanded[TaskFlapKey.TODAY] ?: true)
                     item(key = "flap_today") {
                         CollapsibleSectionFlap(
                             title = "Today",
@@ -522,6 +551,7 @@ fun TasksScreen(
                                 item = details,
                                 list = listsById[details.task.listId],
                                 isSelected = selectedTaskId == details.task.id,
+                                isNotified = details.task.id in activeNotifiedTaskIds,
                                 onClick = { onTaskClick(details.task.id) },
                                 onToggleComplete = { onToggleComplete(details.task) },
                                 onToggleStar = { onToggleStar(details.task) },
@@ -553,6 +583,7 @@ fun TasksScreen(
                                 item = details,
                                 list = listsById[details.task.listId],
                                 isSelected = selectedTaskId == details.task.id,
+                                isNotified = details.task.id in activeNotifiedTaskIds,
                                 onClick = { onTaskClick(details.task.id) },
                                 onToggleComplete = { onToggleComplete(details.task) },
                                 onToggleStar = { onToggleStar(details.task) },
@@ -584,6 +615,7 @@ fun TasksScreen(
                                 item = details,
                                 list = listsById[details.task.listId],
                                 isSelected = selectedTaskId == details.task.id,
+                                isNotified = details.task.id in activeNotifiedTaskIds,
                                 onClick = { onTaskClick(details.task.id) },
                                 onToggleComplete = { onToggleComplete(details.task) },
                                 onToggleStar = { onToggleStar(details.task) },
@@ -593,28 +625,30 @@ fun TasksScreen(
                     }
                 }
 
-                // 5. ANYTIME (No Date) Flap
-                if (anytimeTasks.isNotEmpty()) {
-                    val expanded = forceExpandForSearch || !hasScheduledActive || (flapExpanded[TaskFlapKey.ANYTIME] ?: false)
-                    item(key = "flap_anytime") {
+                // 5. NAGGING TASKS Flap
+                if (naggingTasks.isNotEmpty()) {
+                    val hasNotified = naggingTasks.any { it.task.id in activeNotifiedTaskIds }
+                    val expanded = forceExpandForSearch || hasNotified || (flapExpanded[TaskFlapKey.NAGGING] ?: true)
+                    item(key = "flap_nagging") {
                         CollapsibleSectionFlap(
-                            title = "Anytime",
-                            subtitle = "No due date",
-                            count = anytimeTasks.size,
-                            urgentCount = anytimeTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
-                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
-                            icon = Icons.Rounded.Inbox,
+                            title = "Nagging Tasks",
+                            subtitle = "Accelerating reminders",
+                            count = naggingTasks.size,
+                            urgentCount = naggingTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
+                            accent = MaterialTheme.colorScheme.error,
+                            icon = Icons.Rounded.NotificationsActive,
                             expanded = expanded,
-                            onToggle = { flapExpanded[TaskFlapKey.ANYTIME] = !expanded },
-                            testTag = "flap_anytime",
+                            onToggle = { flapExpanded[TaskFlapKey.NAGGING] = !expanded },
+                            testTag = "flap_nagging",
                         )
                     }
                     if (expanded) {
-                        items(anytimeTasks, key = { "an_${it.task.id}" }) { details ->
+                        items(naggingTasks, key = { "nag_${it.task.id}" }) { details ->
                             TaskCard(
                                 item = details,
                                 list = listsById[details.task.listId],
                                 isSelected = selectedTaskId == details.task.id,
+                                isNotified = details.task.id in activeNotifiedTaskIds,
                                 onClick = { onTaskClick(details.task.id) },
                                 onToggleComplete = { onToggleComplete(details.task) },
                                 onToggleStar = { onToggleStar(details.task) },

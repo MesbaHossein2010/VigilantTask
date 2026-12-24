@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [TaskListEntity::class, TaskEntity::class, SubtaskEntity::class],
-    version = 2,
+    version = 4,
     exportSchema = false,
 )
 abstract class VigilDatabase : RoomDatabase() {
@@ -28,6 +28,23 @@ abstract class VigilDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN isNagging INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN naggingMode TEXT NOT NULL DEFAULT 'ACCELERATING'")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN expirationTimeMillis INTEGER")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN streakCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN lastStreakDateKey TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN isRenotifyOverdue INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN renotifyIntervalMinutes INTEGER NOT NULL DEFAULT 30")
+            }
+        }
+
         fun getInstance(context: Context): VigilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -35,7 +52,7 @@ abstract class VigilDatabase : RoomDatabase() {
                     VigilDatabase::class.java,
                     "vigil_tasks.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

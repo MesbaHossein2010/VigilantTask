@@ -26,6 +26,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     VigilNotificationHelper.ACTION_DISMISS -> {
                         if (notifId != 0) nm.cancel(notifId)
                         AlarmRingingService.stop(context)
+                        VigilNotificationHelper.refreshActiveNotifications(context)
+                        com.example.widget.WidgetUpdater.updateAllWidgets(context)
                         AlarmAudioPlayer.playCompletionChimeIfEnabled(context, app.settingsRepository)
                     }
                     VigilNotificationHelper.ACTION_DONE -> {
@@ -34,6 +36,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         if (!isTest && taskId > 0L) {
                             app.repository.completeTask(taskId, completed = true)
                             VigilNotificationHelper.cancelTaskNotifications(context, taskId)
+                        } else {
+                            VigilNotificationHelper.refreshActiveNotifications(context)
                         }
                         AlarmAudioPlayer.playCompletionChimeIfEnabled(context, app.settingsRepository)
                     }
@@ -42,12 +46,18 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         if (notifId != 0) nm.cancel(notifId)
                         if (!isTest && taskId > 0L) {
                             app.repository.snoozeTaskByMinutes(taskId, snoozeMinutes)
+                        } else {
+                            VigilNotificationHelper.refreshActiveNotifications(context)
                         }
                     }
                     VigilNotificationHelper.ACTION_REPOST_CHECK -> {
                         if (taskId <= 0L) return@launch
                         val settings = app.settingsRepository.getSettings()
-                        if (!settings.repostOnSwipe) return@launch
+                        if (!settings.repostOnSwipe) {
+                            VigilNotificationHelper.refreshActiveNotifications(context)
+                            com.example.widget.WidgetUpdater.updateAllWidgets(context)
+                            return@launch
+                        }
                         delay(450L)
                         val task = app.dao.getTaskById(taskId) ?: return@launch
                         if (!task.isCompleted) {

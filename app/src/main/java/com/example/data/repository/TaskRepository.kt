@@ -85,12 +85,36 @@ class TaskRepository(
         val task = details.task
         val now = System.currentTimeMillis()
 
+        val todayKey = com.example.util.TimeFormatters.nightOwlDateKey(now)
+        val isStreaky = task.isNagging || task.recurrence != RecurrenceType.NONE
+        val newStreak = if (completed) {
+            if (isStreaky && task.lastStreakDateKey != todayKey) {
+                task.streakCount + 1
+            } else {
+                task.streakCount.coerceAtLeast(if (isStreaky) 1 else 0)
+            }
+        } else {
+            task.streakCount
+        }
+        val streakDate = if (completed && isStreaky) todayKey else task.lastStreakDateKey
+
         dao.setTaskCompleted(
             taskId = taskId,
             completed = completed,
             completedAt = if (completed) now else null,
             now = now,
         )
+        if (isStreaky) {
+            dao.updateTask(
+                task.copy(
+                    isCompleted = completed,
+                    completedAt = if (completed) now else null,
+                    streakCount = newStreak,
+                    lastStreakDateKey = streakDate,
+                    updatedAt = now,
+                )
+            )
+        }
 
         var nextOccurrenceId: Long? = null
         if (completed) {

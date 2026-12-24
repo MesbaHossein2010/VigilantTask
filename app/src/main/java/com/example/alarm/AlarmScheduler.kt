@@ -23,10 +23,37 @@ object AlarmScheduler {
 
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val now = System.currentTimeMillis()
-        val trigger = task.effectiveTriggerMillis ?: return
 
-        // If target expiration date without exact time and not snoozed, do not schedule intrusive alarms
-        if (!task.hasExactTime && task.snoozedUntilMillis == null) return
+        // If task has expired, do not schedule anything further
+        val expiration = task.expirationTimeMillis
+        if (expiration != null && now >= expiration) {
+            return
+        }
+
+        val baseTrigger = task.effectiveTriggerMillis
+        val trigger = when {
+            task.isNagging -> {
+                if (baseTrigger != null && baseTrigger > now) {
+                    baseTrigger
+                } else {
+                    now + com.example.util.TimeFormatters.computeAcceleratingNagIntervalMillis(now)
+                }
+            }
+            baseTrigger == null -> return
+            task.isRenotifyOverdue && baseTrigger <= now -> {
+                val safeMinutes = task.renotifyIntervalMinutes.coerceIn(1, 1440)
+                now + (safeMinutes.toLong() * 60_000L)
+            }
+            else -> baseTrigger
+        }
+
+        if (expiration != null && trigger > expiration) {
+            return // Next trigger would fall past expiration deadline
+        }
+
+        // For regular non-nagging, non-renotifying date-only tasks without snooze, skip intrusive alarms
+        val isOverdueRenotify = task.isRenotifyOverdue && baseTrigger != null && baseTrigger <= now
+        if (!task.hasExactTime && task.snoozedUntilMillis == null && !task.isNagging && !isOverdueRenotify) return
 
         // Schedule main due/snoozed alarm if in the future
         if (trigger > now) {

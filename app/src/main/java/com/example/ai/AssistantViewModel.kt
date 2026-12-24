@@ -11,6 +11,7 @@ import com.example.data.local.AlarmSettings
 import com.example.data.local.AppPalette
 import com.example.data.local.DeliveryMode
 import com.example.data.local.DismissMode
+import com.example.data.local.RecurrenceType
 import com.example.data.local.SubtaskEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskListEntity
@@ -529,29 +530,40 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             .joinToString(",")
                     } else ""
                     val resolvedVol = (action.alarmVolumePercent ?: 60).coerceIn(5, 100)
+                    val expMillis = action.expirationIso?.let { iso ->
+                        val parsed = resolveSchedule(dueInMinutes = null, dueIso = iso, hasExactTime = iso.contains("T") || iso.contains(":")).first
+                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) TimeFormatters.endOfTodayMillis(parsed) else parsed
+                    }
+                    val effectiveRenotify = !action.isNagging && action.isRenotifyOverdue
+                    val effectiveRenotifyMins = action.renotifyIntervalMinutes.coerceIn(1, 1440)
                     val entity = TaskEntity(
                         listId = listId,
                         title = action.title,
                         notes = action.notes,
                         priorityLevel = action.priority.level,
                         isStarred = action.isStarred,
-                        dueTimeMillis = dueMillis,
-                        hasExactTime = if (dueMillis != null) resolvedExact else false,
+                        dueTimeMillis = if (action.isNagging) null else dueMillis,
+                        hasExactTime = if (action.isNagging || dueMillis == null) false else resolvedExact,
                         deliveryModeName = delivery.name,
-                        preRemindersCsv = preCsv,
+                        preRemindersCsv = if (action.isNagging) "" else preCsv,
                         soundKey = soundKey,
                         alarmVolumePercent = resolvedVol,
-                        recurrenceName = action.recurrence.name,
+                        recurrenceName = if (action.isNagging) RecurrenceType.NONE.name else action.recurrence.name,
                         recurrenceIntervalDays = action.recurrenceIntervalDays,
+                        isNagging = action.isNagging,
+                        expirationTimeMillis = if (action.isNagging) expMillis else null,
+                        isRenotifyOverdue = effectiveRenotify,
+                        renotifyIntervalMinutes = effectiveRenotifyMins,
                     )
                     val subs = action.subtasks.mapIndexed { idx, title ->
                         SubtaskEntity(taskId = 0L, title = title, sortOrder = idx)
                     }
                     repository.saveTask(entity, subs)
-                    val whenLabel = if (dueMillis != null) {
-                        TimeFormatters.formatDueSummary(dueMillis, resolvedExact)
-                    } else {
-                        "Anytime"
+                    val whenLabel = when {
+                        action.isNagging && expMillis != null -> "Nagging until ${TimeFormatters.formatDateLabel(expMillis)}"
+                        action.isNagging -> "Nagging"
+                        dueMillis != null -> TimeFormatters.formatDueSummary(dueMillis, resolvedExact)
+                        else -> "Scheduled"
                     }
                     val prioLabel = action.priority.name.lowercase().replaceFirstChar { it.uppercase() }
                     val deliveryLabel = when (delivery) {
@@ -559,8 +571,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
                         DeliveryMode.STANDARD -> "Standard"
                     }
+                    val renotifySuffix = if (effectiveRenotify) " · Re-notify ${TimeFormatters.formatIntervalCompact(effectiveRenotifyMins)}" else ""
                     AppliedActionBadge(
-                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel",
+                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel$renotifySuffix",
                         succeeded = true,
                     )
                 }
@@ -581,6 +594,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                         else -> old.dueTimeMillis to old.hasExactTime
                     }
+                    val newExpMillis = action.expirationIso?.let { iso ->
+                        val parsed = resolveSchedule(dueInMinutes = null, dueIso = iso, hasExactTime = iso.contains("T") || iso.contains(":")).first
+                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) TimeFormatters.endOfTodayMillis(parsed) else parsed
+                    }
+                    val nextNagging = action.isNagging ?: old.isNagging
+                    val nextRenotify = if (nextNagging) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
+                    val nextRenotifyMins = (action.renotifyIntervalMinutes ?: old.renotifyIntervalMinutes).coerceIn(1, 1440)
                     val updated = old.copy(
                         listId = newListId,
                         title = action.title ?: old.title,
@@ -594,10 +614,23 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         alarmVolumePercent = action.alarmVolumePercent?.coerceIn(5, 100) ?: old.alarmVolumePercent,
                         recurrenceName = action.recurrence?.name ?: old.recurrenceName,
                         isStarred = action.isStarred ?: old.isStarred,
+                        isNagging = nextNagging,
+                        expirationTimeMillis = if (nextNagging) (newExpMillis ?: old.expirationTimeMillis) else null,
+                        isRenotifyOverdue = nextRenotify,
+                        renotifyIntervalMinutes = nextRenotifyMins,
                     )
                     repository.saveTask(updated, existing.subtasks)
-                    val volSuffix = if (action.alarmVolumePercent != null) " · ${updated.alarmVolumePercent}% vol" else ""
-                    AppliedActionBadge(label = "Updated: ${updated.title}$volSuffix", succeeded = true)
+                    val extras = buildList {
+                        if (action.alarmVolumePercent != null) add("${updated.alarmVolumePercent}% vol")
+                        if (action.isNagging != null) add(if (updated.isNagging) "Nagging" else "Regular")
+                        if (action.isRenotifyOverdue == true || (updated.isRenotifyOverdue && action.renotifyIntervalMinutes != null)) {
+                            add("Re-notify ${TimeFormatters.formatIntervalCompact(updated.renotifyIntervalMinutes)}")
+                        } else if (action.isRenotifyOverdue == false) {
+                            add("Re-notify off")
+                        }
+                    }.joinToString(" · ")
+                    val suffix = if (extras.isNotEmpty()) " · $extras" else ""
+                    AppliedActionBadge(label = "Updated: ${updated.title}$suffix", succeeded = true)
                 }
 
                 is AssistantAction.CompleteTask -> {

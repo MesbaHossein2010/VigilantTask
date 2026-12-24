@@ -8,6 +8,7 @@ import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.example.R
 import com.example.VigilApplication
+import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.DeliveryMode
 import com.example.data.local.SubtaskEntity
 import com.example.data.local.TaskEntity
@@ -49,6 +50,7 @@ private class TodayWidgetViewsFactory(
     private var config: WidgetConfig = WidgetConfig(appWidgetId)
     private var palette: ResolvedWidgetPalette? = null
     private var sizeTier: WidgetSizeTier = WidgetSizeTier.STANDARD
+    private var activeNotifiedIds: Set<Long> = emptySet()
 
     override fun onCreate() {}
 
@@ -64,9 +66,11 @@ private class TodayWidgetViewsFactory(
         }
 
         val now = System.currentTimeMillis()
+        val startOfToday = TimeFormatters.startOfTodayMillis(now)
         val endOfToday = TimeFormatters.endOfTodayMillis(now)
         val endOfTomorrow = TimeFormatters.endOfTomorrowMillis(now)
         val p = palette ?: WidgetPaletteResolver.resolve(context, config)
+        activeNotifiedIds = VigilNotificationHelper.getActiveNotifiedTaskIds(context)
 
         val activeTasks = app.dao.getActiveTasksBlocking().filter { t ->
             val listMatch = config.selectedListIds.isEmpty() || config.selectedListIds.contains(t.listId)
@@ -76,26 +80,28 @@ private class TodayWidgetViewsFactory(
 
         val overdue = activeTasks.filter {
             val trig = it.effectiveTriggerMillis
-            !it.isCompleted && trig != null && trig < now
+            val isNotifiedToday = it.id in activeNotifiedIds && trig != null && trig in startOfToday..endOfToday
+            !it.isCompleted && !it.isNagging && trig != null && trig < now && !isNotifiedToday
         }.sortedBy { it.effectiveTriggerMillis ?: 0L }
 
         val today = activeTasks.filter {
             val trig = it.effectiveTriggerMillis
-            !it.isCompleted && trig != null && trig in now..endOfToday
-        }.sortedBy { it.effectiveTriggerMillis ?: 0L }
+            val isNotifiedToday = it.id in activeNotifiedIds && trig != null && trig in startOfToday..endOfToday
+            !it.isCompleted && !it.isNagging && (trig == null || trig in now..endOfToday || isNotifiedToday)
+        }.sortedBy { it.effectiveTriggerMillis ?: Long.MAX_VALUE }
 
         val tomorrow = activeTasks.filter {
             val trig = it.effectiveTriggerMillis
-            !it.isCompleted && trig != null && trig > endOfToday && trig <= endOfTomorrow
+            !it.isCompleted && !it.isNagging && trig != null && trig > endOfToday && trig <= endOfTomorrow
         }.sortedBy { it.effectiveTriggerMillis ?: 0L }
 
         val upcoming = activeTasks.filter {
             val trig = it.effectiveTriggerMillis
-            !it.isCompleted && trig != null && trig > endOfTomorrow
+            !it.isCompleted && !it.isNagging && trig != null && trig > endOfTomorrow
         }.sortedBy { it.effectiveTriggerMillis ?: 0L }
 
-        val anytime = activeTasks.filter {
-            !it.isCompleted && it.effectiveTriggerMillis == null
+        val nagging = activeTasks.filter {
+            !it.isCompleted && it.isNagging
         }.sortedByDescending { it.priorityLevel }
 
         val builtItems = mutableListOf<WidgetListItem>()
@@ -116,9 +122,9 @@ private class TodayWidgetViewsFactory(
             builtItems.add(WidgetListItem.FlapHeader("UPCOMING", upcoming.size, isOverdue = false, accentColor = p.textSecondary))
             upcoming.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
         }
-        if (anytime.isNotEmpty()) {
-            builtItems.add(WidgetListItem.FlapHeader("ANYTIME", anytime.size, isOverdue = false, accentColor = p.textSecondary))
-            anytime.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
+        if (nagging.isNotEmpty()) {
+            builtItems.add(WidgetListItem.FlapHeader("NAGGING", nagging.size, isOverdue = false, accentColor = p.critical))
+            nagging.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
         }
 
         items = builtItems.take(35)
@@ -211,6 +217,9 @@ private class TodayWidgetViewsFactory(
                         views.setViewVisibility(R.id.widget_item_extra, View.GONE)
 
                         val parts = mutableListOf<String>()
+                        if (task.id in activeNotifiedIds) {
+                            parts.add(if (task.deliveryMode == DeliveryMode.PERSISTENT) "Pinned" else "Notified")
+                        }
                         if (task.effectiveTriggerMillis != null) {
                             parts.add(TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis))
                         }
@@ -240,11 +249,18 @@ private class TodayWidgetViewsFactory(
                         }
 
                         val metaParts = mutableListOf<String>()
-                        if (task.effectiveTriggerMillis != null) {
+                        if (task.id in activeNotifiedIds) {
+                            metaParts.add(if (task.deliveryMode == DeliveryMode.PERSISTENT) "Pinned in shade" else "In notifications")
+                        }
+                        if (task.isNagging) {
+                            metaParts.add("Accelerating reminders")
+                            if (task.streakCount > 0) metaParts.add("${task.streakCount}-day streak")
+                        } else if (task.effectiveTriggerMillis != null) {
                             metaParts.add(TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis))
                             metaParts.add(TimeFormatters.formatCountdown(task.effectiveTriggerMillis!!))
+                            if (task.isRenotifyOverdue) metaParts.add("Re-notify ${TimeFormatters.formatIntervalCompact(task.renotifyIntervalMinutes)}")
                         } else {
-                            metaParts.add("No due date")
+                            metaParts.add("Scheduled")
                         }
                         if (config.showSubtaskCount && subs.isNotEmpty()) {
                             metaParts.add("${subs.count { it.isCompleted }}/${subs.size} subtasks")
