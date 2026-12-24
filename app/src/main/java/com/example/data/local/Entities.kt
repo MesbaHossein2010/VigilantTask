@@ -60,6 +60,8 @@ data class TaskEntity(
     val isNagging: Boolean = false,
     val naggingMode: String = "ACCELERATING", // ACCELERATING or FIXED
     val expirationTimeMillis: Long? = null,
+    val nagResetHour: Int? = null, // null = inherit global defaultNagResetHour, else 0..23
+    val nagWeekResetDay: Int? = null, // null = inherit global defaultNagWeekResetDay, else 1..7 (Calendar.SUNDAY..SATURDAY)
     val streakCount: Int = 0,
     val lastStreakDateKey: String = "",
     val isRenotifyOverdue: Boolean = false,

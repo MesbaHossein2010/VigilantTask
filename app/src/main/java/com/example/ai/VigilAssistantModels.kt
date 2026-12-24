@@ -29,6 +29,8 @@ sealed class AssistantAction {
         val alarmVolumePercent: Int? = null,
         val isNagging: Boolean = false,
         val expirationIso: String? = null,
+        val nagResetHour: Int? = null,
+        val nagWeekResetDay: Int? = null,
         val isRenotifyOverdue: Boolean = false,
         val renotifyIntervalMinutes: Int = 30,
         override val summary: String,
@@ -51,6 +53,8 @@ sealed class AssistantAction {
         val alarmVolumePercent: Int? = null,
         val isNagging: Boolean? = null,
         val expirationIso: String? = null,
+        val nagResetHour: Int? = null, // 0..23 sets override, -1 clears to inherit global
+        val nagWeekResetDay: Int? = null, // 1..7 sets override, 0 clears to inherit global
         val isRenotifyOverdue: Boolean? = null,
         val renotifyIntervalMinutes: Int? = null,
         override val summary: String,

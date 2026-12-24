@@ -253,7 +253,9 @@ private class TodayWidgetViewsFactory(
                             metaParts.add(if (task.deliveryMode == DeliveryMode.PERSISTENT) "Pinned in shade" else "In notifications")
                         }
                         if (task.isNagging) {
-                            metaParts.add("Accelerating reminders")
+                            val expMs = task.expirationTimeMillis
+                            val isMultiDay = expMs != null && (expMs - System.currentTimeMillis()) > 24L * 3_600_000L
+                            metaParts.add(if (isMultiDay) "Scaling reminders" else "Accelerating reminders")
                             if (task.streakCount > 0) metaParts.add("${task.streakCount}-day streak")
                         } else if (task.effectiveTriggerMillis != null) {
                             metaParts.add(TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis))
@@ -268,7 +270,7 @@ private class TodayWidgetViewsFactory(
                         views.setTextViewText(R.id.widget_item_meta, metaParts.joinToString(" · "))
 
                         val extraParts = mutableListOf<String>()
-                        if (config.showPreReminders && task.preReminderMinutes.isNotEmpty()) {
+                        if (!task.isNagging && config.showPreReminders && task.preReminderMinutes.isNotEmpty()) {
                             extraParts.add("Pre: " + task.preReminderMinutes.joinToString(", ") { "${it}m" })
                         }
                         if (config.showSoundBadge && (task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM || task.customSoundUri != null)) {

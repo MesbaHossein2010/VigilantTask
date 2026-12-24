@@ -17,7 +17,7 @@ object AlarmScheduler {
     private fun preRequestCode(taskId: Long, minutesBefore: Int): Int =
         1_000_000 + (((taskId.hashCode() and 0x0000FFFF) * 37 + minutesBefore) and 0x00FFFFFF)
 
-    fun scheduleTask(context: Context, task: TaskEntity) {
+    fun scheduleTask(context: Context, task: TaskEntity, defaultNagResetHour: Int = 3) {
         cancelTask(context, task.id, task.preReminderMinutes)
         if (task.isCompleted) return
 
@@ -36,7 +36,12 @@ object AlarmScheduler {
                 if (baseTrigger != null && baseTrigger > now) {
                     baseTrigger
                 } else {
-                    now + com.example.util.TimeFormatters.computeAcceleratingNagIntervalMillis(now)
+                    val effectiveResetHour = task.nagResetHour ?: defaultNagResetHour
+                    now + com.example.util.TimeFormatters.computeAcceleratingNagIntervalMillis(
+                        nowMillis = now,
+                        expirationTimeMillis = expiration,
+                        resetHour = effectiveResetHour,
+                    )
                 }
             }
             baseTrigger == null -> return
@@ -72,9 +77,9 @@ object AlarmScheduler {
             scheduleExactSafe(context, am, trigger, pendingIntent, isAlarmClock = task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM)
         }
 
-        // Schedule pre-reminders only when NOT snoozed and based on dueTimeMillis
+        // Schedule pre-reminders only for regular (non-nagging) tasks when NOT snoozed and based on dueTimeMillis
         val due = task.dueTimeMillis
-        if (task.snoozedUntilMillis == null && due != null) {
+        if (!task.isNagging && task.snoozedUntilMillis == null && due != null) {
             task.preReminderMinutes.forEach { minutesBefore ->
                 val preTrigger = due - (minutesBefore * 60_000L)
                 if (preTrigger > now) {
@@ -165,8 +170,8 @@ object AlarmScheduler {
         }
     }
 
-    suspend fun rescheduleAll(context: Context, dao: VigilDao) {
+    suspend fun rescheduleAll(context: Context, dao: VigilDao, defaultNagResetHour: Int = 3) {
         val tasks = dao.getScheduledActiveTasksSync()
-        tasks.forEach { scheduleTask(context, it) }
+        tasks.forEach { scheduleTask(context, it, defaultNagResetHour) }
     }
 }

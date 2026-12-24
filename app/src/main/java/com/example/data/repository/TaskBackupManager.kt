@@ -57,6 +57,8 @@ object TaskBackupManager {
                     put("isNagging", task.isNagging)
                     put("naggingMode", task.naggingMode)
                     put("expirationTimeMillis", task.expirationTimeMillis ?: JSONObject.NULL)
+                    put("nagResetHour", task.nagResetHour ?: JSONObject.NULL)
+                    put("nagWeekResetDay", task.nagWeekResetDay ?: JSONObject.NULL)
                     put("streakCount", task.streakCount)
                     put("lastStreakDateKey", task.lastStreakDateKey)
                     put("isRenotifyOverdue", task.isRenotifyOverdue)
@@ -123,6 +125,7 @@ object TaskBackupManager {
             val obj = tasksArr.getJSONObject(i)
             val oldTaskId = obj.getLong("id")
             val mappedListId = listIdMap[obj.optLong("listId", -1L)] ?: fallbackListId
+            val importedNagging = obj.optBoolean("isNagging", false)
             val newTaskId = dao.insertTask(
                 TaskEntity(
                     listId = mappedListId,
@@ -132,24 +135,26 @@ object TaskBackupManager {
                     isStarred = obj.optBoolean("isStarred", false),
                     isCompleted = obj.optBoolean("isCompleted", false),
                     completedAt = if (obj.isNull("completedAt")) null else obj.getLong("completedAt"),
-                    dueTimeMillis = if (obj.isNull("dueTimeMillis")) null else obj.getLong("dueTimeMillis"),
-                    hasExactTime = obj.optBoolean("hasExactTime", true),
+                    dueTimeMillis = if (importedNagging || obj.isNull("dueTimeMillis")) null else obj.getLong("dueTimeMillis"),
+                    hasExactTime = if (importedNagging) false else obj.optBoolean("hasExactTime", true),
                     deliveryModeName = obj.optString("deliveryModeName", "PERSISTENT"),
-                    preRemindersCsv = obj.optString("preRemindersCsv", ""),
+                    preRemindersCsv = if (importedNagging) "" else obj.optString("preRemindersCsv", ""),
                     soundKey = obj.optString("soundKey", "siren_pulse"),
                     customSoundUri = if (obj.isNull("customSoundUri")) null else obj.getString("customSoundUri"),
                     customSoundLabel = if (obj.isNull("customSoundLabel")) null else obj.getString("customSoundLabel"),
                     alarmVolumePercent = obj.optInt("alarmVolumePercent", 60).coerceIn(5, 100),
                     customAlarmTimeoutSec = if (obj.isNull("customAlarmTimeoutSec")) null else obj.getInt("customAlarmTimeoutSec"),
                     customDismissModeName = if (obj.isNull("customDismissModeName")) null else obj.getString("customDismissModeName"),
-                    recurrenceName = obj.optString("recurrenceName", "NONE"),
+                    recurrenceName = if (importedNagging) "NONE" else obj.optString("recurrenceName", "NONE"),
                     recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1),
-                    isNagging = obj.optBoolean("isNagging", false),
+                    isNagging = importedNagging,
                     naggingMode = obj.optString("naggingMode", "ACCELERATING"),
-                    expirationTimeMillis = if (obj.isNull("expirationTimeMillis")) null else obj.getLong("expirationTimeMillis"),
+                    expirationTimeMillis = if (!importedNagging || obj.isNull("expirationTimeMillis")) null else obj.getLong("expirationTimeMillis"),
+                    nagResetHour = if (!importedNagging || obj.isNull("nagResetHour")) null else obj.getInt("nagResetHour").coerceIn(0, 23),
+                    nagWeekResetDay = if (!importedNagging || obj.isNull("nagWeekResetDay")) null else obj.getInt("nagWeekResetDay").coerceIn(1, 7),
                     streakCount = obj.optInt("streakCount", 0),
                     lastStreakDateKey = obj.optString("lastStreakDateKey", ""),
-                    isRenotifyOverdue = obj.optBoolean("isRenotifyOverdue", false),
+                    isRenotifyOverdue = if (importedNagging) false else obj.optBoolean("isRenotifyOverdue", false),
                     renotifyIntervalMinutes = obj.optInt("renotifyIntervalMinutes", 30).coerceIn(1, 1440),
                     snoozedUntilMillis = if (obj.isNull("snoozedUntilMillis")) null else obj.getLong("snoozedUntilMillis"),
                     snoozeCount = obj.optInt("snoozeCount", 0),

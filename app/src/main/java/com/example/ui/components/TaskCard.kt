@@ -239,9 +239,9 @@ fun TaskCard(
                 }
 
                 val hasMetadata = trigger != null ||
-                    task.preReminderMinutes.isNotEmpty() ||
+                    (!task.isNagging && task.preReminderMinutes.isNotEmpty()) ||
                     item.subtasks.isNotEmpty() ||
-                    task.recurrence != RecurrenceType.NONE ||
+                    (!task.isNagging && task.recurrence != RecurrenceType.NONE) ||
                     task.deliveryMode != DeliveryMode.STANDARD ||
                     task.isNagging ||
                     task.isRenotifyOverdue ||
@@ -291,7 +291,7 @@ fun TaskCard(
                             )
                         }
 
-                        if (task.preReminderMinutes.isNotEmpty() && !task.isCompleted) {
+                        if (!task.isNagging && task.preReminderMinutes.isNotEmpty() && !task.isCompleted) {
                             MetaBadge(
                                 icon = Icons.Rounded.Schedule,
                                 text = task.preReminderMinutes.joinToString("·") {
@@ -331,12 +331,21 @@ fun TaskCard(
                         }
 
                         if (task.isNagging) {
-                            val expSuffix = task.expirationTimeMillis?.let {
-                                " · until ${TimeFormatters.formatDateLabel(it, now)}"
-                            }.orEmpty()
+                            val parts = buildList {
+                                add("Nagging")
+                                task.expirationTimeMillis?.let {
+                                    add("until ${TimeFormatters.formatDateLabel(it, now)}")
+                                }
+                                task.nagResetHour?.let {
+                                    add("resets ${TimeFormatters.formatResetHourShort(it)}")
+                                }
+                                task.nagWeekResetDay?.let {
+                                    add("wk ${TimeFormatters.formatDayOfWeekShort(it)}")
+                                }
+                            }
                             MetaBadge(
                                 icon = Icons.Rounded.NotificationsActive,
-                                text = "Nagging$expSuffix",
+                                text = parts.joinToString(" · "),
                                 tint = semantic.critical,
                                 bg = semantic.critical.copy(alpha = 0.13f),
                             )
@@ -349,7 +358,7 @@ fun TaskCard(
                             )
                         }
 
-                        if (task.recurrence != RecurrenceType.NONE) {
+                        if (!task.isNagging && task.recurrence != RecurrenceType.NONE) {
                             MetaBadge(
                                 icon = Icons.Rounded.Repeat,
                                 text = task.recurrence.label,

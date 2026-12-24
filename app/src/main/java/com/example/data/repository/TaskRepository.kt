@@ -20,6 +20,10 @@ class TaskRepository(
     val allLists: Flow<List<TaskListEntity>> = dao.observeAllLists()
     val allTasksWithDetails: Flow<List<TaskWithDetails>> = dao.observeAllTasksWithDetails()
 
+    private suspend fun defaultNagResetHour(): Int =
+        (context.applicationContext as? com.example.VigilApplication)
+            ?.settingsRepository?.getSettings()?.defaultNagResetHour ?: 3
+
     suspend fun getTaskWithDetails(taskId: Long): TaskWithDetails? = dao.getTaskWithDetails(taskId)
 
     suspend fun saveList(list: TaskListEntity): Long {
@@ -50,11 +54,29 @@ class TaskRepository(
         } else emptyList()
 
         val now = System.currentTimeMillis()
-        val taskToSave = task.copy(updatedAt = now)
-        val taskId = if (task.id == 0L) {
-            dao.insertTask(taskToSave)
+        val normalized = if (task.isNagging) {
+            task.copy(
+                dueTimeMillis = null,
+                hasExactTime = false,
+                preRemindersCsv = "",
+                recurrenceName = RecurrenceType.NONE.name,
+                isRenotifyOverdue = false,
+                nagResetHour = task.nagResetHour?.coerceIn(0, 23),
+                nagWeekResetDay = task.nagWeekResetDay?.coerceIn(1, 7),
+                updatedAt = now,
+            )
         } else {
-            dao.updateTask(taskToSave)
+            task.copy(
+                expirationTimeMillis = null,
+                nagResetHour = null,
+                nagWeekResetDay = null,
+                updatedAt = now,
+            )
+        }
+        val taskId = if (task.id == 0L) {
+            dao.insertTask(normalized)
+        } else {
+            dao.updateTask(normalized)
             task.id
         }
 
@@ -68,14 +90,14 @@ class TaskRepository(
             )
         }
 
-        // Clean up any removed pre-reminders and reschedule
-        val savedTask = taskToSave.copy(id = taskId)
-        val removedPre = existingPre - savedTask.preReminderMinutes.toSet()
+        // Clean up any removed pre-reminders (or ALL when converting to nagging) and reschedule
+        val savedTask = normalized.copy(id = taskId)
+        val removedPre = if (savedTask.isNagging) existingPre else (existingPre - savedTask.preReminderMinutes.toSet())
         if (removedPre.isNotEmpty()) {
             AlarmScheduler.cancelTask(context, taskId, removedPre)
             VigilNotificationHelper.cancelTaskNotifications(context, taskId, removedPre)
         }
-        AlarmScheduler.scheduleTask(context, savedTask)
+        AlarmScheduler.scheduleTask(context, savedTask, defaultNagResetHour())
         WidgetUpdater.updateAllWidgets(context)
         return taskId
     }
@@ -84,8 +106,10 @@ class TaskRepository(
         val details = dao.getTaskWithDetails(taskId) ?: return null
         val task = details.task
         val now = System.currentTimeMillis()
+        val globalResetHour = defaultNagResetHour()
+        val effectiveResetHour = task.nagResetHour ?: globalResetHour
 
-        val todayKey = com.example.util.TimeFormatters.nightOwlDateKey(now)
+        val todayKey = com.example.util.TimeFormatters.nightOwlDateKey(now, effectiveResetHour)
         val isStreaky = task.isNagging || task.recurrence != RecurrenceType.NONE
         val newStreak = if (completed) {
             if (isStreaky && task.lastStreakDateKey != todayKey) {
@@ -148,13 +172,13 @@ class TaskRepository(
                             }
                         )
                     }
-                    AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId))
+                    AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId), globalResetHour)
                     nextOccurrenceId = newId
                 }
             }
         } else {
             // Re-opened task -> reschedule
-            AlarmScheduler.scheduleTask(context, task.copy(isCompleted = false, completedAt = null))
+            AlarmScheduler.scheduleTask(context, task.copy(isCompleted = false, completedAt = null), globalResetHour)
         }
 
         WidgetUpdater.updateAllWidgets(context)
@@ -180,6 +204,7 @@ class TaskRepository(
         AlarmScheduler.scheduleTask(
             context,
             task.copy(snoozedUntilMillis = snoozeUntil, snoozeCount = task.snoozeCount + 1, updatedAt = now),
+            defaultNagResetHour(),
         )
         WidgetUpdater.updateAllWidgets(context)
         return snoozeUntil
@@ -193,6 +218,7 @@ class TaskRepository(
         AlarmScheduler.scheduleTask(
             context,
             task.copy(dueTimeMillis = newDueTimeMillis, snoozedUntilMillis = null, snoozeCount = 0, updatedAt = now),
+            defaultNagResetHour(),
         )
         WidgetUpdater.updateAllWidgets(context)
     }
@@ -215,7 +241,7 @@ class TaskRepository(
     suspend fun importBackupJson(json: String): Result<Int> {
         val res = TaskBackupManager.importFromJson(dao, json)
         if (res.isSuccess) {
-            AlarmScheduler.rescheduleAll(context, dao)
+            AlarmScheduler.rescheduleAll(context, dao, defaultNagResetHour())
             WidgetUpdater.updateAllWidgets(context)
         }
         return res

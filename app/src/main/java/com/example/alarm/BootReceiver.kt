@@ -22,7 +22,8 @@ class BootReceiver : BroadcastReceiver() {
             val app = context.applicationContext as VigilApplication
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    AlarmScheduler.rescheduleAll(context, app.dao)
+                    val appSettings = app.settingsRepository.getSettings()
+                    AlarmScheduler.rescheduleAll(context, app.dao, appSettings.defaultNagResetHour)
                     val focus = app.focusRepository.getSession()
                     if (focus.isActive) {
                         val now = System.currentTimeMillis()
@@ -43,7 +44,6 @@ class BootReceiver : BroadcastReceiver() {
                         com.example.guard.VigilGuardBridge.clearFocusSession(context)
                     }
                     WidgetUpdater.updateAllWidgets(context)
-                    val appSettings = app.settingsRepository.getSettings()
                     if (appSettings.autoCheckUpdatesEnabled) {
                         com.example.util.UpdateNotifier.schedulePeriodicCheck(context)
                     } else {

@@ -29,8 +29,10 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +44,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -698,3 +704,151 @@ internal fun TaskCompletionSoundCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NaggingDefaultsCard(
+    settings: AlarmSettings,
+    onUpdateSettings: ((AlarmSettings) -> AlarmSettings) -> Unit,
+) {
+    val semantic = VigilThemeTokens.colors
+    var showHourDialog by remember { mutableStateOf(false) }
+    val presetHours = listOf(0, 1, 2, 3, 4, 5)
+    val weekDays = listOf(
+        java.util.Calendar.SUNDAY,
+        java.util.Calendar.MONDAY,
+        java.util.Calendar.TUESDAY,
+        java.util.Calendar.WEDNESDAY,
+        java.util.Calendar.THURSDAY,
+        java.util.Calendar.FRIDAY,
+        java.util.Calendar.SATURDAY,
+    )
+
+    SettingsCard(
+        title = "Nagging & Reset Schedule",
+        icon = Icons.Rounded.Schedule,
+        accent = semantic.critical,
+    ) {
+        Text(
+            text = "Default day-end and week-end boundaries for Nagging Tasks, streaks, and \"End of Week\" deadlines. Individual nagging tasks can override both.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Night-Owl day ends at: ${TimeFormatters.formatResetHour(settings.defaultNagResetHour)}",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = "Late-night completions before this hour count toward the previous day's streak.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                presetHours.forEach { hour ->
+                    FilterChip(
+                        selected = settings.defaultNagResetHour == hour,
+                        onClick = { onUpdateSettings { it.copy(defaultNagResetHour = hour) } },
+                        label = { Text(TimeFormatters.formatResetHourShort(hour)) },
+                        modifier = Modifier.testTag("settings_nag_reset_hour_$hour"),
+                    )
+                }
+                val isCustomHour = settings.defaultNagResetHour !in presetHours
+                FilterChip(
+                    selected = isCustomHour,
+                    onClick = { showHourDialog = true },
+                    label = {
+                        Text(
+                            if (isCustomHour) "Custom (${TimeFormatters.formatResetHourShort(settings.defaultNagResetHour)})"
+                            else "Custom Hour"
+                        )
+                    },
+                    modifier = Modifier.testTag("settings_nag_reset_hour_custom"),
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Week resets on: ${TimeFormatters.formatDayOfWeek(settings.defaultNagWeekResetDay)}",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = "Sets the default target day for \"End of Week\" nagging deadlines.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                weekDays.forEach { day ->
+                    FilterChip(
+                        selected = settings.defaultNagWeekResetDay == day,
+                        onClick = { onUpdateSettings { it.copy(defaultNagWeekResetDay = day) } },
+                        label = { Text(TimeFormatters.formatDayOfWeekShort(day)) },
+                        modifier = Modifier.testTag("settings_nag_week_reset_day_$day"),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showHourDialog) {
+        ResetHourPickerDialog(
+            title = "Default Night-Owl Reset Hour",
+            selectedHour = settings.defaultNagResetHour,
+            onSelect = { hour ->
+                onUpdateSettings { it.copy(defaultNagResetHour = hour) }
+                showHourDialog = false
+            },
+            onDismiss = { showHourDialog = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ResetHourPickerDialog(
+    title: String,
+    selectedHour: Int?,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Pick the hour when one day rolls over into the next.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    (0..23).forEach { hour ->
+                        FilterChip(
+                            selected = selectedHour == hour,
+                            onClick = { onSelect(hour) },
+                            label = { Text(TimeFormatters.formatResetHourShort(hour)) },
+                            modifier = Modifier.testTag("reset_hour_option_$hour"),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+

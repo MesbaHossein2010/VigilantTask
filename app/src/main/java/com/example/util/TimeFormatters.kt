@@ -145,63 +145,277 @@ object TimeFormatters {
     }
 
     /**
-     * Returns the streak date key using a 3:00 AM reset hour (night-owl friendly).
-     * If it is 2:30 AM, it counts as the previous calendar day's session.
+     * Returns the streak date key using the configured night-owl reset hour (default 3:00 AM).
+     * For example, with resetHour = 3, 2:30 AM still counts as the previous calendar day.
      */
-    fun nightOwlDateKey(nowMillis: Long = System.currentTimeMillis()): String {
+    fun nightOwlDateKey(
+        nowMillis: Long = System.currentTimeMillis(),
+        resetHour: Int = 3,
+    ): String {
+        val safeHour = resetHour.coerceIn(0, 23)
         val cal = Calendar.getInstance().apply {
             timeInMillis = nowMillis
-            add(Calendar.HOUR_OF_DAY, -3)
+            add(Calendar.HOUR_OF_DAY, -safeHour)
         }
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         return fmt.format(cal.time)
     }
 
     /**
-     * Computes the next accelerating nagging interval in milliseconds based on time of day:
-     * - Morning (6am - 12pm): ~4.5 hours
-     * - Afternoon (12pm - 6pm): ~2.5 hours
-     * - Evening (6pm - 10pm): ~1.5 hours
-     * - Night (10pm - 6am): ~45 minutes
+     * Computes the next accelerating nagging interval in milliseconds:
+     * - When expiration is > 24h away (weekly, monthly, custom multi-day): scales as a
+     *   percentage of the remaining time so reminders are days apart early on and tighten
+     *   smoothly as the deadline approaches.
+     * - Within the final 24h (or when there is no expiration): uses the daily accelerating
+     *   curve anchored to the user's night-owl reset hour (4.5h -> 2.5h -> 1.5h -> 45m).
      */
-    fun computeAcceleratingNagIntervalMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+    fun computeAcceleratingNagIntervalMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        expirationTimeMillis: Long? = null,
+        resetHour: Int = 3,
+    ): Long {
+        val hourMs = 3_600_000L
+        val dayMs = 24L * hourMs
+        val safeHour = resetHour.coerceIn(0, 23)
+
+        val remainingMs = expirationTimeMillis?.let { it - nowMillis }
+        if (remainingMs != null && remainingMs > dayMs) {
+            val fraction = when {
+                remainingMs > 14L * dayMs -> 0.20
+                remainingMs > 3L * dayMs -> 0.18
+                else -> 0.15
+            }
+            val scaled = (remainingMs * fraction).toLong()
+            val minMs = 2L * hourMs
+            val maxMs = (7L * dayMs).coerceAtMost((remainingMs - hourMs).coerceAtLeast(minMs))
+            return scaled.coerceIn(minMs, maxMs)
+        }
+
         val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
         val hour = cal.get(Calendar.HOUR_OF_DAY)
-        val minutes = when (hour) {
-            in 6..11 -> 270L
-            in 12..17 -> 150L
-            in 18..21 -> 90L
-            else -> 45L
+        val minute = cal.get(Calendar.MINUTE)
+        val hoursIntoCycle = ((hour - safeHour + 24) % 24) + (minute / 60.0)
+        val hoursLeftInCycle = 24.0 - hoursIntoCycle
+
+        val dailyMinutes = when {
+            hoursLeftInCycle > 14.0 -> 270L // 4.5h early in day
+            hoursLeftInCycle > 8.0 -> 150L  // 2.5h midday
+            hoursLeftInCycle > 4.0 -> 90L   // 1.5h evening
+            else -> 45L                     // 45m approaching day-end reset
         }
-        return minutes * 60_000L
+        val dailyMs = dailyMinutes * 60_000L
+
+        if (remainingMs != null && remainingMs in 1L..dayMs) {
+            val pctFinalDay = (remainingMs * 0.25).toLong().coerceAtLeast(20L * 60_000L)
+            val chosen = minOf(dailyMs, pctFinalDay)
+            return chosen.coerceAtMost((remainingMs - 5L * 60_000L).coerceAtLeast(10L * 60_000L))
+        }
+        return dailyMs
     }
 
     fun formatIntervalCompact(minutes: Int): String = when {
         minutes < 60 -> "${minutes}m"
+        minutes % 1440 == 0 -> "${minutes / 1440}d"
+        minutes > 1440 -> "${minutes / 1440}d ${(minutes % 1440) / 60}h"
         minutes % 60 == 0 -> "${minutes / 60}h"
         else -> "${minutes / 60}h ${minutes % 60}m"
     }
 
-    fun endOfWeekMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+    fun formatIntervalFromMillis(millis: Long): String {
+        val totalMinutes = (millis / 60_000L).toInt().coerceAtLeast(1)
+        return formatIntervalCompact(totalMinutes)
+    }
+
+    fun formatResetHour(hour: Int): String {
+        val h = hour.coerceIn(0, 23)
+        return when (h) {
+            0 -> "12:00 AM (Midnight)"
+            12 -> "12:00 PM (Noon)"
+            in 1..11 -> "$h:00 AM"
+            else -> "${h - 12}:00 PM"
+        }
+    }
+
+    fun formatResetHourShort(hour: Int): String {
+        val h = hour.coerceIn(0, 23)
+        return when (h) {
+            0 -> "12 AM"
+            12 -> "12 PM"
+            in 1..11 -> "$h AM"
+            else -> "${h - 12} PM"
+        }
+    }
+
+    fun formatDayOfWeek(calendarDay: Int): String = when (calendarDay) {
+        Calendar.SUNDAY -> "Sunday"
+        Calendar.MONDAY -> "Monday"
+        Calendar.TUESDAY -> "Tuesday"
+        Calendar.WEDNESDAY -> "Wednesday"
+        Calendar.THURSDAY -> "Thursday"
+        Calendar.FRIDAY -> "Friday"
+        Calendar.SATURDAY -> "Saturday"
+        else -> "Sunday"
+    }
+
+    fun formatDayOfWeekShort(calendarDay: Int): String = when (calendarDay) {
+        Calendar.SUNDAY -> "Sun"
+        Calendar.MONDAY -> "Mon"
+        Calendar.TUESDAY -> "Tue"
+        Calendar.WEDNESDAY -> "Wed"
+        Calendar.THURSDAY -> "Thu"
+        Calendar.FRIDAY -> "Fri"
+        Calendar.SATURDAY -> "Sat"
+        else -> "Sun"
+    }
+
+    fun formatNagCurveSummary(
+        nowMillis: Long,
+        expirationTimeMillis: Long?,
+        resetHour: Int,
+    ): String {
+        val nextMs = computeAcceleratingNagIntervalMillis(nowMillis, expirationTimeMillis, resetHour)
+        val nextLabel = formatIntervalFromMillis(nextMs)
+        val resetLabel = formatResetHourShort(resetHour)
+        val dayMs = 24L * 3_600_000L
+        val remainingMs = expirationTimeMillis?.let { it - nowMillis }
+        return if (remainingMs != null && remainingMs > dayMs) {
+            val pct = when {
+                remainingMs > 14L * dayMs -> 20
+                remainingMs > 3L * dayMs -> 18
+                else -> 15
+            }
+            "Scales at ~$pct% of time left (next in $nextLabel), tightening toward final day · resets $resetLabel"
+        } else {
+            "Daily curve: 4.5h → 2.5h → 1.5h → 45m (next in $nextLabel) · day ends $resetLabel"
+        }
+    }
+
+    /**
+     * Returns the deadline timestamp representing the end of the current day
+     * honoring the user's night-owl reset hour (e.g. resetHour=3 -> next 2:59:59.999 AM).
+     */
+    fun endOfDayForResetHourMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        resetHour: Int = 3,
+    ): Long {
+        val safeHour = resetHour.coerceIn(0, 23)
+        if (safeHour == 0) return endOfTodayMillis(nowMillis)
         return Calendar.getInstance().apply {
             timeInMillis = nowMillis
-            set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
-            set(Calendar.HOUR_OF_DAY, 23)
-            set(Calendar.MINUTE, 59)
-            set(Calendar.SECOND, 59)
-            set(Calendar.MILLISECOND, 999)
+            set(Calendar.HOUR_OF_DAY, safeHour)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= nowMillis) add(Calendar.DAY_OF_YEAR, 1)
+            add(Calendar.MILLISECOND, -1)
+        }.timeInMillis
+    }
+
+    /**
+     * Returns the end-of-week deadline matching the configured week reset day and reset hour.
+     * When resetHour == 0, ends at 23:59:59.999 of weekResetDay.
+     * When resetHour > 0, ends at (resetHour - 1ms) on weekResetDay (e.g. Tue 2:59 AM for Tue 3 AM reset).
+     */
+    fun endOfWeekMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        weekResetDay: Int = Calendar.SUNDAY,
+        resetHour: Int = 3,
+    ): Long {
+        val safeDay = weekResetDay.coerceIn(Calendar.SUNDAY, Calendar.SATURDAY)
+        val safeHour = resetHour.coerceIn(0, 23)
+        return Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.DAY_OF_WEEK, safeDay)
+            if (safeHour == 0) {
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            } else {
+                set(Calendar.HOUR_OF_DAY, safeHour)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.MILLISECOND, -1)
+            }
             if (timeInMillis <= nowMillis) add(Calendar.WEEK_OF_YEAR, 1)
         }.timeInMillis
     }
 
-    fun endOfMonthMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+    fun endOfMonthMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        resetHour: Int = 0,
+    ): Long {
+        val safeHour = resetHour.coerceIn(0, 23)
         return Calendar.getInstance().apply {
             timeInMillis = nowMillis
             set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
-            set(Calendar.HOUR_OF_DAY, 23)
-            set(Calendar.MINUTE, 59)
-            set(Calendar.SECOND, 59)
-            set(Calendar.MILLISECOND, 999)
+            if (safeHour == 0) {
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            } else {
+                add(Calendar.DAY_OF_YEAR, 1)
+                set(Calendar.HOUR_OF_DAY, safeHour)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.MILLISECOND, -1)
+            }
+            if (timeInMillis <= nowMillis) {
+                timeInMillis = nowMillis
+                add(Calendar.MONTH, 1)
+                set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            }
         }.timeInMillis
+    }
+
+    fun endOfSpecificDateMillis(
+        year: Int,
+        month: Int,
+        dayOfMonth: Int,
+        resetHour: Int = 0,
+    ): Long {
+        val safeHour = resetHour.coerceIn(0, 23)
+        return Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month)
+            set(Calendar.DAY_OF_MONTH, dayOfMonth)
+            if (safeHour == 0) {
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            } else {
+                add(Calendar.DAY_OF_YEAR, 1)
+                set(Calendar.HOUR_OF_DAY, safeHour)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.MILLISECOND, -1)
+            }
+        }.timeInMillis
+    }
+
+    fun parseDayOfWeek(raw: String?): Int? {
+        val clean = raw?.trim()?.uppercase(Locale.US) ?: return null
+        clean.toIntOrNull()?.let { n ->
+            if (n in Calendar.SUNDAY..Calendar.SATURDAY) return n
+        }
+        return when {
+            clean.startsWith("SUN") -> Calendar.SUNDAY
+            clean.startsWith("MON") -> Calendar.MONDAY
+            clean.startsWith("TUE") -> Calendar.TUESDAY
+            clean.startsWith("WED") -> Calendar.WEDNESDAY
+            clean.startsWith("THU") -> Calendar.THURSDAY
+            clean.startsWith("FRI") -> Calendar.FRIDAY
+            clean.startsWith("SAT") -> Calendar.SATURDAY
+            else -> null
+        }
     }
 }

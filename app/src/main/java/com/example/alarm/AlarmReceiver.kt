@@ -27,6 +27,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 val settings = app.settingsRepository.getSettings()
 
                 if (isPreReminder) {
+                    if (task.isNagging) return@launch
                     VigilNotificationHelper.postReminderNotification(
                         context = context,
                         task = task,
@@ -49,7 +50,7 @@ class AlarmReceiver : BroadcastReceiver() {
                         }
                     }
                     if (task.isNagging || task.isRenotifyOverdue) {
-                        AlarmScheduler.scheduleTask(context, task)
+                        AlarmScheduler.scheduleTask(context, task, settings.defaultNagResetHour)
                     }
                     com.example.widget.WidgetUpdater.updateAllWidgets(context)
                 }

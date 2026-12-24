@@ -530,9 +530,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             .joinToString(",")
                     } else ""
                     val resolvedVol = (action.alarmVolumePercent ?: 60).coerceIn(5, 100)
+                    val effectiveResetHour = action.nagResetHour?.coerceIn(0, 23) ?: settings.defaultNagResetHour
                     val expMillis = action.expirationIso?.let { iso ->
                         val parsed = resolveSchedule(dueInMinutes = null, dueIso = iso, hasExactTime = iso.contains("T") || iso.contains(":")).first
-                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) TimeFormatters.endOfTodayMillis(parsed) else parsed
+                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) {
+                            val cal = java.util.Calendar.getInstance().apply { timeInMillis = parsed }
+                            TimeFormatters.endOfSpecificDateMillis(
+                                year = cal.get(java.util.Calendar.YEAR),
+                                month = cal.get(java.util.Calendar.MONTH),
+                                dayOfMonth = cal.get(java.util.Calendar.DAY_OF_MONTH),
+                                resetHour = effectiveResetHour,
+                            )
+                        } else parsed
                     }
                     val effectiveRenotify = !action.isNagging && action.isRenotifyOverdue
                     val effectiveRenotifyMins = action.renotifyIntervalMinutes.coerceIn(1, 1440)
@@ -552,6 +561,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         recurrenceIntervalDays = action.recurrenceIntervalDays,
                         isNagging = action.isNagging,
                         expirationTimeMillis = if (action.isNagging) expMillis else null,
+                        nagResetHour = if (action.isNagging) action.nagResetHour?.coerceIn(0, 23) else null,
+                        nagWeekResetDay = if (action.isNagging) action.nagWeekResetDay?.coerceIn(1, 7) else null,
                         isRenotifyOverdue = effectiveRenotify,
                         renotifyIntervalMinutes = effectiveRenotifyMins,
                     )
@@ -571,9 +582,15 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
                         DeliveryMode.STANDARD -> "Standard"
                     }
+                    val nagOverrideSuffix = if (action.isNagging) {
+                        buildList {
+                            action.nagResetHour?.let { add("resets ${TimeFormatters.formatResetHourShort(it)}") }
+                            action.nagWeekResetDay?.let { add("wk ${TimeFormatters.formatDayOfWeekShort(it)}") }
+                        }.joinToString(" · ").let { if (it.isNotEmpty()) " · $it" else "" }
+                    } else ""
                     val renotifySuffix = if (effectiveRenotify) " · Re-notify ${TimeFormatters.formatIntervalCompact(effectiveRenotifyMins)}" else ""
                     AppliedActionBadge(
-                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel$renotifySuffix",
+                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel$nagOverrideSuffix$renotifySuffix",
                         succeeded = true,
                     )
                 }
@@ -594,28 +611,51 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                         else -> old.dueTimeMillis to old.hasExactTime
                     }
+                    val nextNagging = action.isNagging ?: old.isNagging
+                    val nextResetHour = when {
+                        !nextNagging -> null
+                        action.nagResetHour == -1 -> null
+                        action.nagResetHour != null -> action.nagResetHour.coerceIn(0, 23)
+                        else -> old.nagResetHour
+                    }
+                    val nextWeekResetDay = when {
+                        !nextNagging -> null
+                        action.nagWeekResetDay == 0 -> null
+                        action.nagWeekResetDay != null -> action.nagWeekResetDay.coerceIn(1, 7)
+                        else -> old.nagWeekResetDay
+                    }
+                    val effectiveResetHour = nextResetHour ?: settings.defaultNagResetHour
                     val newExpMillis = action.expirationIso?.let { iso ->
                         val parsed = resolveSchedule(dueInMinutes = null, dueIso = iso, hasExactTime = iso.contains("T") || iso.contains(":")).first
-                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) TimeFormatters.endOfTodayMillis(parsed) else parsed
+                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) {
+                            val cal = java.util.Calendar.getInstance().apply { timeInMillis = parsed }
+                            TimeFormatters.endOfSpecificDateMillis(
+                                year = cal.get(java.util.Calendar.YEAR),
+                                month = cal.get(java.util.Calendar.MONTH),
+                                dayOfMonth = cal.get(java.util.Calendar.DAY_OF_MONTH),
+                                resetHour = effectiveResetHour,
+                            )
+                        } else parsed
                     }
-                    val nextNagging = action.isNagging ?: old.isNagging
                     val nextRenotify = if (nextNagging) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
                     val nextRenotifyMins = (action.renotifyIntervalMinutes ?: old.renotifyIntervalMinutes).coerceIn(1, 1440)
                     val updated = old.copy(
                         listId = newListId,
                         title = action.title ?: old.title,
                         notes = action.notes ?: old.notes,
-                        dueTimeMillis = newDueMillis,
-                        hasExactTime = if (newDueMillis == null) false else newExact,
-                        snoozedUntilMillis = if (action.clearDueDate || action.dueIso != null || action.dueInMinutes != null) null else old.snoozedUntilMillis,
+                        dueTimeMillis = if (nextNagging) null else newDueMillis,
+                        hasExactTime = if (nextNagging || newDueMillis == null) false else newExact,
+                        snoozedUntilMillis = if (nextNagging || action.clearDueDate || action.dueIso != null || action.dueInMinutes != null) null else old.snoozedUntilMillis,
                         priorityLevel = action.priority?.level ?: old.priorityLevel,
                         deliveryModeName = action.deliveryMode?.name ?: old.deliveryModeName,
-                        preRemindersCsv = action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv,
+                        preRemindersCsv = if (nextNagging) "" else (action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv),
                         alarmVolumePercent = action.alarmVolumePercent?.coerceIn(5, 100) ?: old.alarmVolumePercent,
-                        recurrenceName = action.recurrence?.name ?: old.recurrenceName,
+                        recurrenceName = if (nextNagging) RecurrenceType.NONE.name else (action.recurrence?.name ?: old.recurrenceName),
                         isStarred = action.isStarred ?: old.isStarred,
                         isNagging = nextNagging,
                         expirationTimeMillis = if (nextNagging) (newExpMillis ?: old.expirationTimeMillis) else null,
+                        nagResetHour = nextResetHour,
+                        nagWeekResetDay = nextWeekResetDay,
                         isRenotifyOverdue = nextRenotify,
                         renotifyIntervalMinutes = nextRenotifyMins,
                     )
@@ -623,6 +663,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val extras = buildList {
                         if (action.alarmVolumePercent != null) add("${updated.alarmVolumePercent}% vol")
                         if (action.isNagging != null) add(if (updated.isNagging) "Nagging" else "Regular")
+                        if (action.nagResetHour != null) {
+                            add(
+                                updated.nagResetHour?.let { "resets ${TimeFormatters.formatResetHourShort(it)}" }
+                                    ?: "default day reset"
+                            )
+                        }
+                        if (action.nagWeekResetDay != null) {
+                            add(
+                                updated.nagWeekResetDay?.let { "wk ${TimeFormatters.formatDayOfWeekShort(it)}" }
+                                    ?: "default week reset"
+                            )
+                        }
                         if (action.isRenotifyOverdue == true || (updated.isRenotifyOverdue && action.renotifyIntervalMinutes != null)) {
                             add("Re-notify ${TimeFormatters.formatIntervalCompact(updated.renotifyIntervalMinutes)}")
                         } else if (action.isRenotifyOverdue == false) {
@@ -906,6 +958,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 "defaultDeliveryMode" -> s.copy(
                     defaultDeliveryMode = DeliveryMode.fromName(value.uppercase(Locale.US))
                 )
+                "defaultNagResetHour" -> {
+                    val parsed = value.toIntOrNull()
+                    if (parsed != null && parsed in 0..23) s.copy(defaultNagResetHour = parsed)
+                    else { matched = false; s }
+                }
+                "defaultNagWeekResetDay" -> {
+                    val parsed = TimeFormatters.parseDayOfWeek(value)
+                    if (parsed != null) s.copy(defaultNagWeekResetDay = parsed)
+                    else { matched = false; s }
+                }
                 "confirmDelete" -> s.copy(confirmDelete = value.toBooleanStrictOrNull() ?: s.confirmDelete)
                 "maxAutoSnoozes" -> s.copy(
                     maxAutoSnoozes = (value.toIntOrNull() ?: s.maxAutoSnoozes).coerceIn(0, 10)

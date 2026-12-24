@@ -310,6 +310,8 @@ data class AlarmSettings(
     val stickyNotifications: Boolean = true,
     val repostOnSwipe: Boolean = true,
     val defaultDeliveryMode: DeliveryMode = DeliveryMode.PERSISTENT,
+    val defaultNagResetHour: Int = 3, // 0..23 (default 3:00 AM night-owl reset)
+    val defaultNagWeekResetDay: Int = java.util.Calendar.SUNDAY, // 1=Sun..7=Sat
     val confirmDelete: Boolean = true,
     val taskCompletionSoundEnabled: Boolean = true,
     val taskCompletionSoundKey: String = "done_spark",

@@ -84,10 +84,12 @@ class VigilAssistantEngine(private val context: Context) {
           "alarmVolumePercent" (integer 5..100 for FULL_SCREEN_ALARM, 0 for default 60%),
           "isNagging" (boolean: true for nagging tasks / accelerating habit reminders),
           "expirationIso" (string: "yyyy-MM-dd" or "yyyy-MM-dd'T'HH:mm" deadline when nagging task expires, or "" for no expiration),
+          "nagResetHour" (integer 0..23 for per-task night-owl day-end reset hour, or -1 to inherit global default),
+          "nagWeekResetDay" (integer 1=Sun..7=Sat for per-task week reset day, or 0 to inherit global default),
           "isRenotifyOverdue" (boolean: true on regular tasks to re-notify automatically if overdue/ignored),
           "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
           "subtasks" (array of strings).
-        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "isNagging", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
+        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "isNagging", "expirationIso", "nagResetHour", "nagWeekResetDay", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
     """.trimIndent()
 
     private val transcriptionSystemText =
@@ -118,6 +120,8 @@ class VigilAssistantEngine(private val context: Context) {
                 put("alarmVolumePercent", intSchema("Alarm volume 5..100 for FULL_SCREEN_ALARM (soft=25, medium=55, loud=80, max=100). Use 0 for default 60%."))
                 put("isNagging", boolSchema("True when creating a nagging task / accelerating habit reminder (e.g. 'nag me', 'nagging', 'accelerating', 'keep reminding me', 'sometime today/habit'). False for regular tasks."))
                 put("expirationIso", stringSchema("Expiration deadline for nagging tasks as yyyy-MM-dd or yyyy-MM-dd'T'HH:mm (e.g. end of today, end of week, end of month), or empty string if none."))
+                put("nagResetHour", intSchema("Optional per-task night-owl day-end reset hour (0..23, where 0=midnight, 2=2am, 3=3am). Use -1 to inherit the user's global default."))
+                put("nagWeekResetDay", intSchema("Optional per-task week reset day (1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat). Use 0 to inherit the user's global default."))
                 put("isRenotifyOverdue", boolSchema("True on REGULAR tasks to automatically re-notify when overdue/ignored in notification shade. False if not requested or if isNagging=true."))
                 put("renotifyIntervalMinutes", intSchema("Minutes between overdue re-notifications (1..1440) when isRenotifyOverdue=true (e.g. 15, 30, 60). Use 0 for default (30)."))
                 put("subtasks", JSONObject().apply {
@@ -130,7 +134,8 @@ class VigilAssistantEngine(private val context: Context) {
                 "title", "notes", "timingMode", "dueInMinutes", "dueIso",
                 "priority", "deliveryMode", "listName", "isStarred",
                 "recurrence", "recurrenceIntervalDays", "preRemindersCsv", "alarmVolumePercent",
-                "isNagging", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "subtasks",
+                "isNagging", "expirationIso", "nagResetHour", "nagWeekResetDay",
+                "isRenotifyOverdue", "renotifyIntervalMinutes", "subtasks",
             )))
         }
 
@@ -157,8 +162,10 @@ class VigilAssistantEngine(private val context: Context) {
                 put("deliveryMode", enumSchema(listOf("STANDARD", "PERSISTENT", "FULL_SCREEN_ALARM"), "Alert delivery style (PERSISTENT = pinned/sticky notification)."))
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time."))
                 put("alarmVolumePercent", intSchema("Per-alarm volume 5..100 for update_task / create_task (soft=25, medium=55, loud=80, max=100)."))
-                put("isNagging", boolSchema("True to convert/set task as a nagging task (accelerating reminders); false for regular task."))
+                put("isNagging", boolSchema("True to convert/set task as a nagging task (accelerating reminders; clears pre-reminders); false for regular task."))
                 put("expirationIso", stringSchema("Expiration deadline date yyyy-MM-dd or yyyy-MM-dd'T'HH:mm for nagging task."))
+                put("nagResetHour", intSchema("Per-task night-owl reset hour 0..23, or -1 to reset back to global default."))
+                put("nagWeekResetDay", intSchema("Per-task week reset day 1=Sun..7=Sat, or 0 to reset back to global default."))
                 put("isRenotifyOverdue", boolSchema("True to enable overdue re-notification on a regular task; false to disable."))
                 put("renotifyIntervalMinutes", intSchema("Minutes (1..1440) between overdue re-notifications on a regular task."))
                 put("recurrence", enumSchema(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY", "CUSTOM_DAYS"), "Recurrence pattern."))
@@ -918,19 +925,19 @@ class VigilAssistantEngine(private val context: Context) {
                - "in N minutes / hours / N min from now": `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=N` (convert hours to minutes: 1h=60, 2h=120), `dueIso=""`.
                - Fixed clock time ("at 6pm", "tomorrow at 9:30"): `timingMode="EXACT_DATETIME"`, `dueInMinutes=0`, `dueIso="yyyy-MM-dd'T'HH:mm"`.
                - Date-only ("today", "tomorrow" with no clock time): `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE` (or `TOMORROW_DATE`).
-               - Nagging task ("nagging", "nag me", "accelerating", "study habit", "keep reminding me", "anytime/sometime today with reminders", "habit", "streak"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, and set `expirationIso` if a deadline is mentioned ("expires today/end of today" -> TODAY_DATE, "end of week" -> Sunday date yyyy-MM-dd, "end of month" -> last day of current month yyyy-MM-dd, else ""). Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
+               - Nagging task ("nagging", "nag me", "accelerating", "study habit", "keep reminding me", "anytime/sometime today with reminders", "habit", "streak"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, and set `expirationIso` if a deadline is mentioned ("expires today/end of today" -> TODAY_DATE, "end of week" -> matching week-reset day date yyyy-MM-dd, "end of month" -> last day of current month yyyy-MM-dd, else ""). Set `nagResetHour` (0..23, or -1 to inherit global default) and `nagWeekResetDay` (1=Sun..7=Sat, or 0 to inherit global default) if specified. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
                - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
                - Delivery words: "pin" / "pinning" / "pinned" / "sticky" → `PERSISTENT`; "alarm" / "ring" / "wake me" / urgent deadline → `FULL_SCREEN_ALARM`; otherwise `STANDARD`.
                - Alarm volume words: "soft/quiet/gentle" → `25`, "medium/normal" → `55`, "loud" → `80`, "max/full" → `100`, explicit percent → that number (`5..100`), otherwise `0` (default 60%).
             4. Examples:
-               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
+               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `nagResetHour=-1`, `nagWeekResetDay=0`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
                - "Wake me up tomorrow at 7am with a soft 30% alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `deliveryMode="FULL_SCREEN_ALARM"`, `alarmVolumePercent=30`.
-               - "Add a nagging task to study expiring at the end of today" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `isNagging=true`, `expirationIso=TODAY_DATE`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="STANDARD"`.
-               - "Pin a task to pay rent at 6pm and re-notify me every 20 minutes if overdue" → `title="Pay rent"`, `timingMode="EXACT_DATETIME"`, `dueIso=TODAY_DATE+"T18:00"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `isRenotifyOverdue=true`, `renotifyIntervalMinutes=20`.
+               - "Add a nagging task to study expiring at the end of week with day ending at 4am and week resetting Tuesday" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `expirationIso="<next Tuesday yyyy-MM-dd>"`, `nagResetHour=4`, `nagWeekResetDay=3`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="STANDARD"`.
+               - "Pin a task to pay rent at 6pm and re-notify me every 20 minutes if overdue" → `title="Pay rent"`, `timingMode="EXACT_DATETIME"`, `dueIso=TODAY_DATE+"T18:00"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `nagResetHour=-1`, `nagWeekResetDay=0`, `isRenotifyOverdue=true`, `renotifyIntervalMinutes=20`.
                - "Start a 10 min focus called Study with 200 steps challenge" → `actions`: `[{type:"start_focus", durationMinutes:10, label:"Study", challengeType:"WALK_STEPS", stepTarget:200, summary:"Start 10m focus · 200 steps"}]`.
                - "Start a 15 min focus with a random not so hard challenge" → `actions`: `[{type:"start_focus", durationMinutes:15, randomChallenge:true, challengeDifficulty:"EASY", summary:"Start 15m focus · Random easy challenge"}]`.
             5. Put non-create actions (`update_task`, `complete_task`, `reschedule_task`, `snooze_task`, `delete_task`, `clear_completed`, `create_list`, `update_setting`, `start_focus`) inside `actions`. Never invent task IDs.
-            6. On `update_task`, you can adjust `alarmVolumePercent` (5..100), toggle/convert `isNagging` and `expirationIso`, or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
+            6. On `update_task`, you can adjust `alarmVolumePercent` (5..100), toggle/convert `isNagging` (converting to nagging automatically clears pre-reminders and due time), `expirationIso`, `nagResetHour` (0..23, or -1 to inherit global), `nagWeekResetDay` (1=Sun..7=Sat, or 0 to inherit global), or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
             7. On `start_focus`, if the user asks for a random/surprise challenge set `randomChallenge=true` and `challengeDifficulty` (`EASY`, `MEDIUM`, or `HARD`) — let the app pick randomly instead of claiming you picked a specific one before it runs.
             8. For destructive actions (`delete_task`, `clear_completed`), emit them in `actions` — the app asks the user to confirm before running.
             9. Attached images/screenshots: extract titles, dates, times, notes, and subtasks into `createTasks`.
@@ -958,6 +965,8 @@ class VigilAssistantEngine(private val context: Context) {
             - stickyNotifications: true | false
             - repostOnSwipe: true | false
             - defaultDeliveryMode: ${DeliveryMode.entries.joinToString(" | ") { it.name }}
+            - defaultNagResetHour: integer 0..23 (0 = midnight, 3 = 3:00 AM night-owl default)
+            - defaultNagWeekResetDay: integer 1..7 (1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat) or day name like "TUESDAY"
             - confirmDelete: true | false
             - maxAutoSnoozes: integer 0..10
             - autoCheckUpdatesEnabled: true | false
@@ -965,7 +974,7 @@ class VigilAssistantEngine(private val context: Context) {
 
             VIGIL HELP FACTS:
             - Tasks screen has collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Nagging Tasks, Completed), quick filters (All, High Priority, Starred), search, sort, and custom Lists.
-            - Anytime tasks were replaced by Nagging Tasks (built-in accelerating curve: ~4.5h morning, ~2.5h afternoon, ~1.5h evening, ~45m night, optional expiration deadline, and 3:00 AM night-owl streak reset). Regular tasks support optional Re-notify When Overdue with a custom minute interval.
+            - Anytime tasks were replaced by Nagging Tasks. When expiration is >24h away (weekly/monthly/custom), intervals scale as a percentage of remaining time (days apart early on, tightening smoothly); within the final 24h (or with no expiration), they accelerate from ~4.5h down to ~45m anchored to the Night-Owl reset hour. Both Night-Owl day-end reset hour and Week reset day have global defaults in Settings → Alarms & Notifications (Nagging & Reset Schedule) and per-task overrides on every nagging task. Converting a task to nagging clears its pre-reminders. Regular tasks support optional Re-notify When Overdue with a custom minute interval.
             - Focus Lock has two modes: Full Phone Lockdown and Block Selected Apps (Digital Wellbeing-style shield over blocked apps while Home, Phone, and unlocked apps stay usable).
             - Completion chimes live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
             - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used.
@@ -1012,6 +1021,7 @@ class VigilAssistantEngine(private val context: Context) {
                     "delivery=${settings.defaultDeliveryMode.name}, vibration=${settings.vibrationEnabled}/${settings.vibrationPattern.name}, " +
                     "overrideSilent=${settings.overrideSilentMode}, strictAlarmGuard=${settings.strictAlarmGuard}, " +
                     "sticky=${settings.stickyNotifications}, autoUpdates=${settings.autoCheckUpdatesEnabled}, " +
+                    "nagResetHour=${settings.defaultNagResetHour}, nagWeekResetDay=${com.example.util.TimeFormatters.formatDayOfWeek(settings.defaultNagWeekResetDay)}(${settings.defaultNagWeekResetDay}), " +
                     "preReminders=${settings.defaultPreReminders.joinToString(",")}"
             )
             appendLine("TASKS (${activeTasks.size} active, ${tasks.count { it.task.isCompleted }} completed):")
@@ -1036,6 +1046,8 @@ class VigilAssistantEngine(private val context: Context) {
                     if (t.isNagging) {
                         append(" | NAGGING")
                         t.expirationTimeMillis?.let { append(" exp=${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(it))}") }
+                        t.nagResetHour?.let { append(" resetH=$it") }
+                        t.nagWeekResetDay?.let { append(" wkReset=${com.example.util.TimeFormatters.formatDayOfWeekShort(it)}") }
                         if (t.streakCount > 0) append(" streak=${t.streakCount}")
                     } else if (t.isRenotifyOverdue) {
                         append(" | renotify=${t.renotifyIntervalMinutes}m")
@@ -1099,6 +1111,12 @@ class VigilAssistantEngine(private val context: Context) {
         val rawDueIso = obj.optNonNullString("dueIso")
         val isNagging = obj.optBoolean("isNagging", false) || timingMode == "NAGGING"
         val expirationIso = obj.optNonNullString("expirationIso")
+        val nagResetHour = if (obj.has("nagResetHour") && !obj.isNull("nagResetHour")) {
+            obj.optInt("nagResetHour", -1).takeIf { it in 0..23 }
+        } else null
+        val nagWeekResetDay = if (obj.has("nagWeekResetDay") && !obj.isNull("nagWeekResetDay")) {
+            obj.optInt("nagWeekResetDay", 0).takeIf { it in 1..7 }
+        } else null
         val isRenotifyOverdue = !isNagging && obj.optBoolean("isRenotifyOverdue", false)
         val renotifyIntervalMinutes = (obj.optPositiveInt("renotifyIntervalMinutes") ?: 30).coerceIn(1, 1440)
 
@@ -1170,7 +1188,7 @@ class VigilAssistantEngine(private val context: Context) {
             priority = prio,
             listName = obj.optNonNullString("listName"),
             deliveryMode = delivery,
-            preReminderMinutes = preList,
+            preReminderMinutes = if (isNagging) emptyList() else preList,
             recurrence = recurrence,
             recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1).coerceAtLeast(1),
             isStarred = obj.optBoolean("isStarred", false),
@@ -1178,6 +1196,8 @@ class VigilAssistantEngine(private val context: Context) {
             alarmVolumePercent = alarmVol,
             isNagging = isNagging,
             expirationIso = expirationIso,
+            nagResetHour = if (isNagging) nagResetHour else null,
+            nagWeekResetDay = if (isNagging) nagWeekResetDay else null,
             isRenotifyOverdue = isRenotifyOverdue,
             renotifyIntervalMinutes = renotifyIntervalMinutes,
             summary = "Add \"$title\"",
@@ -1235,24 +1255,33 @@ class VigilAssistantEngine(private val context: Context) {
                     "Assistant",
                     "Parsed create_task dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} exact=$hasExactTime prio=${prio.name} mode=${delivery?.name ?: "default"}",
                 )
+                val parsedNagging = obj.optBoolean("isNagging", false)
+                val parsedResetHour = if (obj.has("nagResetHour") && !obj.isNull("nagResetHour")) {
+                    obj.optInt("nagResetHour", -1).takeIf { it in 0..23 }
+                } else null
+                val parsedWeekResetDay = if (obj.has("nagWeekResetDay") && !obj.isNull("nagWeekResetDay")) {
+                    obj.optInt("nagWeekResetDay", 0).takeIf { it in 1..7 }
+                } else null
                 AssistantAction.CreateTask(
                     title = title,
                     notes = obj.optNonNullString("notes").orEmpty(),
-                    dueIso = dueIso,
-                    dueInMinutes = dueInMinutes,
-                    hasExactTime = hasExactTime,
+                    dueIso = if (parsedNagging) null else dueIso,
+                    dueInMinutes = if (parsedNagging) null else dueInMinutes,
+                    hasExactTime = if (parsedNagging) false else hasExactTime,
                     priority = prio,
                     listName = obj.optNonNullString("listName"),
                     deliveryMode = delivery,
-                    preReminderMinutes = preList,
-                    recurrence = recurrence,
+                    preReminderMinutes = if (parsedNagging) emptyList() else preList,
+                    recurrence = if (parsedNagging) RecurrenceType.NONE else recurrence,
                     recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1).coerceAtLeast(1),
                     isStarred = obj.optBoolean("isStarred", false),
                     subtasks = subs,
                     alarmVolumePercent = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100),
-                    isNagging = obj.optBoolean("isNagging", false),
+                    isNagging = parsedNagging,
                     expirationIso = obj.optNonNullString("expirationIso"),
-                    isRenotifyOverdue = !obj.optBoolean("isNagging", false) && obj.optBoolean("isRenotifyOverdue", false),
+                    nagResetHour = if (parsedNagging) parsedResetHour else null,
+                    nagWeekResetDay = if (parsedNagging) parsedWeekResetDay else null,
+                    isRenotifyOverdue = !parsedNagging && obj.optBoolean("isRenotifyOverdue", false),
                     renotifyIntervalMinutes = (obj.optPositiveInt("renotifyIntervalMinutes") ?: 30).coerceIn(1, 1440),
                     summary = summary.ifBlank { "Add \"$title\"" },
                 )
@@ -1296,6 +1325,12 @@ class VigilAssistantEngine(private val context: Context) {
                     alarmVolumePercent = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100),
                     isNagging = if (obj.has("isNagging") && !obj.isNull("isNagging")) obj.optBoolean("isNagging") else null,
                     expirationIso = obj.optNonNullString("expirationIso"),
+                    nagResetHour = if (obj.has("nagResetHour") && !obj.isNull("nagResetHour")) {
+                        obj.optInt("nagResetHour", -99).takeIf { it in -1..23 }
+                    } else null,
+                    nagWeekResetDay = if (obj.has("nagWeekResetDay") && !obj.isNull("nagWeekResetDay")) {
+                        obj.optInt("nagWeekResetDay", -99).takeIf { it in 0..7 }
+                    } else null,
                     isRenotifyOverdue = if (obj.has("isRenotifyOverdue") && !obj.isNull("isRenotifyOverdue")) obj.optBoolean("isRenotifyOverdue") else null,
                     renotifyIntervalMinutes = obj.optPositiveInt("renotifyIntervalMinutes")?.coerceIn(1, 1440),
                     summary = summary,
