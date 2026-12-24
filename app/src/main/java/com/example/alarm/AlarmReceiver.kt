@@ -52,9 +52,6 @@ class AlarmReceiver : BroadcastReceiver() {
                             expirationTimeMillis = nextExp,
                             recurrence = task.recurrence,
                             recurrenceIntervalDays = task.recurrenceIntervalDays,
-                            quietHoursEnabled = settings.quietHoursEnabled,
-                            quietStartMinutes = settings.quietHoursStartMinutes,
-                            quietEndMinutes = settings.quietHoursEndMinutes,
                         )
                         val rolled = task.copy(
                             nagWindowStartMillis = nextStart,
@@ -67,17 +64,13 @@ class AlarmReceiver : BroadcastReceiver() {
                             updatedAt = now,
                         )
                         app.dao.updateTask(rolled)
-                        val quietNow = settings.quietHoursEnabled && TimeFormatters.isInsideQuietHours(
-                            now, settings.quietHoursStartMinutes, settings.quietHoursEndMinutes,
-                        )
                         VigilNotificationHelper.postNagMissedNotification(
                             context = context,
                             task = task,
                             nextExpirationMillis = nextExp,
                             nextWindowStartMillis = nextStart,
-                            silent = quietNow,
                         )
-                        AlarmScheduler.scheduleTask(context, rolled, settings)
+                        AlarmScheduler.scheduleTask(context, rolled)
                     } else {
                         val expired = task.copy(
                             nagMissed = true,
@@ -86,22 +79,15 @@ class AlarmReceiver : BroadcastReceiver() {
                             updatedAt = now,
                         )
                         app.dao.updateTask(expired)
-                        val quietNow = settings.quietHoursEnabled && TimeFormatters.isInsideQuietHours(
-                            now, settings.quietHoursStartMinutes, settings.quietHoursEndMinutes,
-                        )
-                        VigilNotificationHelper.postNagMissedNotification(context, task, null, silent = quietNow)
+                        VigilNotificationHelper.postNagMissedNotification(context, task, null)
                         AlarmScheduler.cancelTask(context, task.id, task.preReminderMinutes)
                     }
                     com.example.widget.WidgetUpdater.updateAllWidgets(context)
                     return@launch
                 }
 
-                val insideQuietHours = settings.quietHoursEnabled && TimeFormatters.isInsideQuietHours(
-                    now, settings.quietHoursStartMinutes, settings.quietHoursEndMinutes,
-                )
-
                 if (isPreReminder) {
-                    if (task.isNagging || insideQuietHours) return@launch
+                    if (task.isNagging) return@launch
                     VigilNotificationHelper.postReminderNotification(
                         context = context,
                         task = task,
@@ -111,108 +97,37 @@ class AlarmReceiver : BroadcastReceiver() {
                     )
                 } else {
                     if (task.isNagging && task.nagMissed) return@launch
-
-                    if (task.isNagging) {
-                        val wasSnoozed = task.snoozedUntilMillis != null
-                        if (insideQuietHours && !wasSnoozed) {
-                            // Never interrupt sleep for automatic nagging nudges — defer into daytime hours
-                            val deferredNag = TimeFormatters.adjustForQuietHours(
-                                candidateMillis = now,
-                                nowMillis = now,
-                                expirationTimeMillis = task.expirationTimeMillis,
-                                quietHoursEnabled = true,
-                                quietStartMinutes = settings.quietHoursStartMinutes,
-                                quietEndMinutes = settings.quietHoursEndMinutes,
-                            )
-                            val updated = task.copy(
-                                nextNagAtMillis = deferredNag,
-                                snoozedUntilMillis = null,
-                                updatedAt = now,
-                            )
-                            app.dao.updateTask(updated)
-                            AlarmScheduler.scheduleTask(context, updated, settings)
-                            com.example.widget.WidgetUpdater.updateAllWidgets(context)
-                            return@launch
+                    when (task.deliveryMode) {
+                        DeliveryMode.FULL_SCREEN_ALARM -> {
+                            AlarmRingingService.start(context, task.id, isTest = false)
                         }
-
-                        val effectiveMode = TimeFormatters.resolveNagDeliveryMode(
-                            naggingMode = task.naggingMode,
-                            fallbackMode = task.deliveryMode,
-                            nowMillis = now,
+                        DeliveryMode.PERSISTENT, DeliveryMode.STANDARD -> {
+                            VigilNotificationHelper.postReminderNotification(
+                                context = context,
+                                task = task,
+                                settings = settings,
+                                isPreReminder = false,
+                            )
+                        }
+                    }
+                    if (task.isNagging) {
+                        val effectiveNow = maxOf(now, task.nagWindowStartMillis ?: now)
+                        val nextNag = TimeFormatters.computeNextNagTriggerMillis(
+                            nowMillis = effectiveNow,
                             windowStartMillis = task.nagWindowStartMillis,
                             expirationTimeMillis = task.expirationTimeMillis,
+                            recurrence = task.recurrence,
+                            recurrenceIntervalDays = task.recurrenceIntervalDays,
                         )
-                        when (effectiveMode) {
-                            DeliveryMode.FULL_SCREEN_ALARM -> {
-                                AlarmRingingService.start(context, task.id, isTest = false)
-                            }
-                            DeliveryMode.PERSISTENT, DeliveryMode.STANDARD -> {
-                                VigilNotificationHelper.postReminderNotification(
-                                    context = context,
-                                    task = task,
-                                    settings = settings,
-                                    isPreReminder = false,
-                                )
-                            }
-                        }
-
-                        val effectiveNow = maxOf(now, task.nagWindowStartMillis ?: now)
-                        val exp = task.expirationTimeMillis
-                        val nextNag = if (task.isEscalatingNagging && effectiveMode == DeliveryMode.FULL_SCREEN_ALARM) {
-                            // Avoid repeated alarm spam during the final stretch — fire once (or at most hourly if time remains)
-                            val hourLater = now + 60L * 60_000L
-                            if (exp != null && hourLater < exp - 10L * 60_000L) {
-                                TimeFormatters.adjustForQuietHours(
-                                    candidateMillis = hourLater,
-                                    nowMillis = now,
-                                    expirationTimeMillis = exp,
-                                    quietHoursEnabled = settings.quietHoursEnabled,
-                                    quietStartMinutes = settings.quietHoursStartMinutes,
-                                    quietEndMinutes = settings.quietHoursEndMinutes,
-                                )
-                            } else {
-                                null
-                            }
-                        } else {
-                            TimeFormatters.computeNextNagTriggerMillis(
-                                nowMillis = effectiveNow,
-                                windowStartMillis = task.nagWindowStartMillis,
-                                expirationTimeMillis = exp,
-                                recurrence = task.recurrence,
-                                recurrenceIntervalDays = task.recurrenceIntervalDays,
-                                quietHoursEnabled = settings.quietHoursEnabled,
-                                quietStartMinutes = settings.quietHoursStartMinutes,
-                                quietEndMinutes = settings.quietHoursEndMinutes,
-                            )
-                        }
                         val updated = task.copy(
                             nextNagAtMillis = nextNag,
                             snoozedUntilMillis = null,
                             updatedAt = now,
                         )
                         app.dao.updateTask(updated)
-                        AlarmScheduler.scheduleTask(context, updated, settings)
-                    } else {
-                        val isAlarm = task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM
-                        val allowDuringQuiet = !insideQuietHours || (isAlarm && settings.quietHoursAllowAlarms)
-                        if (allowDuringQuiet) {
-                            when (task.deliveryMode) {
-                                DeliveryMode.FULL_SCREEN_ALARM -> {
-                                    AlarmRingingService.start(context, task.id, isTest = false)
-                                }
-                                DeliveryMode.PERSISTENT, DeliveryMode.STANDARD -> {
-                                    VigilNotificationHelper.postReminderNotification(
-                                        context = context,
-                                        task = task,
-                                        settings = settings,
-                                        isPreReminder = false,
-                                    )
-                                }
-                            }
-                        }
-                        if (task.isRenotifyOverdue) {
-                            AlarmScheduler.scheduleTask(context, task, settings)
-                        }
+                        AlarmScheduler.scheduleTask(context, updated)
+                    } else if (task.isRenotifyOverdue) {
+                        AlarmScheduler.scheduleTask(context, task)
                     }
                     com.example.widget.WidgetUpdater.updateAllWidgets(context)
                 }

@@ -23,7 +23,7 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val appSettings = app.settingsRepository.getSettings()
-                    AlarmScheduler.rescheduleAll(context, app.dao, appSettings)
+                    AlarmScheduler.rescheduleAll(context, app.dao)
                     val focus = app.focusRepository.getSession()
                     if (focus.isActive) {
                         val now = System.currentTimeMillis()

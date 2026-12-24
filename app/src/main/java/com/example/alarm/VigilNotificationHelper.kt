@@ -253,33 +253,18 @@ object VigilNotificationHelper {
         ensureBaseChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val now = System.currentTimeMillis()
-        val effectiveNagMode = if (task.isNagging) {
-            TimeFormatters.resolveNagDeliveryMode(
-                naggingMode = task.naggingMode,
-                fallbackMode = task.deliveryMode,
-                nowMillis = now,
-                windowStartMillis = task.nagWindowStartMillis,
-                expirationTimeMillis = task.expirationTimeMillis,
-            )
-        } else task.deliveryMode
         val isPersistent = when {
             isPreReminder -> true
-            task.isNagging -> effectiveNagMode == DeliveryMode.PERSISTENT
+            task.isNagging -> task.deliveryMode == DeliveryMode.PERSISTENT
             else -> task.deliveryMode != DeliveryMode.STANDARD || settings.stickyNotifications
         }
         val channelId = ensureSoundChannel(context, task.soundKey, task.customSoundUri)
         val notifId = notificationIdForTask(task.id, isPreReminder, preMinutes)
 
+        val now = System.currentTimeMillis()
         val contentText = customSubtitle ?: when {
-            task.isNagging -> {
-                val baseCopy = TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
-                if (task.isEscalatingNagging && effectiveNagMode == DeliveryMode.PERSISTENT) {
-                    "Pinned · $baseCopy"
-                } else {
-                    baseCopy
-                }
-            }
+            task.isNagging ->
+                TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
             isPreReminder && task.dueTimeMillis != null ->
                 "Due in ${TimeFormatters.formatMinutesChip(preMinutes).replace(" before", "")} · ${TimeFormatters.formatClockTime(task.dueTimeMillis)}"
             task.snoozedUntilMillis != null ->
@@ -395,20 +380,6 @@ object VigilNotificationHelper {
                 "+${settings.defaultSnoozeMinutes}m",
                 snoozePending,
             )
-        val snooze10Intent = Intent(context, NotificationActionReceiver::class.java).apply {
-            action = ACTION_SNOOZE
-            putExtra(EXTRA_TASK_ID, task.id)
-            putExtra(EXTRA_SNOOZE_MINUTES, 10)
-            putExtra(EXTRA_NOTIF_ID, notifId)
-            putExtra(EXTRA_IS_TEST, isTest)
-        }
-        val snooze10Pending = PendingIntent.getBroadcast(
-            context,
-            notifId + 6,
-            snooze10Intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
         val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_DISMISS
             putExtra(EXTRA_TASK_ID, task.id)
@@ -426,17 +397,7 @@ object VigilNotificationHelper {
         if (task.isNagging) {
             builder.addAction(
                 R.drawable.ic_stat_vigil,
-                "+10m",
-                snooze10Pending,
-            )
-            builder.addAction(
-                R.drawable.ic_stat_vigil,
-                context.getString(R.string.action_reschedule),
-                reschedulePending,
-            )
-            builder.addAction(
-                R.drawable.ic_stat_vigil,
-                "Okay",
+                context.getString(R.string.action_dismiss),
                 dismissPending,
             )
         } else {
@@ -449,7 +410,7 @@ object VigilNotificationHelper {
 
         if (isPersistent && settings.repostOnSwipe && !isTest && !task.isNagging) {
             builder.setDeleteIntent(deletePending)
-        } else if (isPersistent && settings.repostOnSwipe && !isTest && effectiveNagMode == DeliveryMode.PERSISTENT) {
+        } else if (isPersistent && settings.repostOnSwipe && !isTest && task.deliveryMode == DeliveryMode.PERSISTENT) {
             builder.setDeleteIntent(deletePending)
         }
 
@@ -469,7 +430,6 @@ object VigilNotificationHelper {
         task: TaskEntity,
         nextExpirationMillis: Long?,
         nextWindowStartMillis: Long? = null,
-        silent: Boolean = false,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureBaseChannels(context)
@@ -514,8 +474,7 @@ object VigilNotificationHelper {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
-            .setSilent(silent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(openPending)

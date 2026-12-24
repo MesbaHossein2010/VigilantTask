@@ -268,18 +268,6 @@ private class TodayWidgetViewsFactory(
                                 }
                                 else -> metaParts.add("Open-ended nudge")
                             }
-                            if (task.isEscalatingNagging && !task.nagMissed) {
-                                val eff = TimeFormatters.resolveNagDeliveryMode(
-                                    task.naggingMode, task.deliveryMode, nowMs, task.nagWindowStartMillis, task.expirationTimeMillis,
-                                )
-                                metaParts.add(
-                                    when (eff) {
-                                        DeliveryMode.FULL_SCREEN_ALARM -> "Alarm stage"
-                                        DeliveryMode.PERSISTENT -> "Pinned stage"
-                                        DeliveryMode.STANDARD -> "Esc (Normal)"
-                                    }
-                                )
-                            }
                             if (task.recurrence != com.example.data.local.RecurrenceType.NONE) {
                                 metaParts.add(task.recurrence.label)
                                 if (task.streakCount > 0) metaParts.add("${task.streakCount} streak")

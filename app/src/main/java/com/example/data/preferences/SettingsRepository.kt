@@ -48,10 +48,6 @@ class SettingsRepository(private val context: Context) {
         val STICKY_NOTIFS = booleanPreferencesKey("sticky_notifs")
         val REPOST_ON_SWIPE = booleanPreferencesKey("repost_on_swipe")
         val DEFAULT_DELIVERY = stringPreferencesKey("default_delivery")
-        val QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
-        val QUIET_HOURS_START_MIN = intPreferencesKey("quiet_hours_start_min")
-        val QUIET_HOURS_END_MIN = intPreferencesKey("quiet_hours_end_min")
-        val QUIET_HOURS_ALLOW_ALARMS = booleanPreferencesKey("quiet_hours_allow_alarms")
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         val TASK_COMPLETION_ENABLED = booleanPreferencesKey("task_completion_enabled")
         val TASK_COMPLETION_SOUND = stringPreferencesKey("task_completion_sound")
@@ -103,10 +99,6 @@ class SettingsRepository(private val context: Context) {
             defaultDeliveryMode = DeliveryMode.fromName(
                 prefs[Keys.DEFAULT_DELIVERY] ?: defaultSettings.defaultDeliveryMode.name
             ),
-            quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: defaultSettings.quietHoursEnabled,
-            quietHoursStartMinutes = (prefs[Keys.QUIET_HOURS_START_MIN] ?: defaultSettings.quietHoursStartMinutes).coerceIn(0, 1439),
-            quietHoursEndMinutes = (prefs[Keys.QUIET_HOURS_END_MIN] ?: defaultSettings.quietHoursEndMinutes).coerceIn(0, 1439),
-            quietHoursAllowAlarms = prefs[Keys.QUIET_HOURS_ALLOW_ALARMS] ?: defaultSettings.quietHoursAllowAlarms,
             confirmDelete = prefs[Keys.CONFIRM_DELETE] ?: defaultSettings.confirmDelete,
             taskCompletionSoundEnabled = prefs[Keys.TASK_COMPLETION_ENABLED] ?: defaultSettings.taskCompletionSoundEnabled,
             taskCompletionSoundKey = prefs[Keys.TASK_COMPLETION_SOUND] ?: defaultSettings.taskCompletionSoundKey,
@@ -147,10 +139,6 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.STICKY_NOTIFS] = updated.stickyNotifications
             prefs[Keys.REPOST_ON_SWIPE] = updated.repostOnSwipe
             prefs[Keys.DEFAULT_DELIVERY] = updated.defaultDeliveryMode.name
-            prefs[Keys.QUIET_HOURS_ENABLED] = updated.quietHoursEnabled
-            prefs[Keys.QUIET_HOURS_START_MIN] = updated.quietHoursStartMinutes.coerceIn(0, 1439)
-            prefs[Keys.QUIET_HOURS_END_MIN] = updated.quietHoursEndMinutes.coerceIn(0, 1439)
-            prefs[Keys.QUIET_HOURS_ALLOW_ALARMS] = updated.quietHoursAllowAlarms
             prefs[Keys.CONFIRM_DELETE] = updated.confirmDelete
             prefs[Keys.TASK_COMPLETION_ENABLED] = updated.taskCompletionSoundEnabled
             prefs[Keys.TASK_COMPLETION_SOUND] = updated.taskCompletionSoundKey

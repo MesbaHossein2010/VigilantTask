@@ -83,16 +83,13 @@ class VigilAssistantEngine(private val context: Context) {
           "preRemindersCsv" (string, e.g. "30,10" or ""),
           "alarmVolumePercent" (integer 5..100 for FULL_SCREEN_ALARM, 0 for default 60%),
           "isNagging" (boolean: true for nagging tasks / flexible time-window reminders),
-          "naggingMode" ("ACCELERATING" | "ESCALATING": ESCALATING ramps normal -> pinned -> full-screen alarm across the window; ACCELERATING keeps one alert style),
-          "escalatePinPercent" (integer 0..100: when Pinned starts along the window for ESCALATING, 0 = from first alert, 100 = skip Pinned, default 45),
-          "escalateAlarmPercent" (integer 0..100: when Alarm starts along the window for ESCALATING, >= escalatePinPercent, 100 = no Alarm, default 85),
           "windowStartIso" (string: "yyyy-MM-dd'T'HH:mm" or "yyyy-MM-dd" when the nagging window opens, or "" to start right now),
           "windowDurationMinutes" (integer: window length in minutes e.g. 720 for 12h, or 0 if using expirationIso / open-ended),
           "expirationIso" (string: "yyyy-MM-dd'T'HH:mm" or "yyyy-MM-dd" deadline when nagging window expires, or "" if using windowDurationMinutes or open-ended),
           "isRenotifyOverdue" (boolean: true on regular tasks to re-notify automatically if overdue/ignored),
           "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
           "subtasks" (array of strings).
-        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "isNagging", "naggingMode", "escalatePinPercent", "escalateAlarmPercent", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
+        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "isNagging", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
     """.trimIndent()
 
     private val transcriptionSystemText =
@@ -122,9 +119,6 @@ class VigilAssistantEngine(private val context: Context) {
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time (e.g. '30,10'), or empty string for default."))
                 put("alarmVolumePercent", intSchema("Alarm volume 5..100 for FULL_SCREEN_ALARM (soft=25, medium=55, loud=80, max=100). Use 0 for default 60%."))
                 put("isNagging", boolSchema("True when creating a nagging task / flexible time-window reminder (e.g. 'nag me', 'anytime before 3am', '12-hour window every Tuesday', 'keep reminding me until done'). False for regular tasks."))
-                put("naggingMode", enumSchema(listOf("ACCELERATING", "ESCALATING"), "For nagging tasks with a deadline: ESCALATING ramps normal notification -> pinned notification -> full-screen alarm across the window; ACCELERATING keeps one alert style."))
-                put("escalatePinPercent", intSchema("Optional 0..100 window percent where Pinned notifications begin for ESCALATING (default 45, 0 = from first alert, 100 = skip Pinned)."))
-                put("escalateAlarmPercent", intSchema("Optional 0..100 window percent where Full-Screen Alarms begin for ESCALATING (default 85, must be >= escalatePinPercent, 100 = no alarms)."))
                 put("windowStartIso", stringSchema("Optional window start date-time yyyy-MM-dd'T'HH:mm (e.g. next Tuesday at 13:00 for 'every Tuesday at 1pm'), or empty string to start right now."))
                 put("windowDurationMinutes", intSchema("Optional nagging window length in minutes (e.g. 720 for 12 hours, 1440 for 24 hours). Use 0 when specifying expirationIso directly or when open-ended."))
                 put("expirationIso", stringSchema("Expiration deadline for nagging tasks as yyyy-MM-dd'T'HH:mm (exact time, e.g. '2026-12-25T03:00' for 'expires at 3am') or yyyy-MM-dd, or empty string if using windowDurationMinutes or open-ended."))
@@ -140,7 +134,7 @@ class VigilAssistantEngine(private val context: Context) {
                 "title", "notes", "timingMode", "dueInMinutes", "dueIso",
                 "priority", "deliveryMode", "listName", "isStarred",
                 "recurrence", "recurrenceIntervalDays", "preRemindersCsv", "alarmVolumePercent",
-                "isNagging", "naggingMode", "windowStartIso", "windowDurationMinutes", "expirationIso",
+                "isNagging", "windowStartIso", "windowDurationMinutes", "expirationIso",
                 "isRenotifyOverdue", "renotifyIntervalMinutes", "subtasks",
             )))
         }
@@ -169,9 +163,6 @@ class VigilAssistantEngine(private val context: Context) {
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time."))
                 put("alarmVolumePercent", intSchema("Per-alarm volume 5..100 for update_task / create_task (soft=25, medium=55, loud=80, max=100)."))
                 put("isNagging", boolSchema("True to convert/set task as a nagging task (flexible time window; clears pre-reminders and due time); false for regular task."))
-                put("naggingMode", enumSchema(listOf("ACCELERATING", "ESCALATING"), "Set ESCALATING to ramp normal -> pinned -> full-screen alarm across a nagging task's window, or ACCELERATING for steady alert style."))
-                put("escalatePinPercent", intSchema("Updated 0..100 window percent where Pinned starts for ESCALATING (100 = skip Pinned)."))
-                put("escalateAlarmPercent", intSchema("Updated 0..100 window percent where Alarm starts for ESCALATING (100 = no Alarm)."))
                 put("windowStartIso", stringSchema("Updated nagging window start time yyyy-MM-dd'T'HH:mm or yyyy-MM-dd."))
                 put("windowDurationMinutes", intSchema("Updated nagging window length in minutes (e.g. 720 for 12h)."))
                 put("clearWindowStart", boolSchema("True to reset nagging window start to right now."))
@@ -935,21 +926,20 @@ class VigilAssistantEngine(private val context: Context) {
                - "in N minutes / hours / N min from now": `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=N` (convert hours to minutes: 1h=60, 2h=120), `dueIso=""`.
                - Fixed clock time ("at 6pm", "tomorrow at 9:30"): `timingMode="EXACT_DATETIME"`, `dueInMinutes=0`, `dueIso="yyyy-MM-dd'T'HH:mm"`.
                - Date-only ("today", "tomorrow" with no clock time): `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE` (or `TOMORROW_DATE`).
-               - Nagging task ("nagging", "nag me", "anytime before X", "window of X hours", "keep reminding me until done", "study every day expiring at 3am", "every Tuesday at 1pm for 12 hours"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`. Set `windowStartIso` (`"yyyy-MM-dd'T'HH:mm"`) when the window starts in the future (or `""` to start now), set `windowDurationMinutes` when a duration like "12 hours" (`720`) or "24 hours" (`1440`) is stated, set `expirationIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) when a deadline clock time/date is given (e.g. "expires at 3am" -> `<tomorrow>T03:00`), and set `recurrence` (`"DAILY"`, `"WEEKDAYS"`, `"WEEKLY"`, `"BIWEEKLY"`, `"MONTHLY"`, `"CUSTOM_DAYS"`, or `"NONE"`) — repeating shifts the ENTIRE time window (start + duration -> expiration) forward together! Set `naggingMode="ESCALATING"` when the user asks to escalate alerts ("normal then pinned then alarm", "escalating", "ramp up from notification to alarm"); otherwise `"ACCELERATING"`. Default nagging `deliveryMode` to `"PERSISTENT"` (or `"STANDARD"` for gentle check-ins) — never hijack with `FULL_SCREEN_ALARM` unless explicitly asked for an alarm or escalating delivery. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
+               - Nagging task ("nagging", "nag me", "anytime before X", "window of X hours", "keep reminding me until done", "study every day expiring at 3am", "every Tuesday at 1pm for 12 hours"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`. Set `windowStartIso` (`"yyyy-MM-dd'T'HH:mm"`) when the window starts in the future (or `""` to start now), set `windowDurationMinutes` when a duration like "12 hours" (`720`) or "24 hours" (`1440`) is stated, set `expirationIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) when a deadline clock time/date is given (e.g. "expires at 3am" -> `<tomorrow>T03:00`), and set `recurrence` (`"DAILY"`, `"WEEKDAYS"`, `"WEEKLY"`, `"BIWEEKLY"`, `"MONTHLY"`, `"CUSTOM_DAYS"`, or `"NONE"`) — repeating shifts the ENTIRE time window (start + duration -> expiration) forward together! Default nagging `deliveryMode` to `"PERSISTENT"` (or `"STANDARD"` for gentle check-ins) — never hijack with `FULL_SCREEN_ALARM` unless explicitly asked for an alarm. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
                - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
                - Delivery words: "pin" / "pinning" / "pinned" / "sticky" → `PERSISTENT`; "alarm" / "ring" / "wake me" / urgent deadline → `FULL_SCREEN_ALARM`; otherwise `STANDARD`.
                - Alarm volume words: "soft/quiet/gentle" → `25`, "medium/normal" → `55`, "loud" → `80`, "max/full" → `100`, explicit percent → that number (`5..100`), otherwise `0` (default 60%).
             4. Examples:
-               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `naggingMode="ACCELERATING"`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
+               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
                - "Wake me up tomorrow at 7am with a soft 30% alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `deliveryMode="FULL_SCREEN_ALARM"`, `alarmVolumePercent=30`.
-               - "Add a nagging task to study every day expiring at 3am" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `naggingMode="ACCELERATING"`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=TOMORROW_DATE+"T03:00"`, `recurrence="DAILY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
-               - "Nag me to submit the report by 10pm escalating from normal to pinned to alarm" → `title="Submit report"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `naggingMode="ESCALATING"`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=TODAY_DATE+"T22:00"`, `recurrence="NONE"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
-               - "Every Tuesday at 1pm give me a 12-hour nagging window to clean my desk" → `title="Clean my desk"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `naggingMode="ACCELERATING"`, `windowStartIso="<next Tuesday yyyy-MM-dd>T13:00"`, `windowDurationMinutes=720`, `expirationIso=""`, `recurrence="WEEKLY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
-               - "Pin a task to pay rent at 6pm and re-notify me every 20 minutes if overdue" → `title="Pay rent"`, `timingMode="EXACT_DATETIME"`, `dueIso=TODAY_DATE+"T18:00"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `naggingMode="ACCELERATING"`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=true`, `renotifyIntervalMinutes=20`.
+               - "Add a nagging task to study every day expiring at 3am" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=TOMORROW_DATE+"T03:00"`, `recurrence="DAILY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
+               - "Every Tuesday at 1pm give me a 12-hour nagging window to clean my desk" → `title="Clean my desk"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `windowStartIso="<next Tuesday yyyy-MM-dd>T13:00"`, `windowDurationMinutes=720`, `expirationIso=""`, `recurrence="WEEKLY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
+               - "Pin a task to pay rent at 6pm and re-notify me every 20 minutes if overdue" → `title="Pay rent"`, `timingMode="EXACT_DATETIME"`, `dueIso=TODAY_DATE+"T18:00"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=true`, `renotifyIntervalMinutes=20`.
                - "Start a 10 min focus called Study with 200 steps challenge" → `actions`: `[{type:"start_focus", durationMinutes:10, label:"Study", challengeType:"WALK_STEPS", stepTarget:200, summary:"Start 10m focus · 200 steps"}]`.
                - "Start a 15 min focus with a random not so hard challenge" → `actions`: `[{type:"start_focus", durationMinutes:15, randomChallenge:true, challengeDifficulty:"EASY", summary:"Start 15m focus · Random easy challenge"}]`.
             5. Put non-create actions (`update_task`, `complete_task`, `reschedule_task`, `snooze_task`, `delete_task`, `clear_completed`, `create_list`, `update_setting`, `start_focus`) inside `actions`. Never invent task IDs.
-            6. On `update_task`, you can adjust `alarmVolumePercent` (5..100), toggle/convert `isNagging` (converting to nagging automatically clears pre-reminders and due time and switches alarms to persistent unless you pass `deliveryMode`), set `naggingMode` (`"ESCALATING"` or `"ACCELERATING"`), customize the escalation split with `escalatePinPercent` (`0..100`, default 45; 100 skips Pinned) and `escalateAlarmPercent` (`0..100`, default 85; 100 turns off Alarm), update `windowStartIso`, `windowDurationMinutes`, `clearWindowStart`, `expirationIso`, `recurrence` (repeats the whole nagging window), or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
+            6. On `update_task`, you can adjust `alarmVolumePercent` (5..100), toggle/convert `isNagging` (converting to nagging automatically clears pre-reminders and due time and switches alarms to persistent unless you pass `deliveryMode`), update `windowStartIso`, `windowDurationMinutes`, `clearWindowStart`, `expirationIso`, `recurrence` (repeats the whole nagging window), or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
             7. On `start_focus`, if the user asks for a random/surprise challenge set `randomChallenge=true` and `challengeDifficulty` (`EASY`, `MEDIUM`, or `HARD`) — let the app pick randomly instead of claiming you picked a specific one before it runs.
             8. For destructive actions (`delete_task`, `clear_completed`), emit them in `actions` — the app asks the user to confirm before running.
             9. Attached images/screenshots: extract titles, dates, times, notes, and subtasks into `createTasks`.
@@ -981,16 +971,10 @@ class VigilAssistantEngine(private val context: Context) {
             - maxAutoSnoozes: integer 0..10
             - autoCheckUpdatesEnabled: true | false
             - defaultPreReminders: comma-separated minutes, e.g. "30,15,5"
-            - quietHoursEnabled: true | false (pauses non-alarm notifications during sleep and shifts nagging reminders into awake daytime hours)
-            - quietHoursStartMinutes: integer 0..1439 or clock time like "00:00" / "11:00 PM" / "12:00 AM"
-            - quietHoursEndMinutes: integer 0..1439 or clock time like "08:00" / "8:00 AM"
-            - quietHoursAllowAlarms: true | false (allow regular full-screen wake-up alarms to ring during Quiet Hours)
 
             VIGIL HELP FACTS:
             - Tasks screen has collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Nagging Tasks, Completed), quick filters (All, High Priority, Starred), search, sort, and custom Lists.
-            - The Create/Edit Task menu is organized into clean collapsible sections: Essentials (title, list, priority, notes), Window & Repeat / Schedule & Repeat, Alerts & Sound (including Escalating Delivery and nested Sound & Alarm Options), and Subtasks.
-            - Anytime tasks were replaced by Nagging Tasks. A nagging task represents a flexible time window (optional start date+time, duration or expiration date+time, and optional Repeat). Reminders tighten smoothly as expiration nears (~25% of remaining time, from days apart down to 15m). With Escalating Delivery enabled on a nagging task with a deadline, an interactive two-node snapping timeline slider plots every planned alert (wider gaps early, tighter near the end) so users can click the nodes between alerts to assign Normal, Pinned, and Full-Screen Alarm stages (or skip Pinned / turn off Alarm). Repeating shifts the entire window (e.g. every Tuesday 1 PM for 12h, or every day ending 3 AM) when completed or missed; finishing early rests silently until the next window opens, while missing posts a Missed notification and resets the streak. One-time nagging tasks mark Expired under Overdue if missed. Converting a task to nagging clears its pre-reminders. Regular tasks support optional Re-notify When Overdue with a custom minute interval.
-            - Quiet Hours (under Settings → Alarms & Notifications, default 12:00 AM–8:00 AM) silences notifications during sleep, keeps wake-up alarms ringing if allowed, and automatically snaps weekly/multi-day nagging reminders into usable awake hours instead of midnight.
+            - Anytime tasks were replaced by Nagging Tasks. A nagging task represents a flexible time window (optional start date+time, duration or expiration date+time, and optional Repeat). Reminders tighten smoothly as expiration nears (~25% of remaining time, from days apart down to 15m). Repeating shifts the entire window (e.g. every Tuesday 1 PM for 12h, or every day ending 3 AM) when completed or missed; finishing early rests silently until the next window opens, while missing posts a Missed notification and resets the streak. One-time nagging tasks mark Expired under Overdue if missed. Converting a task to nagging clears its pre-reminders. Regular tasks support optional Re-notify When Overdue with a custom minute interval.
             - Focus Lock has two modes: Full Phone Lockdown and Block Selected Apps (Digital Wellbeing-style shield over blocked apps while Home, Phone, and unlocked apps stay usable).
             - Completion chimes live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
             - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used.
@@ -1037,8 +1021,7 @@ class VigilAssistantEngine(private val context: Context) {
                     "delivery=${settings.defaultDeliveryMode.name}, vibration=${settings.vibrationEnabled}/${settings.vibrationPattern.name}, " +
                     "overrideSilent=${settings.overrideSilentMode}, strictAlarmGuard=${settings.strictAlarmGuard}, " +
                     "sticky=${settings.stickyNotifications}, autoUpdates=${settings.autoCheckUpdatesEnabled}, " +
-                    "preReminders=${settings.defaultPreReminders.joinToString(",")}, " +
-                    "quietHours=${if (settings.quietHoursEnabled) "on" else "off"}(${com.example.util.TimeFormatters.formatMinutesOfDay(settings.quietHoursStartMinutes)}-${com.example.util.TimeFormatters.formatMinutesOfDay(settings.quietHoursEndMinutes)},allowAlarms=${settings.quietHoursAllowAlarms})"
+                    "preReminders=${settings.defaultPreReminders.joinToString(",")}"
             )
             appendLine("TASKS (${activeTasks.size} active, ${tasks.count { it.task.isCompleted }} completed):")
             if (selectedTasks.isEmpty()) {
@@ -1061,9 +1044,6 @@ class VigilAssistantEngine(private val context: Context) {
                     if (t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) append(" | vol=${t.alarmVolumePercent}%")
                     if (t.isNagging) {
                         append(" | NAGGING")
-                        if (t.isEscalatingNagging) {
-                            append(" ESCALATING(pin=${t.escalationPinPermille / 10}%,alarm=${t.escalationAlarmPermille / 10}%)")
-                        }
                         if (t.nagMissed) append(" EXPIRED")
                         val isResting = !t.nagMissed && t.nagWindowStartMillis != null && t.nagWindowStartMillis > nowMillis + 5_000L
                         if (isResting) append(" RESTING")
@@ -1139,7 +1119,6 @@ class VigilAssistantEngine(private val context: Context) {
         val rawDueInMin = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
         val rawDueIso = obj.optNonNullString("dueIso")
         val isNagging = obj.optBoolean("isNagging", false) || timingMode == "NAGGING"
-        val naggingMode = obj.optNonNullString("naggingMode")?.uppercase(Locale.US)
         val windowStartIso = obj.optNonNullString("windowStartIso")
         val windowDurationMinutes = obj.optPositiveInt("windowDurationMinutes")?.coerceAtMost(525_600)
         val expirationIso = obj.optNonNullString("expirationIso")
@@ -1226,9 +1205,6 @@ class VigilAssistantEngine(private val context: Context) {
             expirationIso = if (isNagging) expirationIso else null,
             isRenotifyOverdue = isRenotifyOverdue,
             renotifyIntervalMinutes = renotifyIntervalMinutes,
-            naggingMode = if (isNagging) naggingMode else null,
-            escalatePinPercent = if (isNagging && obj.has("escalatePinPercent") && !obj.isNull("escalatePinPercent")) obj.optInt("escalatePinPercent").coerceIn(0, 100) else null,
-            escalateAlarmPercent = if (isNagging && obj.has("escalateAlarmPercent") && !obj.isNull("escalateAlarmPercent")) obj.optInt("escalateAlarmPercent").coerceIn(0, 100) else null,
             summary = "Add \"$title\"",
         )
     }
@@ -1306,9 +1282,6 @@ class VigilAssistantEngine(private val context: Context) {
                     expirationIso = if (parsedNagging) obj.optNonNullString("expirationIso") else null,
                     isRenotifyOverdue = !parsedNagging && obj.optBoolean("isRenotifyOverdue", false),
                     renotifyIntervalMinutes = (obj.optPositiveInt("renotifyIntervalMinutes") ?: 30).coerceIn(1, 1440),
-                    naggingMode = if (parsedNagging) obj.optNonNullString("naggingMode")?.uppercase(Locale.US) else null,
-                    escalatePinPercent = if (parsedNagging && obj.has("escalatePinPercent") && !obj.isNull("escalatePinPercent")) obj.optInt("escalatePinPercent").coerceIn(0, 100) else null,
-                    escalateAlarmPercent = if (parsedNagging && obj.has("escalateAlarmPercent") && !obj.isNull("escalateAlarmPercent")) obj.optInt("escalateAlarmPercent").coerceIn(0, 100) else null,
                     summary = summary.ifBlank { "Add \"$title\"" },
                 )
             }
@@ -1356,9 +1329,6 @@ class VigilAssistantEngine(private val context: Context) {
                     expirationIso = obj.optNonNullString("expirationIso"),
                     isRenotifyOverdue = if (obj.has("isRenotifyOverdue") && !obj.isNull("isRenotifyOverdue")) obj.optBoolean("isRenotifyOverdue") else null,
                     renotifyIntervalMinutes = obj.optPositiveInt("renotifyIntervalMinutes")?.coerceIn(1, 1440),
-                    naggingMode = obj.optNonNullString("naggingMode")?.uppercase(Locale.US),
-                    escalatePinPercent = if (obj.has("escalatePinPercent") && !obj.isNull("escalatePinPercent")) obj.optInt("escalatePinPercent").coerceIn(0, 100) else null,
-                    escalateAlarmPercent = if (obj.has("escalateAlarmPercent") && !obj.isNull("escalateAlarmPercent")) obj.optInt("escalateAlarmPercent").coerceIn(0, 100) else null,
                     summary = summary,
                 )
             }

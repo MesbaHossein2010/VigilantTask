@@ -118,7 +118,7 @@ private enum class SettingsCategory(
     ),
     ALARMS(
         title = "Alarms & Notifications",
-        subtitle = "Sounds, Quiet Hours, snooze & sticky alerts",
+        subtitle = "Sounds, ring duration, snooze & sticky alerts",
         icon = Icons.Rounded.Alarm,
     ),
     APPEARANCE(
@@ -609,12 +609,6 @@ fun SettingsScreen(
                 }
 
                 SettingsCategory.ALARMS -> {
-                    item {
-                        QuietHoursCard(
-                            settings = settings,
-                            onUpdateSettings = onUpdateSettings,
-                        )
-                    }
                     item {
                         AlarmAudioCard(
                             settings = settings,

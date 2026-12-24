@@ -26,16 +26,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,13 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -368,143 +358,6 @@ internal fun PersistentNotificationsCard(
             subtitle = "Show confirmation dialog before deleting tasks & canceling alarms",
             checked = settings.confirmDelete,
             onCheckedChange = { c -> onUpdateSettings { it.copy(confirmDelete = c) } },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-internal fun QuietHoursCard(
-    settings: AlarmSettings,
-    onUpdateSettings: ((AlarmSettings) -> AlarmSettings) -> Unit,
-) {
-    val semantic = VigilThemeTokens.colors
-    var pickingStart by remember { mutableStateOf(false) }
-    var pickingEnd by remember { mutableStateOf(false) }
-
-    SettingsCard(title = "Quiet Hours & Sleep Protection", icon = Icons.Rounded.Bedtime, accent = semantic.medium) {
-        SwitchRow(
-            title = "Pause notifications during sleep",
-            subtitle = if (settings.quietHoursEnabled) {
-                "Quiet ${TimeFormatters.formatMinutesOfDay(settings.quietHoursStartMinutes)} – ${TimeFormatters.formatMinutesOfDay(settings.quietHoursEndMinutes)} · nagging nudges automatically shift into usable daytime hours."
-            } else {
-                "Disabled · nagging nudges and notifications can arrive anytime, including overnight."
-            },
-            checked = settings.quietHoursEnabled,
-            onCheckedChange = { c -> onUpdateSettings { it.copy(quietHoursEnabled = c) } },
-        )
-
-        if (settings.quietHoursEnabled) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { pickingStart = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quiet_hours_start_btn"),
-                ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Column {
-                        Text("Starts", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(TimeFormatters.formatMinutesOfDay(settings.quietHoursStartMinutes), style = MonoTimeStyle, maxLines = 1)
-                    }
-                }
-                OutlinedButton(
-                    onClick = { pickingEnd = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quiet_hours_end_btn"),
-                ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Column {
-                        Text("Ends", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(TimeFormatters.formatMinutesOfDay(settings.quietHoursEndMinutes), style = MonoTimeStyle, maxLines = 1)
-                    }
-                }
-            }
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    Triple("11 PM–7 AM", 23 * 60, 7 * 60),
-                    Triple("12–8 AM", 0, 8 * 60),
-                    Triple("1–9 AM", 60, 9 * 60),
-                    Triple("2–10 AM", 120, 10 * 60),
-                ).forEach { (label, sMin, eMin) ->
-                    val selected = settings.quietHoursStartMinutes == sMin && settings.quietHoursEndMinutes == eMin
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            onUpdateSettings { it.copy(quietHoursStartMinutes = sMin, quietHoursEndMinutes = eMin) }
-                        },
-                        label = { Text(label) },
-                    )
-                }
-            }
-
-            SwitchRow(
-                title = "Allow wake-up alarms during Quiet Hours",
-                subtitle = "Lets explicit full-screen alarms still ring while keeping nagging nudges & reminders quiet",
-                checked = settings.quietHoursAllowAlarms,
-                onCheckedChange = { c -> onUpdateSettings { it.copy(quietHoursAllowAlarms = c) } },
-            )
-            Text(
-                text = "Smart daytime scheduling: weekly or overnight nagging nudges never fire at bare midnight — they move to ${TimeFormatters.formatMinutesOfDay(settings.quietHoursEndMinutes)} (or right before ${TimeFormatters.formatMinutesOfDay(settings.quietHoursStartMinutes)} if a task expires while you sleep).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-
-    if (pickingStart) {
-        val state = rememberTimePickerState(
-            initialHour = settings.quietHoursStartMinutes / 60,
-            initialMinute = settings.quietHoursStartMinutes % 60,
-        )
-        AlertDialog(
-            onDismissRequest = { pickingStart = false },
-            title = { Text("Quiet Hours Start") },
-            text = { TimePicker(state = state) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onUpdateSettings { it.copy(quietHoursStartMinutes = state.hour * 60 + state.minute) }
-                        pickingStart = false
-                    }
-                ) { Text("Set") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pickingStart = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    if (pickingEnd) {
-        val state = rememberTimePickerState(
-            initialHour = settings.quietHoursEndMinutes / 60,
-            initialMinute = settings.quietHoursEndMinutes % 60,
-        )
-        AlertDialog(
-            onDismissRequest = { pickingEnd = false },
-            title = { Text("Quiet Hours End") },
-            text = { TimePicker(state = state) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onUpdateSettings { it.copy(quietHoursEndMinutes = state.hour * 60 + state.minute) }
-                        pickingEnd = false
-                    }
-                ) { Text("Set") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pickingEnd = false }) { Text("Cancel") }
-            },
         )
     }
 }
