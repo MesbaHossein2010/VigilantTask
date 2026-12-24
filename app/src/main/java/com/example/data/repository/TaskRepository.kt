@@ -20,6 +20,9 @@ class TaskRepository(
     val allLists: Flow<List<TaskListEntity>> = dao.observeAllLists()
     val allTasksWithDetails: Flow<List<TaskWithDetails>> = dao.observeAllTasksWithDetails()
 
+    private suspend fun currentSettings(): com.example.data.local.AlarmSettings =
+        (context.applicationContext as com.example.VigilApplication).settingsRepository.getSettings()
+
     suspend fun getTaskWithDetails(taskId: Long): TaskWithDetails? = dao.getTaskWithDetails(taskId)
 
     suspend fun saveList(list: TaskListEntity): Long {
@@ -49,6 +52,7 @@ class TaskRepository(
         val existingPre = existingTask?.preReminderMinutes ?: emptyList()
 
         val now = System.currentTimeMillis()
+        val settings = currentSettings()
         val normalized = if (task.isNagging) {
             val exp = task.expirationTimeMillis
             val rawStart = task.nagWindowStartMillis
@@ -66,6 +70,9 @@ class TaskRepository(
                 expirationTimeMillis = exp,
                 recurrence = task.recurrence,
                 recurrenceIntervalDays = task.recurrenceIntervalDays,
+                quietHoursEnabled = settings.quietHoursEnabled,
+                quietStartMinutes = settings.quietHoursStartMinutes,
+                quietEndMinutes = settings.quietHoursEndMinutes,
             )
             task.copy(
                 dueTimeMillis = null,
@@ -110,7 +117,7 @@ class TaskRepository(
             AlarmScheduler.cancelTask(context, taskId, removedPre)
             VigilNotificationHelper.cancelTaskNotifications(context, taskId, removedPre)
         }
-        AlarmScheduler.scheduleTask(context, savedTask)
+        AlarmScheduler.scheduleTask(context, savedTask, settings)
         WidgetUpdater.updateAllWidgets(context)
         return taskId
     }
@@ -124,6 +131,7 @@ class TaskRepository(
 
         var nextOccurrenceId: Long? = null
 
+        val settings = currentSettings()
         if (task.isNagging) {
             if (completed) {
                 AlarmScheduler.cancelTask(context, taskId, task.preReminderMinutes)
@@ -158,6 +166,9 @@ class TaskRepository(
                             expirationTimeMillis = nextWindow.expirationMillis,
                             recurrence = task.recurrence,
                             recurrenceIntervalDays = task.recurrenceIntervalDays,
+                            quietHoursEnabled = settings.quietHoursEnabled,
+                            quietStartMinutes = settings.quietHoursStartMinutes,
+                            quietEndMinutes = settings.quietHoursEndMinutes,
                         )
                         val nextTask = task.copy(
                             id = 0L,
@@ -182,7 +193,7 @@ class TaskRepository(
                                 }
                             )
                         }
-                        AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId))
+                        AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId), settings)
                         nextOccurrenceId = newId
                     }
                 }
@@ -195,6 +206,9 @@ class TaskRepository(
                     expirationTimeMillis = exp,
                     recurrence = task.recurrence,
                     recurrenceIntervalDays = task.recurrenceIntervalDays,
+                    quietHoursEnabled = settings.quietHoursEnabled,
+                    quietStartMinutes = settings.quietHoursStartMinutes,
+                    quietEndMinutes = settings.quietHoursEndMinutes,
                 )
                 val reopened = task.copy(
                     isCompleted = false,
@@ -204,7 +218,7 @@ class TaskRepository(
                     updatedAt = now,
                 )
                 dao.updateTask(reopened)
-                AlarmScheduler.scheduleTask(context, reopened)
+                AlarmScheduler.scheduleTask(context, reopened, settings)
             }
             WidgetUpdater.updateAllWidgets(context)
             return nextOccurrenceId
@@ -315,8 +329,9 @@ class TaskRepository(
             dao.setTaskSnoozed(taskId, snoozeUntil, now)
             task.copy(snoozedUntilMillis = snoozeUntil, snoozeCount = task.snoozeCount + 1, updatedAt = now)
         }
+        val settings = currentSettings()
         VigilNotificationHelper.cancelTaskNotifications(context, taskId, task.preReminderMinutes)
-        AlarmScheduler.scheduleTask(context, updated)
+        AlarmScheduler.scheduleTask(context, updated, settings)
         WidgetUpdater.updateAllWidgets(context)
         return snoozeUntil
     }
@@ -351,7 +366,7 @@ class TaskRepository(
     suspend fun importBackupJson(json: String): Result<Int> {
         val res = TaskBackupManager.importFromJson(dao, json)
         if (res.isSuccess) {
-            AlarmScheduler.rescheduleAll(context, dao)
+            AlarmScheduler.rescheduleAll(context, dao, currentSettings())
             WidgetUpdater.updateAllWidgets(context)
         }
         return res

@@ -557,6 +557,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             else -> null
                         }
                     } else null
+                    val resolvedNaggingMode = if (action.isNagging &&
+                        expMillis != null &&
+                        (action.naggingMode.equals(TaskEntity.NAG_MODE_ESCALATING, ignoreCase = true) ||
+                            action.escalatePinPercent != null ||
+                            action.escalateAlarmPercent != null)
+                    ) {
+                        val pinP = (action.escalatePinPercent?.times(10) ?: TaskEntity.DEFAULT_ESCALATE_PIN_PERMILLE).coerceIn(0, 1000)
+                        val alarmP = (action.escalateAlarmPercent?.times(10) ?: maxOf(pinP, TaskEntity.DEFAULT_ESCALATE_ALARM_PERMILLE)).coerceIn(pinP, 1000)
+                        TaskEntity.encodeEscalatingMode(pinP, alarmP)
+                    } else {
+                        TaskEntity.NAG_MODE_FIXED
+                    }
                     val nextNag = if (action.isNagging) {
                         TimeFormatters.computeNextNagTriggerMillis(
                             nowMillis = nowMillis,
@@ -564,6 +576,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             expirationTimeMillis = expMillis,
                             recurrence = action.recurrence,
                             recurrenceIntervalDays = action.recurrenceIntervalDays,
+                            quietHoursEnabled = settings.quietHoursEnabled,
+                            quietStartMinutes = settings.quietHoursStartMinutes,
+                            quietEndMinutes = settings.quietHoursEndMinutes,
                         )
                     } else null
                     val effectiveRenotify = !action.isNagging && action.isRenotifyOverdue
@@ -583,6 +598,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         recurrenceName = action.recurrence.name,
                         recurrenceIntervalDays = action.recurrenceIntervalDays,
                         isNagging = action.isNagging,
+                        naggingMode = resolvedNaggingMode,
                         nagWindowStartMillis = effectiveWindowStart,
                         expirationTimeMillis = expMillis,
                         nextNagAtMillis = nextNag,
@@ -606,10 +622,14 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         else -> "Scheduled"
                     }
                     val prioLabel = action.priority.name.lowercase().replaceFirstChar { it.uppercase() }
-                    val deliveryLabel = when (delivery) {
-                        DeliveryMode.PERSISTENT -> "Pinned"
-                        DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
-                        DeliveryMode.STANDARD -> "Standard"
+                    val deliveryLabel = when {
+                        TaskEntity.isEscalatingMode(resolvedNaggingMode) -> {
+                            val (pp, ap) = TaskEntity.parseEscalationPermilles(resolvedNaggingMode)
+                            "Escalating (${pp / 10}%/${ap / 10}%)"
+                        }
+                        delivery == DeliveryMode.PERSISTENT -> "Pinned"
+                        delivery == DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
+                        else -> "Standard"
                     }
                     val repeatSuffix = if (action.isNagging && action.recurrence != RecurrenceType.NONE) {
                         " · ${action.recurrence.label}"
@@ -674,6 +694,19 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     } else null
                     val nextRecurrence = action.recurrence ?: old.recurrence
                     val nextNagMissed = if (nextNagging && (nextExpMillis == null || nextExpMillis > nowMillis)) false else old.nagMissed
+                    val nextNaggingMode = when {
+                        !nextNagging || nextExpMillis == null -> TaskEntity.NAG_MODE_FIXED
+                        action.naggingMode.equals(TaskEntity.NAG_MODE_FIXED, ignoreCase = true) -> TaskEntity.NAG_MODE_FIXED
+                        action.naggingMode.equals(TaskEntity.NAG_MODE_ESCALATING, ignoreCase = true) ||
+                            action.escalatePinPercent != null ||
+                            action.escalateAlarmPercent != null -> {
+                            val (oldPin, oldAlarm) = TaskEntity.parseEscalationPermilles(old.naggingMode)
+                            val pinP = (action.escalatePinPercent?.times(10) ?: oldPin).coerceIn(0, 1000)
+                            val alarmP = (action.escalateAlarmPercent?.times(10) ?: maxOf(pinP, oldAlarm)).coerceIn(pinP, 1000)
+                            TaskEntity.encodeEscalatingMode(pinP, alarmP)
+                        }
+                        else -> old.naggingMode
+                    }
                     val nextNagAt = if (nextNagging && !nextNagMissed) {
                         TimeFormatters.computeNextNagTriggerMillis(
                             nowMillis = nowMillis,
@@ -681,6 +714,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             expirationTimeMillis = nextExpMillis,
                             recurrence = nextRecurrence,
                             recurrenceIntervalDays = old.recurrenceIntervalDays,
+                            quietHoursEnabled = settings.quietHoursEnabled,
+                            quietStartMinutes = settings.quietHoursStartMinutes,
+                            quietEndMinutes = settings.quietHoursEndMinutes,
                         )
                     } else null
                     val nextRenotify = if (nextNagging) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
@@ -699,6 +735,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         recurrenceName = nextRecurrence.name,
                         isStarred = action.isStarred ?: old.isStarred,
                         isNagging = nextNagging,
+                        naggingMode = nextNaggingMode,
                         nagWindowStartMillis = nextWindowStart,
                         expirationTimeMillis = nextExpMillis,
                         nextNagAtMillis = nextNagAt,
@@ -710,6 +747,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val extras = buildList {
                         if (action.alarmVolumePercent != null) add("${updated.alarmVolumePercent}% vol")
                         if (action.isNagging != null) add(if (updated.isNagging) "Nagging" else "Regular")
+                        if ((action.naggingMode != null || action.escalatePinPercent != null || action.escalateAlarmPercent != null) && updated.isNagging) {
+                            if (updated.isEscalatingNagging) {
+                                add("Escalating (${updated.escalationPinPermille / 10}%/${updated.escalationAlarmPermille / 10}%)")
+                            } else {
+                                add("Same alert style")
+                            }
+                        }
                         if (updated.isNagging && action.recurrence != null) add(updated.recurrence.label)
                         if (action.isRenotifyOverdue == true || (updated.isRenotifyOverdue && action.renotifyIntervalMinutes != null)) {
                             add("Re-notify ${TimeFormatters.formatIntervalCompact(updated.renotifyIntervalMinutes)}")
@@ -1009,6 +1053,24 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         .sortedDescending()
                     s.copy(defaultPreReminders = parsed)
                 }
+                "quietHoursEnabled" -> s.copy(
+                    quietHoursEnabled = value.toBooleanStrictOrNull() ?: s.quietHoursEnabled
+                )
+                "quietHoursStartMinutes" -> {
+                    val mins = TimeFormatters.parseTimeToMinutesOfDay(value)
+                    if (mins != null) s.copy(quietHoursStartMinutes = mins) else {
+                        matched = false; s
+                    }
+                }
+                "quietHoursEndMinutes" -> {
+                    val mins = TimeFormatters.parseTimeToMinutesOfDay(value)
+                    if (mins != null) s.copy(quietHoursEndMinutes = mins) else {
+                        matched = false; s
+                    }
+                }
+                "quietHoursAllowAlarms" -> s.copy(
+                    quietHoursAllowAlarms = value.toBooleanStrictOrNull() ?: s.quietHoursAllowAlarms
+                )
                 else -> {
                     matched = false
                     s
@@ -1022,6 +1084,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         if (prev.strictAlarmGuard != updated.strictAlarmGuard) {
             VigilGuardBridge.setGuardAlarmSetting(app, updated.strictAlarmGuard)
         }
+        if (prev.quietHoursEnabled != updated.quietHoursEnabled ||
+            prev.quietHoursStartMinutes != updated.quietHoursStartMinutes ||
+            prev.quietHoursEndMinutes != updated.quietHoursEndMinutes
+        ) {
+            com.example.alarm.AlarmScheduler.rescheduleAll(app, app.dao, updated)
+        }
         if (prev.themeMode != updated.themeMode ||
             prev.dynamicColor != updated.dynamicColor ||
             prev.appPalette != updated.appPalette
@@ -1034,7 +1102,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             )
             WidgetUpdater.updateAllWidgets(app)
         }
-        return AppliedActionBadge(label = "Setting updated: $key → $value", succeeded = true)
+        val prettyValue = when (key) {
+            "quietHoursStartMinutes" -> TimeFormatters.formatMinutesOfDay(updated.quietHoursStartMinutes)
+            "quietHoursEndMinutes" -> TimeFormatters.formatMinutesOfDay(updated.quietHoursEndMinutes)
+            else -> value
+        }
+        return AppliedActionBadge(label = "Setting updated: $key → $prettyValue", succeeded = true)
     }
 
     private fun resolveSchedule(

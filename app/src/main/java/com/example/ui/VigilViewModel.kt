@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.VigilApplication
 import com.example.alarm.AlarmRingingService
+import com.example.alarm.AlarmScheduler
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
@@ -256,6 +257,12 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
             val updated = settingsRepo.getSettings()
             if (prev.strictAlarmGuard != updated.strictAlarmGuard) {
                 com.example.guard.VigilGuardBridge.setGuardAlarmSetting(app, updated.strictAlarmGuard)
+            }
+            if (prev.quietHoursEnabled != updated.quietHoursEnabled ||
+                prev.quietHoursStartMinutes != updated.quietHoursStartMinutes ||
+                prev.quietHoursEndMinutes != updated.quietHoursEndMinutes
+            ) {
+                AlarmScheduler.rescheduleAll(app, app.dao, updated)
             }
             if (prev.themeMode != updated.themeMode ||
                 prev.dynamicColor != updated.dynamicColor ||

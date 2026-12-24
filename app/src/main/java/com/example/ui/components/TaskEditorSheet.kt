@@ -21,6 +21,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.StarOutline
@@ -28,8 +33,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -37,6 +45,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -186,6 +195,14 @@ fun TaskEditorContent(
         mutableIntStateOf(initialTask?.recurrenceIntervalDays ?: 2)
     }
     var isNagging by remember(initialTask?.id) { mutableStateOf(initialTask?.isNagging ?: false) }
+    var nagEscalateDelivery by remember(initialTask?.id) {
+        mutableStateOf(TaskEntity.isEscalatingMode(initialTask?.naggingMode))
+    }
+    val initialSplit = remember(initialTask?.id) {
+        TaskEntity.parseEscalationPermilles(initialTask?.naggingMode)
+    }
+    var nagPinPermille by remember(initialTask?.id) { mutableIntStateOf(initialSplit.first) }
+    var nagAlarmPermille by remember(initialTask?.id) { mutableIntStateOf(initialSplit.second) }
     var nagWindowStartMillis by remember(initialTask?.id) {
         mutableStateOf(
             if (initialTask?.isNagging == true) initialTask.nagWindowStartMillis else null
@@ -202,6 +219,20 @@ fun TaskEditorContent(
     }
     var newSubtaskText by remember { mutableStateOf("") }
 
+    // Categorized section expand state — clean & scannable by default
+    var scheduleExpanded by remember(initialTask?.id) { mutableStateOf(true) }
+    var alertsExpanded by remember(initialTask?.id) { mutableStateOf(true) }
+    var soundExpanded by remember(initialTask?.id) {
+        mutableStateOf(
+            deliveryMode == DeliveryMode.FULL_SCREEN_ALARM ||
+                TaskEntity.isEscalatingMode(initialTask?.naggingMode) ||
+                initialTask?.customSoundUri != null
+        )
+    }
+    var subtasksExpanded by remember(initialTask?.id) {
+        mutableStateOf(existing?.subtasks?.isNotEmpty() == true)
+    }
+
     var showDatePicker by remember { mutableStateOf(false) }
     var showWindowStartDatePicker by remember { mutableStateOf(false) }
     var showWindowStartTimePicker by remember { mutableStateOf(false) }
@@ -212,6 +243,9 @@ fun TaskEditorContent(
     var showCustomPreDialog by remember { mutableStateOf(false) }
     var showAdvancedAlarm by remember { mutableStateOf(false) }
     var confirmDeleteDialog by remember { mutableStateOf(false) }
+
+    val usesAlarmAudio = deliveryMode == DeliveryMode.FULL_SCREEN_ALARM ||
+        (isNagging && nagEscalateDelivery && expirationTimeMillis != null && nagAlarmPermille < 1000)
 
     val submitTask: () -> Unit = {
         val safeTitle = title.trim()
@@ -228,6 +262,11 @@ fun TaskEditorContent(
                     now
                 }
             } else null
+            val resolvedNaggingMode = if (isNagging && nagEscalateDelivery && expirationTimeMillis != null) {
+                TaskEntity.encodeEscalatingMode(nagPinPermille, nagAlarmPermille)
+            } else {
+                TaskEntity.NAG_MODE_FIXED
+            }
             val entity = TaskEntity(
                 id = initialTask?.id ?: 0L,
                 listId = selectedListId,
@@ -250,6 +289,7 @@ fun TaskEditorContent(
                 recurrenceName = recurrence.name,
                 recurrenceIntervalDays = recurrenceIntervalDays,
                 isNagging = isNagging,
+                naggingMode = resolvedNaggingMode,
                 expirationTimeMillis = if (isNagging) expirationTimeMillis else null,
                 nagWindowStartMillis = resolvedStart,
                 nextNagAtMillis = if (isNagging) initialTask?.nextNagAtMillis else null,
@@ -352,296 +392,240 @@ fun TaskEditorContent(
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-        // Task Type Selector
-        EditorSectionHeader("Task Type")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
-                Triple(false, "Regular Task", Icons.Rounded.Schedule),
-                Triple(true, "Nagging Task", Icons.Rounded.NotificationsActive),
-            ).forEach { (nagOption, label, icon) ->
-                val selected = isNagging == nagOption
-                val accent = if (nagOption) semantic.critical else MaterialTheme.colorScheme.primary
-                Surface(
-                    onClick = {
-                        isNagging = nagOption
-                        if (nagOption) {
-                            preReminders.clear()
-                            dueTimeMillis = null
-                            hasExactTime = false
-                            isRenotifyOverdue = false
-                            // Avoid hijacking the screen repeatedly if user converted an alarm task
-                            if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
-                                deliveryMode = DeliveryMode.PERSISTENT
-                                if (customSoundUri.isNullOrBlank() && soundKey == settings.defaultAlarmSoundKey) {
-                                    soundKey = settings.defaultNotifSoundKey
+            // 1. Task Type Segmented Switcher
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    Triple(false, "Regular Task", Icons.Rounded.Schedule),
+                    Triple(true, "Nagging Task", Icons.Rounded.NotificationsActive),
+                ).forEach { (nagOption, label, icon) ->
+                    val selected = isNagging == nagOption
+                    val accent = if (nagOption) semantic.critical else MaterialTheme.colorScheme.primary
+                    Surface(
+                        onClick = {
+                            isNagging = nagOption
+                            if (nagOption) {
+                                preReminders.clear()
+                                dueTimeMillis = null
+                                hasExactTime = false
+                                isRenotifyOverdue = false
+                                if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
+                                    deliveryMode = DeliveryMode.PERSISTENT
+                                    if (customSoundUri.isNullOrBlank() && soundKey == settings.defaultAlarmSoundKey) {
+                                        soundKey = settings.defaultNotifSoundKey
+                                    }
                                 }
-                            }
-                            if (expirationTimeMillis == null) {
-                                expirationTimeMillis = TimeFormatters.endOfTodayMillis()
-                            }
-                        } else {
-                            expirationTimeMillis = null
-                            nagWindowStartMillis = null
-                        }
-                    },
-                    color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                        if (selected) 1.5.dp else 1.dp,
-                        if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag(if (nagOption) "task_type_nagging" else "task_type_regular"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                ),
-                                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = if (nagOption) "Flexible time window" else "Scheduled date & time",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Title & Notes
-        OutlinedTextField(
-            value = title,
-            onValueChange = { title = it },
-            label = { Text("What needs to get done?") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("editor_title_input"),
-        )
-
-        OutlinedTextField(
-            value = notes,
-            onValueChange = { notes = it },
-            label = { Text("Notes (optional)") },
-            minLines = 2,
-            maxLines = 4,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        // List Selector
-        EditorSectionHeader("List")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            lists.forEach { list ->
-                val selected = list.id == selectedListId
-                FilterChip(
-                    selected = selected,
-                    onClick = { selectedListId = list.id },
-                    label = { Text(list.name) },
-                    leadingIcon = {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .background(Color(list.colorHex), CircleShape)
-                        )
-                    },
-                )
-            }
-        }
-
-        // Priority Selector
-        EditorSectionHeader("Priority")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TaskPriority.entries.forEach { p ->
-                val selected = p == priority
-                val c = priorityColor(p)
-                Surface(
-                    onClick = {
-                        priority = p
-                        if (!deliveryModeManuallyChosen) {
-                            val suggested = DeliveryMode.defaultForPriority(p)
-                            deliveryMode = suggested
-                            if (customSoundUri.isNullOrBlank() &&
-                                (soundKey == settings.defaultAlarmSoundKey || soundKey == settings.defaultNotifSoundKey)
-                            ) {
-                                soundKey = if (suggested == DeliveryMode.FULL_SCREEN_ALARM) {
-                                    settings.defaultAlarmSoundKey
-                                } else {
-                                    settings.defaultNotifSoundKey
+                                if (expirationTimeMillis == null) {
+                                    expirationTimeMillis = TimeFormatters.endOfTodayMillis()
                                 }
-                            }
-                        }
-                    },
-                    color = if (selected) c.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(
-                        if (selected) 1.5.dp else 1.dp,
-                        if (selected) c else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("priority_chip_${p.name.lowercase()}"),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 13.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = p.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            ),
-                            color = if (selected) c else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-        Text(
-            text = "Priority sets style & a default alert — pick any alert type below to override (e.g., High priority with a simple notification).",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        // Alert Delivery Mode — ALWAYS visible regardless of priority or whether a date is set yet
-        EditorSectionHeader("Alert Delivery Mode")
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            DeliveryMode.entries.forEach { mode ->
-                val selected = mode == deliveryMode
-                val modeColor = when (mode) {
-                    DeliveryMode.FULL_SCREEN_ALARM -> semantic.critical
-                    DeliveryMode.PERSISTENT -> semantic.medium
-                    DeliveryMode.STANDARD -> semantic.low
-                }
-                val modeIcon = when (mode) {
-                    DeliveryMode.FULL_SCREEN_ALARM -> Icons.Rounded.Alarm
-                    DeliveryMode.PERSISTENT -> Icons.Rounded.NotificationsActive
-                    DeliveryMode.STANDARD -> Icons.Outlined.Notifications
-                }
-                Surface(
-                    onClick = {
-                        deliveryMode = mode
-                        deliveryModeManuallyChosen = true
-                        if (customSoundUri.isNullOrBlank() &&
-                            (soundKey == settings.defaultAlarmSoundKey || soundKey == settings.defaultNotifSoundKey)
-                        ) {
-                            soundKey = if (mode == DeliveryMode.FULL_SCREEN_ALARM) {
-                                settings.defaultAlarmSoundKey
                             } else {
-                                settings.defaultNotifSoundKey
+                                expirationTimeMillis = null
+                                nagWindowStartMillis = null
+                                nagEscalateDelivery = false
                             }
-                        }
-                    },
-                    color = if (selected) modeColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                        if (selected) 1.5.dp else 1.dp,
-                        if (selected) modeColor else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    modifier = Modifier.testTag("delivery_mode_${mode.name.lowercase()}"),
-                ) {
-                    Row(
+                        },
+                        color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            if (selected) 1.5.dp else 1.dp,
+                            if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
+                        ),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .weight(1f)
+                            .testTag(if (nagOption) "task_type_nagging" else "task_type_regular"),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(modeColor.copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(modeIcon, contentDescription = null, tint = modeColor, modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                text = mode.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (selected) {
-                            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = modeColor)
+                            Column {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = if (nagOption) "Flexible time window" else "Scheduled date & time",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        if (isNagging) {
-            val nowMillis = remember { System.currentTimeMillis() }
-            val effectiveStartMillis = nagWindowStartMillis ?: nowMillis
-            val currentDurationMs = expirationTimeMillis?.let { (it - effectiveStartMillis).takeIf { d -> d > 0L } }
-            val tonightEnd = remember(nowMillis) { TimeFormatters.endOfTodayMillis(nowMillis) }
-            val next3Am = remember(nowMillis) { TimeFormatters.nextOccurrenceOfTimeMillis(3, 0, nowMillis) }
 
-            EditorSectionHeader("Nagging Window")
+            // 2. Essentials Card (always open — fast task capture)
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, semantic.critical.copy(alpha = 0.28f)),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("What needs to get done?") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editor_title_input"),
+                    )
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text("Notes (optional)") },
+                        minLines = 1,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(14.dp),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    EditorSectionHeader("List")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        lists.forEach { list ->
+                            val selected = list.id == selectedListId
+                            FilterChip(
+                                selected = selected,
+                                onClick = { selectedListId = list.id },
+                                label = { Text(list.name) },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .background(Color(list.colorHex), CircleShape)
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    EditorSectionHeader("Priority")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (expirationTimeMillis != null) {
-                                    "Smart Window Schedule"
-                                } else {
-                                    "Open-Ended Gentle Nudge"
+                        TaskPriority.entries.forEach { p ->
+                            val selected = p == priority
+                            val c = priorityColor(p)
+                            Surface(
+                                onClick = {
+                                    priority = p
+                                    if (!deliveryModeManuallyChosen && !isNagging) {
+                                        val suggested = DeliveryMode.defaultForPriority(p)
+                                        deliveryMode = suggested
+                                        if (suggested == DeliveryMode.FULL_SCREEN_ALARM) soundExpanded = true
+                                        if (customSoundUri.isNullOrBlank() &&
+                                            (soundKey == settings.defaultAlarmSoundKey || soundKey == settings.defaultNotifSoundKey)
+                                        ) {
+                                            soundKey = if (suggested == DeliveryMode.FULL_SCREEN_ALARM) {
+                                                settings.defaultAlarmSoundKey
+                                            } else {
+                                                settings.defaultNotifSoundKey
+                                            }
+                                        }
+                                    }
                                 },
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
+                                color = if (selected) c.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) c else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("priority_chip_${p.name.lowercase()}"),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 11.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = p.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) c else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. When & Repeat Card (Schedule or Nagging Window)
+            val nowMillis = remember { System.currentTimeMillis() }
+            val effectiveStartMillis = nagWindowStartMillis ?: nowMillis
+            val currentDurationMs = expirationTimeMillis?.let { (it - effectiveStartMillis).takeIf { d -> d > 0L } }
+            val repeatSummary = if (recurrence == RecurrenceType.NONE) "" else {
+                " · " + if (recurrence == RecurrenceType.CUSTOM_DAYS) "Every ${recurrenceIntervalDays}d" else recurrence.label
+            }
+            val scheduleSummary = if (isNagging) {
+                val base = when {
+                    expirationTimeMillis == null -> "Open-ended · every 6h"
+                    currentDurationMs != null -> "${TimeFormatters.formatIntervalFromMillis(currentDurationMs)} window"
+                    else -> "Until ${TimeFormatters.formatDateTimeCompact(expirationTimeMillis!!, nowMillis)}"
+                }
+                base + repeatSummary
+            } else {
+                val base = dueTimeMillis?.let {
+                    TimeFormatters.formatDueSummary(it, hasExactTime, nowMillis = nowMillis)
+                } ?: "No date set"
+                base + repeatSummary
+            }
+
+            CollapsibleEditorCard(
+                title = if (isNagging) "Window & Repeat" else "Schedule & Repeat",
+                summary = scheduleSummary,
+                icon = if (isNagging) Icons.Rounded.NotificationsActive else Icons.Rounded.CalendarToday,
+                accent = if (isNagging) semantic.critical else MaterialTheme.colorScheme.primary,
+                expanded = scheduleExpanded,
+                onToggle = { scheduleExpanded = !scheduleExpanded },
+                testTag = "editor_section_schedule",
+            ) {
+                if (isNagging) {
+                    val tonightEnd = remember(nowMillis) { TimeFormatters.endOfTodayMillis(nowMillis) }
+                    val next3Am = remember(nowMillis) { TimeFormatters.nextOccurrenceOfTimeMillis(3, 0, nowMillis) }
+
+                    // Live smart preview banner
+                    Surface(
+                        color = semantic.critical.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, semantic.critical.copy(alpha = 0.22f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Text(
                                 text = TimeFormatters.formatNagScheduleSummary(
                                     nowMillis = nowMillis,
@@ -649,32 +633,35 @@ fun TaskEditorContent(
                                     expirationTimeMillis = expirationTimeMillis,
                                     recurrence = recurrence,
                                     recurrenceIntervalDays = recurrenceIntervalDays,
+                                    quietHoursEnabled = settings.quietHoursEnabled,
+                                    quietStartMinutes = settings.quietHoursStartMinutes,
+                                    quietEndMinutes = settings.quietHoursEndMinutes,
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                        if (recurrence != RecurrenceType.NONE && (initialTask?.streakCount ?: 0) > 0) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = semantic.medium.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(99.dp),
-                            ) {
-                                Text(
-                                    text = "${initialTask?.streakCount} streak",
-                                    style = MonoTimeStyle,
-                                    color = semantic.medium,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
+                            if (recurrence != RecurrenceType.NONE && (initialTask?.streakCount ?: 0) > 0) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    color = semantic.medium.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(99.dp),
+                                ) {
+                                    Text(
+                                        text = "${initialTask?.streakCount} streak",
+                                        style = MonoTimeStyle,
+                                        color = semantic.medium,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(
                         text = nagWindowStartMillis?.let {
-                            "Window Starts: ${TimeFormatters.formatDateTimeCompact(it, nowMillis)}"
-                        } ?: "Window Starts: Right now",
+                            "Starts: ${TimeFormatters.formatDateTimeCompact(it, nowMillis)}"
+                        } ?: "Starts: Right now",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -692,10 +679,7 @@ fun TaskEditorContent(
                             selected = nagWindowStartMillis != null,
                             onClick = { showWindowStartDatePicker = true },
                             label = {
-                                Text(
-                                    nagWindowStartMillis?.let { TimeFormatters.formatDateLabel(it, nowMillis) }
-                                        ?: "Start Date",
-                                )
+                                Text(nagWindowStartMillis?.let { TimeFormatters.formatDateLabel(it, nowMillis) } ?: "Start Date")
                             },
                             leadingIcon = { Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(14.dp)) },
                             modifier = Modifier.testTag("nag_start_date"),
@@ -714,10 +698,7 @@ fun TaskEditorContent(
                                 showWindowStartTimePicker = true
                             },
                             label = {
-                                Text(
-                                    nagWindowStartMillis?.let { TimeFormatters.formatClockTime(it) }
-                                        ?: "Start Time",
-                                )
+                                Text(nagWindowStartMillis?.let { TimeFormatters.formatClockTime(it) } ?: "Start Time")
                             },
                             leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(14.dp)) },
                             modifier = Modifier.testTag("nag_start_time"),
@@ -733,26 +714,22 @@ fun TaskEditorContent(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-
-                    val durationPresets = listOf(
-                        2L * 3_600_000L to "2h",
-                        6L * 3_600_000L to "6h",
-                        12L * 3_600_000L to "12h",
-                        24L * 3_600_000L to "24h",
-                        3L * 24L * 3_600_000L to "3d",
-                        7L * 24L * 3_600_000L to "7d",
-                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        durationPresets.forEach { (durMs, label) ->
+                        listOf(
+                            2L * 3_600_000L to "2h",
+                            6L * 3_600_000L to "6h",
+                            12L * 3_600_000L to "12h",
+                            24L * 3_600_000L to "24h",
+                            3L * 24L * 3_600_000L to "3d",
+                            7L * 24L * 3_600_000L to "7d",
+                        ).forEach { (durMs, label) ->
                             val isSelected = currentDurationMs != null && kotlin.math.abs(currentDurationMs - durMs) < 60_000L
                             FilterChip(
                                 selected = isSelected,
-                                onClick = {
-                                    expirationTimeMillis = effectiveStartMillis + durMs
-                                },
+                                onClick = { expirationTimeMillis = effectiveStartMillis + durMs },
                                 label = { Text(label) },
                                 modifier = Modifier.testTag("nag_dur_$label"),
                             )
@@ -764,7 +741,6 @@ fun TaskEditorContent(
                             modifier = Modifier.testTag("nag_dur_none"),
                         )
                     }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -772,40 +748,25 @@ fun TaskEditorContent(
                         OutlinedButton(
                             onClick = { showExpirationDatePicker = true },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("nag_end_date"),
+                            modifier = Modifier.weight(1f).testTag("nag_end_date"),
                         ) {
                             Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = expirationTimeMillis?.let { TimeFormatters.formatDateLabel(it, nowMillis) }
-                                    ?: "End Date",
-                                maxLines = 1,
-                            )
+                            Text(expirationTimeMillis?.let { TimeFormatters.formatDateLabel(it, nowMillis) } ?: "End Date", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = {
-                                if (expirationTimeMillis == null) {
-                                    expirationTimeMillis = effectiveStartMillis + 12L * 3_600_000L
-                                }
+                                if (expirationTimeMillis == null) expirationTimeMillis = effectiveStartMillis + 12L * 3_600_000L
                                 showExpirationTimePicker = true
                             },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("nag_end_time"),
+                            modifier = Modifier.weight(1f).testTag("nag_end_time"),
                         ) {
                             Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = expirationTimeMillis?.let { TimeFormatters.formatClockTime(it) }
-                                    ?: "End Time",
-                                maxLines = 1,
-                            )
+                            Text(expirationTimeMillis?.let { TimeFormatters.formatClockTime(it) } ?: "End Time", maxLines = 1)
                         }
                     }
-
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -824,7 +785,7 @@ fun TaskEditorContent(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(
-                        text = "Repeat This Whole Window (Optional)",
+                        text = "Repeat This Whole Window",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -845,559 +806,579 @@ fun TaskEditorContent(
                         }
                     }
                     if (recurrence == RecurrenceType.CUSTOM_DAYS) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Repeat every", style = MaterialTheme.typography.bodyMedium)
-                            OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays - 1).coerceAtLeast(1) }) {
-                                Text("-")
-                            }
+                            OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays - 1).coerceAtLeast(1) }) { Text("-") }
                             Text("$recurrenceIntervalDays days", style = MonoTimeStyle)
-                            OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays + 1).coerceAtMost(365) }) {
-                                Text("+")
+                            OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays + 1).coerceAtMost(365) }) { Text("+") }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showDatePicker = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(dueTimeMillis?.let { TimeFormatters.formatDateLabel(it) } ?: "Pick Date", maxLines = 1)
+                        }
+                        if (hasExactTime) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (dueTimeMillis == null) dueTimeMillis = System.currentTimeMillis() + 3600_000L
+                                    showTimePicker = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(dueTimeMillis?.let { TimeFormatters.formatClockTime(it) } ?: "Pick Time", maxLines = 1)
                             }
                         }
                     }
-                }
-            }
-        } else {
-            if (dueTimeMillis == null) {
-                Text(
-                    text = "Pick a date & time below to schedule this ${deliveryMode.label.lowercase()}.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-            }
-
-            // Target Date & Time
-            EditorSectionHeader("Target Date & Time")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { showDatePicker = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = dueTimeMillis?.let { TimeFormatters.formatDateLabel(it) } ?: "Pick Target Date",
-                        maxLines = 1,
-                    )
-                }
-                if (hasExactTime) {
-                    OutlinedButton(
-                        onClick = {
-                            if (dueTimeMillis == null) dueTimeMillis = System.currentTimeMillis() + 3600_000L
-                            showTimePicker = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = dueTimeMillis?.let { TimeFormatters.formatClockTime(it) } ?: "Pick Time",
-                            maxLines = 1,
-                        )
+                        listOf(
+                            "Today" to TimeFormatters.endOfTodayMillis(nowMillis),
+                            "Tomorrow" to TimeFormatters.endOfTomorrowMillis(nowMillis),
+                            "This Week" to TimeFormatters.endOfWeekMillis(nowMillis),
+                            "Next Week" to (nowMillis + 7L * 24L * 3_600_000L),
+                        ).forEach { (label, ts) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { dueTimeMillis = ts; hasExactTime = false },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                        if (dueTimeMillis != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { dueTimeMillis = null; hasExactTime = true },
+                                label = { Text("Clear", style = MaterialTheme.typography.labelSmall) },
+                                leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            )
+                        }
                     }
-                }
-            }
-
-            // Quick date presets
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val nowMs = System.currentTimeMillis()
-                val horizonPresets = listOf(
-                    "Today" to TimeFormatters.endOfTodayMillis(nowMs),
-                    "Tomorrow" to TimeFormatters.endOfTomorrowMillis(nowMs),
-                    "This Week" to TimeFormatters.endOfWeekMillis(nowMs),
-                    "Next Week" to (nowMs + 7L * 24L * 60L * 60L * 1000L),
-                )
-                horizonPresets.forEach { (label, ts) ->
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            dueTimeMillis = ts
-                            hasExactTime = false
-                        },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                    )
-                }
-                if (dueTimeMillis != null) {
-                    FilterChip(
-                        selected = false,
-                        onClick = { dueTimeMillis = null; hasExactTime = true },
-                        label = { Text("Clear Date", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                    )
-                }
-            }
-
-            // Exact Time Alarm Toggle
-            if (dueTimeMillis != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Exact Time Alarm",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = if (hasExactTime) "Rings and alerts at specific clock time." else "Target date only (no exact alarm).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = hasExactTime,
-                        onCheckedChange = { checked ->
-                            hasExactTime = checked
-                            if (checked && dueTimeMillis != null) {
-                                showTimePicker = true
-                            }
-                        },
-                        modifier = Modifier.testTag("exact_time_switch"),
-                    )
-                }
-
-                // Re-notify When Overdue (Regular tasks)
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    if (dueTimeMillis != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Text("Exact Time Alarm", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                                 Text(
-                                    text = "Re-notify When Overdue",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "If ignored or left uncompleted past due time, re-alert every ${TimeFormatters.formatIntervalCompact(renotifyIntervalMinutes)}.",
+                                    text = if (hasExactTime) "Alerts at the specific clock time." else "Date only (no exact clock alarm).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Switch(
-                                checked = isRenotifyOverdue,
-                                onCheckedChange = { isRenotifyOverdue = it },
-                                modifier = Modifier.testTag("task_renotify_overdue_switch"),
-                            )
-                        }
-                        if (isRenotifyOverdue) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Text("Re-notify interval", style = MaterialTheme.typography.labelMedium)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                listOf(15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h", 240 to "4h").forEach { (mins, label) ->
-                                    FilterChip(
-                                        selected = renotifyIntervalMinutes == mins,
-                                        onClick = {
-                                            renotifyIntervalMinutes = mins
-                                            renotifyCustomText = mins.toString()
-                                        },
-                                        label = { Text(label) },
-                                        modifier = Modifier.testTag("renotify_preset_$mins"),
-                                    )
-                                }
-                            }
-                            OutlinedTextField(
-                                value = renotifyCustomText,
-                                onValueChange = { raw ->
-                                    val digits = raw.filter(Char::isDigit).take(4)
-                                    renotifyCustomText = digits
-                                    digits.toIntOrNull()?.let { parsed ->
-                                        if (parsed in 1..1440) renotifyIntervalMinutes = parsed
-                                    }
+                                checked = hasExactTime,
+                                onCheckedChange = { checked ->
+                                    hasExactTime = checked
+                                    if (checked && dueTimeMillis != null) showTimePicker = true
                                 },
-                                label = { Text("Custom minutes (1–1440)") },
-                                suffix = { Text("min") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("task_renotify_minutes_input"),
+                                modifier = Modifier.testTag("exact_time_switch"),
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        // Schedule-specific Alert Options (Pre-reminders for regular, Sound/Volume/Tweaks for all scheduled or nagging, Repeat for regular)
-        if (dueTimeMillis != null || isNagging) {
-
-            // Pre-Reminders multi-select (Regular scheduled tasks only)
-            if (!isNagging && dueTimeMillis != null) {
-                EditorSectionHeader("Pre-Reminders (before due time)")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                listOf(5, 10, 15, 30, 60, 120, 1440).forEach { min ->
-                    val selected = preReminders.contains(min)
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            if (selected) preReminders.remove(min) else preReminders.add(min)
-                        },
-                        label = { Text(TimeFormatters.formatMinutesChip(min)) },
-                    )
-                }
-                FilterChip(
-                    selected = false,
-                    onClick = { showCustomPreDialog = true },
-                    label = { Text("+ Custom") },
-                )
-            }
-            }
-
-            // Unique Sound Picker for this task
-            EditorSectionHeader("Unique Alert Sound")
-            Surface(
-                onClick = { showSoundPicker = true },
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = VigilSoundCatalog.displayLabel(soundKey, customSoundUri, customSoundLabel),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Tap to preview or assign custom audio",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Choose sound")
-                }
-            }
-
-            // Per-alarm Volume Slider & Live Preview (always visible for full-screen alarms)
-            if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        alarmVolumePercent <= 20 -> Icons.AutoMirrored.Rounded.VolumeMute
-                                        alarmVolumePercent <= 60 -> Icons.AutoMirrored.Rounded.VolumeDown
-                                        else -> Icons.AutoMirrored.Rounded.VolumeUp
-                                    },
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column {
-                                    Text(
-                                        text = "Alarm Volume",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = "Played on your phone's alarm volume stream",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(99.dp),
-                            ) {
-                                Text(
-                                    text = "$alarmVolumePercent%",
-                                    style = MonoTimeStyle,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-
-                        Slider(
-                            value = alarmVolumePercent.toFloat(),
-                            onValueChange = { raw ->
-                                val next = raw.toInt().coerceIn(5, 100)
-                                alarmVolumePercent = next
-                                if (isPreviewPlaying) {
-                                    AlarmAudioPlayer.updateVolume(next)
-                                }
-                            },
-                            valueRange = 5f..100f,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("task_alarm_volume_slider"),
-                        )
-
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        EditorSectionHeader("Repeat")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            listOf(25 to "Soft", 55 to "Medium", 80 to "Loud", 100 to "Max").forEach { (pct, label) ->
+                            RecurrenceType.entries.forEach { r ->
                                 FilterChip(
-                                    selected = alarmVolumePercent == pct,
-                                    onClick = {
-                                        alarmVolumePercent = pct
-                                        if (isPreviewPlaying) {
-                                            AlarmAudioPlayer.updateVolume(pct)
-                                        }
-                                    },
-                                    label = { Text("$label ($pct%)") },
-                                    modifier = Modifier.testTag("task_alarm_volume_preset_$pct"),
+                                    selected = recurrence == r,
+                                    onClick = { recurrence = r },
+                                    label = { Text(r.label) },
+                                    leadingIcon = if (recurrence == r && r != RecurrenceType.NONE) {
+                                        { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                    } else null,
                                 )
                             }
                         }
-
-                        OutlinedButton(
-                            onClick = {
-                                val uri = VigilSoundCatalog.resolveTaskSoundUri(context, soundKey, customSoundUri)
-                                AlarmAudioPlayer.togglePreview(
-                                    context = context,
-                                    key = previewKey,
-                                    uri = uri,
-                                    volumePercent = alarmVolumePercent,
-                                    usage = AudioAttributes.USAGE_ALARM,
-                                    loop = true,
-                                )
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("task_alarm_volume_preview_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (isPreviewPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isPreviewPlaying) "Stop Preview" else "Preview at $alarmVolumePercent% Volume")
+                        if (recurrence == RecurrenceType.CUSTOM_DAYS) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text("Repeat every", style = MaterialTheme.typography.bodyMedium)
+                                OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays - 1).coerceAtLeast(1) }) { Text("-") }
+                                Text("$recurrenceIntervalDays days", style = MonoTimeStyle)
+                                OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays + 1).coerceAtMost(365) }) { Text("+") }
+                            }
                         }
                     }
                 }
             }
 
-            // Per-task Alarm Override controls
-            if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showAdvancedAlarm = !showAdvancedAlarm }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Text("Per-Task Alarm Tweaks", style = MaterialTheme.typography.titleSmall)
+            // 4. Alerts & Sound Card
+            val alertSummary = buildString {
+                if (isNagging && nagEscalateDelivery && expirationTimeMillis != null) {
+                    val stages = buildList {
+                        if (nagPinPermille > 0) add("Normal")
+                        if (nagAlarmPermille > nagPinPermille && nagPinPermille < 1000) add("Pinned")
+                        if (nagAlarmPermille < 1000) add("Alarm")
                     }
-                    Text(
-                        text = if (showAdvancedAlarm) "Hide" else "Customize",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                    append("Escalating · ${stages.ifEmpty { listOf("Normal") }.joinToString(" → ")}")
+                } else {
+                    append(deliveryMode.label.substringBefore(" "))
+                    if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) append(" ($alarmVolumePercent%)")
+                }
+                if (!isNagging && isRenotifyOverdue && dueTimeMillis != null) {
+                    append(" · Re-notify ${TimeFormatters.formatIntervalCompact(renotifyIntervalMinutes)}")
+                }
+                if (!isNagging && preReminders.isNotEmpty() && dueTimeMillis != null) {
+                    append(" · ${preReminders.size} pre")
+                }
+            }
+
+            CollapsibleEditorCard(
+                title = "Alerts & Sound",
+                summary = alertSummary,
+                icon = if (usesAlarmAudio) Icons.Rounded.Alarm else Icons.Rounded.NotificationsActive,
+                accent = if (usesAlarmAudio) semantic.critical else semantic.medium,
+                expanded = alertsExpanded,
+                onToggle = { alertsExpanded = !alertsExpanded },
+                testTag = "editor_section_alerts",
+            ) {
+                if (isNagging) {
+                    EscalatingDeliveryCard(
+                        enabled = nagEscalateDelivery && expirationTimeMillis != null,
+                        hasExpiration = expirationTimeMillis != null,
+                        windowStartMillis = nagWindowStartMillis ?: nowMillis,
+                        expirationTimeMillis = expirationTimeMillis,
+                        nowMillis = nowMillis,
+                        recurrence = recurrence,
+                        recurrenceIntervalDays = recurrenceIntervalDays,
+                        quietHoursEnabled = settings.quietHoursEnabled,
+                        quietStartMinutes = settings.quietHoursStartMinutes,
+                        quietEndMinutes = settings.quietHoursEndMinutes,
+                        pinPermille = nagPinPermille,
+                        alarmPermille = nagAlarmPermille,
+                        onSplitChanged = { nextPin, nextAlarm ->
+                            nagPinPermille = nextPin
+                            nagAlarmPermille = nextAlarm
+                        },
+                        onResetSplit = {
+                            nagPinPermille = TaskEntity.DEFAULT_ESCALATE_PIN_PERMILLE
+                            nagAlarmPermille = TaskEntity.DEFAULT_ESCALATE_ALARM_PERMILLE
+                        },
+                        onToggle = { checked ->
+                            nagEscalateDelivery = checked
+                            if (checked) {
+                                soundExpanded = true
+                                if (customSoundUri.isNullOrBlank() && soundKey == settings.defaultNotifSoundKey) {
+                                    soundKey = settings.defaultAlarmSoundKey
+                                }
+                            }
+                        },
                     )
                 }
 
-                if (showAdvancedAlarm) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("Alarm ring duration override", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(null to "Default", 30 to "30s", 60 to "1m", 120 to "2m", 300 to "5m", 0 to "Infinite").forEach { (sec, label) ->
-                                FilterChip(
-                                    selected = customTimeoutSec == sec,
-                                    onClick = { customTimeoutSec = sec },
-                                    label = { Text(label) },
-                                )
+                if (!(isNagging && nagEscalateDelivery && expirationTimeMillis != null)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DeliveryMode.entries.forEach { mode ->
+                            val selected = mode == deliveryMode
+                            val modeColor = when (mode) {
+                                DeliveryMode.FULL_SCREEN_ALARM -> semantic.critical
+                                DeliveryMode.PERSISTENT -> semantic.medium
+                                DeliveryMode.STANDARD -> semantic.low
                             }
-                        }
-                        Text("Dismissal safeguard override", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = customDismissModeName == null,
-                                onClick = { customDismissModeName = null },
-                                label = { Text("Default") },
-                            )
-                            DismissMode.entries.forEach { dm ->
-                                FilterChip(
-                                    selected = customDismissModeName == dm.name,
-                                    onClick = { customDismissModeName = dm.name },
-                                    label = { Text(dm.label.substringBefore(" ")) },
-                                )
+                            val modeIcon = when (mode) {
+                                DeliveryMode.FULL_SCREEN_ALARM -> Icons.Rounded.Alarm
+                                DeliveryMode.PERSISTENT -> Icons.Rounded.NotificationsActive
+                                DeliveryMode.STANDARD -> Icons.Outlined.Notifications
+                            }
+                            Surface(
+                                onClick = {
+                                    deliveryMode = mode
+                                    deliveryModeManuallyChosen = true
+                                    if (mode == DeliveryMode.FULL_SCREEN_ALARM) soundExpanded = true
+                                    if (customSoundUri.isNullOrBlank() &&
+                                        (soundKey == settings.defaultAlarmSoundKey || soundKey == settings.defaultNotifSoundKey)
+                                    ) {
+                                        soundKey = if (mode == DeliveryMode.FULL_SCREEN_ALARM) {
+                                            settings.defaultAlarmSoundKey
+                                        } else {
+                                            settings.defaultNotifSoundKey
+                                        }
+                                    }
+                                },
+                                color = if (selected) modeColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) modeColor else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier.testTag("delivery_mode_${mode.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(modeColor.copy(alpha = 0.18f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(modeIcon, contentDescription = null, tint = modeColor, modifier = Modifier.size(18.dp))
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(mode.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                        Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (selected) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = modeColor)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Recurrence (Regular tasks only)
-            if (!isNagging) {
-                EditorSectionHeader("Repeat")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    RecurrenceType.entries.forEach { r ->
-                        FilterChip(
-                            selected = recurrence == r,
-                            onClick = { recurrence = r },
-                            label = { Text(r.label) },
-                            leadingIcon = if (recurrence == r && r != RecurrenceType.NONE) {
-                                { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                            } else null,
+                // Regular task overdue re-notification & pre-reminders
+                if (!isNagging && dueTimeMillis != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Re-notify When Overdue", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = "If ignored past due time, re-alert every ${TimeFormatters.formatIntervalCompact(renotifyIntervalMinutes)}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = isRenotifyOverdue,
+                            onCheckedChange = { isRenotifyOverdue = it },
+                            modifier = Modifier.testTag("task_renotify_overdue_switch"),
                         )
                     }
+                    if (isRenotifyOverdue) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h", 240 to "4h").forEach { (mins, label) ->
+                                FilterChip(
+                                    selected = renotifyIntervalMinutes == mins,
+                                    onClick = {
+                                        renotifyIntervalMinutes = mins
+                                        renotifyCustomText = mins.toString()
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("renotify_preset_$mins"),
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = renotifyCustomText,
+                            onValueChange = { raw ->
+                                val digits = raw.filter(Char::isDigit).take(4)
+                                renotifyCustomText = digits
+                                digits.toIntOrNull()?.let { parsed ->
+                                    if (parsed in 1..1440) renotifyIntervalMinutes = parsed
+                                }
+                            },
+                            label = { Text("Custom minutes (1–1440)") },
+                            suffix = { Text("min") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth().testTag("task_renotify_minutes_input"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    EditorSectionHeader("Pre-Reminders (before due time)")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(5, 10, 15, 30, 60, 120, 1440).forEach { min ->
+                            val selected = preReminders.contains(min)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { if (selected) preReminders.remove(min) else preReminders.add(min) },
+                                label = { Text(TimeFormatters.formatMinutesChip(min)) },
+                            )
+                        }
+                        FilterChip(selected = false, onClick = { showCustomPreDialog = true }, label = { Text("+ Custom") })
+                    }
                 }
-                if (recurrence == RecurrenceType.CUSTOM_DAYS) {
+
+                // Nested Sound & Alarm Options accordion
+                if (dueTimeMillis != null || isNagging) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { soundExpanded = !soundExpanded }
+                            .padding(vertical = 6.dp)
+                            .testTag("editor_section_sound"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Repeat every", style = MaterialTheme.typography.bodyMedium)
-                        OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays - 1).coerceAtLeast(1) }) {
-                            Text("-")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                            Column {
+                                Text("Sound & Alarm Options", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    text = buildString {
+                                        append(VigilSoundCatalog.displayLabel(soundKey, customSoundUri, customSoundLabel))
+                                        if (usesAlarmAudio) append(" · $alarmVolumePercent% alarm vol")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        Text("$recurrenceIntervalDays days", style = MonoTimeStyle)
-                        OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays + 1).coerceAtMost(365) }) {
-                            Text("+")
+                        Icon(
+                            imageVector = if (soundExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (soundExpanded) "Collapse sound options" else "Expand sound options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = soundExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(
+                                onClick = { showSoundPicker = true },
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = VigilSoundCatalog.displayLabel(soundKey, customSoundUri, customSoundLabel),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text("Tap to preview or pick custom audio", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Choose sound")
+                                }
+                            }
+
+                            if (usesAlarmAudio) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        alarmVolumePercent <= 20 -> Icons.AutoMirrored.Rounded.VolumeMute
+                                                        alarmVolumePercent <= 60 -> Icons.AutoMirrored.Rounded.VolumeDown
+                                                        else -> Icons.AutoMirrored.Rounded.VolumeUp
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = if (isNagging && nagEscalateDelivery) "Final-Stage Alarm Volume" else "Alarm Volume",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = RoundedCornerShape(99.dp),
+                                            ) {
+                                                Text(
+                                                    text = "$alarmVolumePercent%",
+                                                    style = MonoTimeStyle,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                        Slider(
+                                            value = alarmVolumePercent.toFloat(),
+                                            onValueChange = { raw ->
+                                                val next = raw.toInt().coerceIn(5, 100)
+                                                alarmVolumePercent = next
+                                                if (isPreviewPlaying) AlarmAudioPlayer.updateVolume(next)
+                                            },
+                                            valueRange = 5f..100f,
+                                            modifier = Modifier.fillMaxWidth().testTag("task_alarm_volume_slider"),
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            listOf(25 to "Soft", 55 to "Medium", 80 to "Loud", 100 to "Max").forEach { (pct, label) ->
+                                                FilterChip(
+                                                    selected = alarmVolumePercent == pct,
+                                                    onClick = {
+                                                        alarmVolumePercent = pct
+                                                        if (isPreviewPlaying) AlarmAudioPlayer.updateVolume(pct)
+                                                    },
+                                                    label = { Text("$label ($pct%)") },
+                                                    modifier = Modifier.testTag("task_alarm_volume_preset_$pct"),
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val uri = VigilSoundCatalog.resolveTaskSoundUri(context, soundKey, customSoundUri)
+                                                AlarmAudioPlayer.togglePreview(
+                                                    context = context,
+                                                    key = previewKey,
+                                                    uri = uri,
+                                                    volumePercent = alarmVolumePercent,
+                                                    usage = AudioAttributes.USAGE_ALARM,
+                                                    loop = true,
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().testTag("task_alarm_volume_preview_button"),
+                                        ) {
+                                            Icon(if (isPreviewPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (isPreviewPlaying) "Stop Preview" else "Preview at $alarmVolumePercent% Volume")
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { showAdvancedAlarm = !showAdvancedAlarm }
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                        Text("Per-Task Alarm Tweaks", style = MaterialTheme.typography.titleSmall)
+                                    }
+                                    Text(if (showAdvancedAlarm) "Hide" else "Customize", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                }
+                                if (showAdvancedAlarm) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text("Alarm ring duration override", style = MaterialTheme.typography.labelMedium)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(null to "Default", 30 to "30s", 60 to "1m", 120 to "2m", 300 to "5m", 0 to "Infinite").forEach { (sec, label) ->
+                                                FilterChip(selected = customTimeoutSec == sec, onClick = { customTimeoutSec = sec }, label = { Text(label) })
+                                            }
+                                        }
+                                        Text("Dismissal safeguard override", style = MaterialTheme.typography.labelMedium)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            FilterChip(selected = customDismissModeName == null, onClick = { customDismissModeName = null }, label = { Text("Default") })
+                                            DismissMode.entries.forEach { dm ->
+                                                FilterChip(selected = customDismissModeName == dm.name, onClick = { customDismissModeName = dm.name }, label = { Text(dm.label.substringBefore(" ")) })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Subtasks Checklist
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        EditorSectionHeader("Subtasks")
-        subtasks.forEachIndexed { index, sub ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            // 5. Subtasks Card (collapsed when empty for a calm, uncluttered editor)
+            CollapsibleEditorCard(
+                title = "Subtasks",
+                summary = if (subtasks.isEmpty()) "Optional checklist" else "${subtasks.count { it.isCompleted }}/${subtasks.size} done",
+                icon = Icons.Rounded.Checklist,
+                accent = semantic.success,
+                expanded = subtasksExpanded,
+                onToggle = { subtasksExpanded = !subtasksExpanded },
+                testTag = "editor_section_subtasks",
             ) {
-                Checkbox(
-                    checked = sub.isCompleted,
-                    onCheckedChange = { checked ->
-                        subtasks[index] = sub.copy(isCompleted = checked)
-                    },
-                )
-                Text(
-                    text = sub.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { subtasks.removeAt(index) }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Remove subtask", modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = newSubtaskText,
-                onValueChange = { newSubtaskText = it },
-                placeholder = { Text("Add subtask step...") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
-            )
-            Surface(
-                onClick = {
-                    val trimmed = newSubtaskText.trim()
-                    if (trimmed.isNotEmpty()) {
-                        subtasks.add(SubtaskEntity(taskId = initialTask?.id ?: 0L, title = trimmed))
-                        newSubtaskText = ""
+                subtasks.forEachIndexed { index, sub ->
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = sub.isCompleted,
+                            onCheckedChange = { checked -> subtasks[index] = sub.copy(isCompleted = checked) },
+                        )
+                        Text(sub.title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { subtasks.removeAt(index) }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Remove subtask", modifier = Modifier.size(18.dp))
+                        }
                     }
-                },
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.size(48.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add subtask", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newSubtaskText,
+                        onValueChange = { newSubtaskText = it },
+                        placeholder = { Text("Add subtask step...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        onClick = {
+                            val trimmed = newSubtaskText.trim()
+                            if (trimmed.isNotEmpty()) {
+                                subtasks.add(SubtaskEntity(taskId = initialTask?.id ?: 0L, title = trimmed))
+                                newSubtaskText = ""
+                            }
+                        },
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Add subtask", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        if (!isNew && deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
-            OutlinedButton(
-                onClick = { onTestAlarm(initialTask!!.id) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(Icons.Rounded.Snooze, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Preview This Full-Screen Alarm")
+            if (!isNew && usesAlarmAudio) {
+                OutlinedButton(
+                    onClick = { onTestAlarm(initialTask!!.id) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Rounded.Snooze, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Preview This Full-Screen Alarm")
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
@@ -1604,7 +1585,7 @@ fun TaskEditorContent(
             customSoundUri = customSoundUri,
             customSoundLabel = customSoundLabel,
             previewVolumePercent = alarmVolumePercent,
-            previewUsage = if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
+            previewUsage = if (usesAlarmAudio) {
                 AudioAttributes.USAGE_ALARM
             } else {
                 AudioAttributes.USAGE_MEDIA
@@ -1675,6 +1656,186 @@ private fun EditorSectionHeader(text: String) {
         text = text.uppercase(),
         style = MonoTimeStyle,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 4.dp),
+        modifier = Modifier.padding(top = 2.dp),
     )
+}
+
+@Composable
+private fun CollapsibleEditorCard(
+    title: String,
+    summary: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, if (expanded) accent.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .testTag(testTag),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EscalatingDeliveryCard(
+    enabled: Boolean,
+    hasExpiration: Boolean,
+    windowStartMillis: Long,
+    expirationTimeMillis: Long?,
+    nowMillis: Long,
+    recurrence: RecurrenceType,
+    recurrenceIntervalDays: Int,
+    quietHoursEnabled: Boolean,
+    quietStartMinutes: Int,
+    quietEndMinutes: Int,
+    pinPermille: Int,
+    alarmPermille: Int,
+    onSplitChanged: (Int, Int) -> Unit,
+    onResetSplit: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
+    val semantic = VigilThemeTokens.colors
+    Surface(
+        color = if (enabled) semantic.critical.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = if (enabled) 1.4.dp else 1.dp,
+            color = if (enabled) semantic.critical.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(semantic.critical.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.TrendingUp, contentDescription = null, tint = semantic.critical, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Escalate as Deadline Nears",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (hasExpiration) {
+                            "Slide the nodes to choose when alerts pin or ring."
+                        } else {
+                            "Set an expiration time above to unlock escalation."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    enabled = hasExpiration,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.testTag("nag_escalate_switch"),
+                )
+            }
+
+            if (enabled && expirationTimeMillis != null) {
+                val plannedNudges = remember(
+                    windowStartMillis,
+                    expirationTimeMillis,
+                    nowMillis,
+                    recurrence,
+                    recurrenceIntervalDays,
+                    quietHoursEnabled,
+                    quietStartMinutes,
+                    quietEndMinutes,
+                ) {
+                    TimeFormatters.computeNagScheduleTimestamps(
+                        nowMillis = nowMillis,
+                        windowStartMillis = windowStartMillis,
+                        expirationTimeMillis = expirationTimeMillis,
+                        recurrence = recurrence,
+                        recurrenceIntervalDays = recurrenceIntervalDays,
+                        quietHoursEnabled = quietHoursEnabled,
+                        quietStartMinutes = quietStartMinutes,
+                        quietEndMinutes = quietEndMinutes,
+                    )
+                }
+                EscalationTimelineSlider(
+                    nudges = plannedNudges,
+                    windowStartMillis = windowStartMillis,
+                    expirationTimeMillis = expirationTimeMillis,
+                    nowMillis = nowMillis,
+                    pinPermille = pinPermille,
+                    alarmPermille = alarmPermille,
+                    quietHoursActive = quietHoursEnabled && quietStartMinutes != quietEndMinutes,
+                    onSplitChanged = onSplitChanged,
+                    onResetDefault = onResetSplit,
+                )
+            }
+        }
+    }
 }

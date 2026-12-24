@@ -73,6 +73,12 @@ data class TaskEntity(
     val priority: TaskPriority get() = TaskPriority.fromLevel(priorityLevel)
     val deliveryMode: DeliveryMode get() = DeliveryMode.fromName(deliveryModeName)
     val recurrence: RecurrenceType get() = RecurrenceType.fromName(recurrenceName)
+    val isEscalatingNagging: Boolean
+        get() = isNagging && isEscalatingMode(naggingMode) && expirationTimeMillis != null
+    val escalationPinPermille: Int
+        get() = parseEscalationPermilles(naggingMode).first
+    val escalationAlarmPermille: Int
+        get() = parseEscalationPermilles(naggingMode).second
     val preReminderMinutes: List<Int>
         get() = preRemindersCsv
             .split(",")
@@ -84,6 +90,33 @@ data class TaskEntity(
     /** The actual next trigger timestamp for the main alert/alarm (honoring snooze). */
     val effectiveTriggerMillis: Long?
         get() = snoozedUntilMillis ?: dueTimeMillis
+
+    companion object {
+        const val NAG_MODE_FIXED = "ACCELERATING"
+        const val NAG_MODE_ESCALATING = "ESCALATING"
+        const val DEFAULT_ESCALATE_PIN_PERMILLE = 450
+        const val DEFAULT_ESCALATE_ALARM_PERMILLE = 850
+
+        fun isEscalatingMode(raw: String?): Boolean =
+            raw == NAG_MODE_ESCALATING || raw?.startsWith("$NAG_MODE_ESCALATING:") == true
+
+        fun encodeEscalatingMode(pinPermille: Int, alarmPermille: Int): String {
+            val p = pinPermille.coerceIn(0, 1000)
+            val a = alarmPermille.coerceIn(p, 1000)
+            return "$NAG_MODE_ESCALATING:$p:$a"
+        }
+
+        /** Parses (pinStartPermille, alarmStartPermille) in 0..1000 from naggingMode (1000 = disabled). */
+        fun parseEscalationPermilles(raw: String?): Pair<Int, Int> {
+            if (raw.isNullOrBlank() || !raw.startsWith("$NAG_MODE_ESCALATING:")) {
+                return DEFAULT_ESCALATE_PIN_PERMILLE to DEFAULT_ESCALATE_ALARM_PERMILLE
+            }
+            val parts = raw.removePrefix("$NAG_MODE_ESCALATING:").split(":")
+            val p = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 1000) ?: DEFAULT_ESCALATE_PIN_PERMILLE
+            val a = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(p, 1000) ?: maxOf(p, DEFAULT_ESCALATE_ALARM_PERMILLE)
+            return p to a
+        }
+    }
 }
 
 @Entity(

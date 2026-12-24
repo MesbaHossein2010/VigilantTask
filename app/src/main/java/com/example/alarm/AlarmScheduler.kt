@@ -20,12 +20,19 @@ object AlarmScheduler {
     private fun preRequestCode(taskId: Long, minutesBefore: Int): Int =
         1_000_000 + (((taskId.hashCode() and 0x0000FFFF) * 37 + minutesBefore) and 0x00FFFFFF)
 
-    fun scheduleTask(context: Context, task: TaskEntity) {
+    fun scheduleTask(
+        context: Context,
+        task: TaskEntity,
+        settings: com.example.data.local.AlarmSettings? = null,
+    ) {
         cancelTask(context, task.id, task.preReminderMinutes)
         if (task.isCompleted) return
 
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val now = System.currentTimeMillis()
+        val qEnabled = settings?.quietHoursEnabled ?: true
+        val qStart = settings?.quietHoursStartMinutes ?: 0
+        val qEnd = settings?.quietHoursEndMinutes ?: 480
 
         if (task.isNagging) {
             if (task.nagMissed) return
@@ -62,22 +69,39 @@ object AlarmScheduler {
                 }
             }
 
-            // Pick next nudge timestamp (honoring snooze or precomputed nextNagAtMillis)
-            val nextNudge = when {
+            // Pick next nudge timestamp (honoring snooze, precomputed nextNagAtMillis, and Quiet Hours)
+            val rawNudge = when {
                 task.snoozedUntilMillis != null && task.snoozedUntilMillis > now ->
                     if (expiration != null) task.snoozedUntilMillis.coerceAtMost(expiration - 60_000L) else task.snoozedUntilMillis
                 task.nextNagAtMillis != null && task.nextNagAtMillis > now && (expiration == null || task.nextNagAtMillis < expiration) ->
-                    task.nextNagAtMillis
+                    com.example.util.TimeFormatters.adjustForQuietHours(
+                        candidateMillis = task.nextNagAtMillis,
+                        nowMillis = now,
+                        expirationTimeMillis = expiration,
+                        quietHoursEnabled = qEnabled,
+                        quietStartMinutes = qStart,
+                        quietEndMinutes = qEnd,
+                    )
                 else -> com.example.util.TimeFormatters.computeNextNagTriggerMillis(
                     nowMillis = now,
                     windowStartMillis = task.nagWindowStartMillis,
                     expirationTimeMillis = expiration,
                     recurrence = task.recurrence,
                     recurrenceIntervalDays = task.recurrenceIntervalDays,
+                    quietHoursEnabled = qEnabled,
+                    quietStartMinutes = qStart,
+                    quietEndMinutes = qEnd,
                 )
             }
 
-            if (nextNudge != null && nextNudge > now && (expiration == null || nextNudge < expiration)) {
+            if (rawNudge != null && rawNudge > now && (expiration == null || rawNudge < expiration)) {
+                val effectiveMode = com.example.util.TimeFormatters.resolveNagDeliveryMode(
+                    naggingMode = task.naggingMode,
+                    fallbackMode = task.deliveryMode,
+                    nowMillis = rawNudge,
+                    windowStartMillis = task.nagWindowStartMillis,
+                    expirationTimeMillis = expiration,
+                )
                 val intent = Intent(context, AlarmReceiver::class.java).apply {
                     action = VigilNotificationHelper.ACTION_FIRE_MAIN
                     putExtra(VigilNotificationHelper.EXTRA_TASK_ID, task.id)
@@ -92,9 +116,9 @@ object AlarmScheduler {
                 scheduleExactSafe(
                     context,
                     am,
-                    nextNudge,
+                    rawNudge,
                     pendingIntent,
-                    isAlarmClock = task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM,
+                    isAlarmClock = effectiveMode == DeliveryMode.FULL_SCREEN_ALARM,
                 )
             }
             return
@@ -235,8 +259,12 @@ object AlarmScheduler {
         }
     }
 
-    suspend fun rescheduleAll(context: Context, dao: VigilDao) {
+    suspend fun rescheduleAll(
+        context: Context,
+        dao: VigilDao,
+        settings: com.example.data.local.AlarmSettings? = null,
+    ) {
         val tasks = dao.getScheduledActiveTasksSync()
-        tasks.forEach { scheduleTask(context, it) }
+        tasks.forEach { scheduleTask(context, it, settings) }
     }
 }

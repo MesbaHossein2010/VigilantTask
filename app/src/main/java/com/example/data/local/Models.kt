@@ -310,6 +310,10 @@ data class AlarmSettings(
     val stickyNotifications: Boolean = true,
     val repostOnSwipe: Boolean = true,
     val defaultDeliveryMode: DeliveryMode = DeliveryMode.PERSISTENT,
+    val quietHoursEnabled: Boolean = true,
+    val quietHoursStartMinutes: Int = 0, // 12:00 AM
+    val quietHoursEndMinutes: Int = 480, // 8:00 AM
+    val quietHoursAllowAlarms: Boolean = true,
     val confirmDelete: Boolean = true,
     val taskCompletionSoundEnabled: Boolean = true,
     val taskCompletionSoundKey: String = "done_spark",

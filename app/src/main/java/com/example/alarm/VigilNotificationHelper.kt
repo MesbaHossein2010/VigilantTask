@@ -253,18 +253,33 @@ object VigilNotificationHelper {
         ensureBaseChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+        val now = System.currentTimeMillis()
+        val effectiveNagMode = if (task.isNagging) {
+            TimeFormatters.resolveNagDeliveryMode(
+                naggingMode = task.naggingMode,
+                fallbackMode = task.deliveryMode,
+                nowMillis = now,
+                windowStartMillis = task.nagWindowStartMillis,
+                expirationTimeMillis = task.expirationTimeMillis,
+            )
+        } else task.deliveryMode
         val isPersistent = when {
             isPreReminder -> true
-            task.isNagging -> task.deliveryMode == DeliveryMode.PERSISTENT
+            task.isNagging -> effectiveNagMode == DeliveryMode.PERSISTENT
             else -> task.deliveryMode != DeliveryMode.STANDARD || settings.stickyNotifications
         }
         val channelId = ensureSoundChannel(context, task.soundKey, task.customSoundUri)
         val notifId = notificationIdForTask(task.id, isPreReminder, preMinutes)
 
-        val now = System.currentTimeMillis()
         val contentText = customSubtitle ?: when {
-            task.isNagging ->
-                TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
+            task.isNagging -> {
+                val baseCopy = TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
+                if (task.isEscalatingNagging && effectiveNagMode == DeliveryMode.PERSISTENT) {
+                    "Pinned · $baseCopy"
+                } else {
+                    baseCopy
+                }
+            }
             isPreReminder && task.dueTimeMillis != null ->
                 "Due in ${TimeFormatters.formatMinutesChip(preMinutes).replace(" before", "")} · ${TimeFormatters.formatClockTime(task.dueTimeMillis)}"
             task.snoozedUntilMillis != null ->
@@ -410,7 +425,7 @@ object VigilNotificationHelper {
 
         if (isPersistent && settings.repostOnSwipe && !isTest && !task.isNagging) {
             builder.setDeleteIntent(deletePending)
-        } else if (isPersistent && settings.repostOnSwipe && !isTest && task.deliveryMode == DeliveryMode.PERSISTENT) {
+        } else if (isPersistent && settings.repostOnSwipe && !isTest && effectiveNagMode == DeliveryMode.PERSISTENT) {
             builder.setDeleteIntent(deletePending)
         }
 
@@ -430,6 +445,7 @@ object VigilNotificationHelper {
         task: TaskEntity,
         nextExpirationMillis: Long?,
         nextWindowStartMillis: Long? = null,
+        silent: Boolean = false,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureBaseChannels(context)
@@ -474,7 +490,8 @@ object VigilNotificationHelper {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+            .setSilent(silent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(openPending)

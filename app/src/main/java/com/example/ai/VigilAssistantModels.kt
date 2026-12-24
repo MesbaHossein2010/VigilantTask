@@ -33,6 +33,9 @@ sealed class AssistantAction {
         val expirationIso: String? = null,
         val isRenotifyOverdue: Boolean = false,
         val renotifyIntervalMinutes: Int = 30,
+        val naggingMode: String? = null,
+        val escalatePinPercent: Int? = null,
+        val escalateAlarmPercent: Int? = null,
         override val summary: String,
     ) : AssistantAction()
 
@@ -58,6 +61,9 @@ sealed class AssistantAction {
         val expirationIso: String? = null,
         val isRenotifyOverdue: Boolean? = null,
         val renotifyIntervalMinutes: Int? = null,
+        val naggingMode: String? = null,
+        val escalatePinPercent: Int? = null,
+        val escalateAlarmPercent: Int? = null,
         override val summary: String,
     ) : AssistantAction()
 

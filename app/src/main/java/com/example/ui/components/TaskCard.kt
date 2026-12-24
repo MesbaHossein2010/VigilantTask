@@ -106,11 +106,21 @@ fun TaskCard(
         label = "card_bg",
     )
 
+    val effectiveNagMode = if (task.isNagging) {
+        TimeFormatters.resolveNagDeliveryMode(
+            naggingMode = task.naggingMode,
+            fallbackMode = task.deliveryMode,
+            nowMillis = now,
+            windowStartMillis = task.nagWindowStartMillis,
+            expirationTimeMillis = task.expirationTimeMillis,
+        )
+    } else task.deliveryMode
+
     val borderStroke = when {
         isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
         isNotified && !task.isCompleted -> BorderStroke(1.5.dp, semantic.medium.copy(alpha = 0.7f))
         isOverdue -> BorderStroke(1.dp, semantic.critical.copy(alpha = 0.45f))
-        task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM && !task.isCompleted ->
+        effectiveNagMode == DeliveryMode.FULL_SCREEN_ALARM && !task.isCompleted ->
             BorderStroke(1.dp, pColor.copy(alpha = 0.35f))
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
@@ -384,6 +394,25 @@ fun TaskCard(
                                 tint = nagAccentColor,
                                 bg = nagAccentColor.copy(alpha = 0.13f),
                             )
+                            if (task.isEscalatingNagging && !task.isCompleted && !task.nagMissed) {
+                                val restingStages = buildList {
+                                    if (task.escalationPinPermille > 0) add("N")
+                                    if (task.escalationAlarmPermille > task.escalationPinPermille && task.escalationPinPermille < 1000) add("P")
+                                    if (task.escalationAlarmPermille < 1000) add("A")
+                                }.ifEmpty { listOf("N") }.joinToString("→")
+                                val (stageLabel, stageIcon, stageTint) = when {
+                                    isNagResting -> Triple("Escalating · $restingStages", Icons.Rounded.Alarm, MaterialTheme.colorScheme.secondary)
+                                    effectiveNagMode == DeliveryMode.FULL_SCREEN_ALARM -> Triple("Stage 3 · Alarm", Icons.Rounded.Alarm, semantic.critical)
+                                    effectiveNagMode == DeliveryMode.PERSISTENT -> Triple("Stage 2 · Pinned", Icons.Rounded.NotificationsActive, semantic.medium)
+                                    else -> Triple("Stage 1 · Normal", Icons.Outlined.Notifications, semantic.low)
+                                }
+                                MetaBadge(
+                                    icon = stageIcon,
+                                    text = stageLabel,
+                                    tint = stageTint,
+                                    bg = stageTint.copy(alpha = 0.14f),
+                                )
+                            }
                             if (!task.isCompleted && !task.nagMissed && task.nextNagAtMillis != null && task.nextNagAtMillis > now) {
                                 val label = if (isNagResting) {
                                     "First: ${TimeFormatters.formatDateTimeCompact(task.nextNagAtMillis, now)}"
@@ -420,7 +449,7 @@ fun TaskCard(
                             )
                         }
 
-                        if (!task.isCompleted && (task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM || task.customSoundUri != null)) {
+                        if (!task.isCompleted && (effectiveNagMode == DeliveryMode.FULL_SCREEN_ALARM || task.isEscalatingNagging || task.customSoundUri != null)) {
                             MetaBadge(
                                 icon = Icons.Rounded.MusicNote,
                                 text = VigilSoundCatalog.displayLabel(task.soundKey, task.customSoundUri, task.customSoundLabel),
