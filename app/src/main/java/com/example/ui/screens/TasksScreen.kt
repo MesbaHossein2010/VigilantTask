@@ -252,9 +252,11 @@ fun TasksScreen(
 
     val overdueTasks = remember(filteredAll, now, startOfToday, endOfToday, activeNotifiedTaskIds) {
         filteredAll.filter {
-            val trig = it.task.effectiveTriggerMillis
-            val isNotifiedToday = it.task.id in activeNotifiedTaskIds && trig != null && trig in startOfToday..endOfToday
-            !it.task.isCompleted && !it.task.isNagging && trig != null && trig < now && !isNotifiedToday
+            val t = it.task
+            val trig = t.effectiveTriggerMillis
+            val isNotifiedToday = t.id in activeNotifiedTaskIds && trig != null && trig in startOfToday..endOfToday
+            val expiredNag = t.isNagging && t.nagMissed
+            !t.isCompleted && (expiredNag || (!t.isNagging && trig != null && trig < now && !isNotifiedToday))
         }
     }
     val todayTasks = remember(filteredAll, now, startOfToday, endOfToday, activeNotifiedTaskIds) {
@@ -277,7 +279,7 @@ fun TasksScreen(
         }
     }
     val naggingTasks = remember(filteredAll) {
-        filteredAll.filter { !it.task.isCompleted && it.task.isNagging }
+        filteredAll.filter { !it.task.isCompleted && it.task.isNagging && !it.task.nagMissed }
     }
     val completedTasks = remember(filteredAll) {
         filteredAll.filter { it.task.isCompleted }
@@ -632,7 +634,7 @@ fun TasksScreen(
                     item(key = "flap_nagging") {
                         CollapsibleSectionFlap(
                             title = "Nagging Tasks",
-                            subtitle = "Accelerating reminders",
+                            subtitle = "Flexible time windows",
                             count = naggingTasks.size,
                             urgentCount = naggingTasks.count { it.task.priorityLevel >= TaskPriority.HIGH.level },
                             accent = MaterialTheme.colorScheme.error,

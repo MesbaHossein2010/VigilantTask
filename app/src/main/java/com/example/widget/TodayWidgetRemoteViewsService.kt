@@ -81,7 +81,8 @@ private class TodayWidgetViewsFactory(
         val overdue = activeTasks.filter {
             val trig = it.effectiveTriggerMillis
             val isNotifiedToday = it.id in activeNotifiedIds && trig != null && trig in startOfToday..endOfToday
-            !it.isCompleted && !it.isNagging && trig != null && trig < now && !isNotifiedToday
+            val expiredNag = it.isNagging && it.nagMissed
+            !it.isCompleted && (expiredNag || (!it.isNagging && trig != null && trig < now && !isNotifiedToday))
         }.sortedBy { it.effectiveTriggerMillis ?: 0L }
 
         val today = activeTasks.filter {
@@ -101,7 +102,7 @@ private class TodayWidgetViewsFactory(
         }.sortedBy { it.effectiveTriggerMillis ?: 0L }
 
         val nagging = activeTasks.filter {
-            !it.isCompleted && it.isNagging
+            !it.isCompleted && it.isNagging && !it.nagMissed
         }.sortedByDescending { it.priorityLevel }
 
         val builtItems = mutableListOf<WidgetListItem>()
@@ -252,11 +253,25 @@ private class TodayWidgetViewsFactory(
                         if (task.id in activeNotifiedIds) {
                             metaParts.add(if (task.deliveryMode == DeliveryMode.PERSISTENT) "Pinned in shade" else "In notifications")
                         }
+                        val nowMs = System.currentTimeMillis()
                         if (task.isNagging) {
-                            val expMs = task.expirationTimeMillis
-                            val isMultiDay = expMs != null && (expMs - System.currentTimeMillis()) > 24L * 3_600_000L
-                            metaParts.add(if (isMultiDay) "Scaling reminders" else "Accelerating reminders")
-                            if (task.streakCount > 0) metaParts.add("${task.streakCount}-day streak")
+                            val isResting = !task.nagMissed && task.nagWindowStartMillis != null &&
+                                task.nagWindowStartMillis > nowMs + 5_000L
+                            when {
+                                task.nagMissed -> metaParts.add("Expired")
+                                isResting -> metaParts.add("Opens ${TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, nowMs)}")
+                                task.expirationTimeMillis != null -> {
+                                    metaParts.add(TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, nowMs))
+                                    if (task.nextNagAtMillis != null && task.nextNagAtMillis > nowMs) {
+                                        metaParts.add("Next ${TimeFormatters.formatCountdown(task.nextNagAtMillis, nowMs)}")
+                                    }
+                                }
+                                else -> metaParts.add("Open-ended nudge")
+                            }
+                            if (task.recurrence != com.example.data.local.RecurrenceType.NONE) {
+                                metaParts.add(task.recurrence.label)
+                                if (task.streakCount > 0) metaParts.add("${task.streakCount} streak")
+                            }
                         } else if (task.effectiveTriggerMillis != null) {
                             metaParts.add(TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis))
                             metaParts.add(TimeFormatters.formatCountdown(task.effectiveTriggerMillis!!))

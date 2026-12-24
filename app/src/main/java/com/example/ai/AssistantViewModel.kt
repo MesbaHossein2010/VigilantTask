@@ -513,13 +513,17 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     } else {
                         VigilDiagnostics.log(TAG, "CreateTask saved: hasDue=${dueMillis != null} exact=$resolvedExact")
                     }
-                    val delivery = action.deliveryMode ?: DeliveryMode.defaultForPriority(action.priority)
+                    val nowMillis = System.currentTimeMillis()
+                    val delivery = action.deliveryMode ?: if (action.isNagging) {
+                        DeliveryMode.PERSISTENT
+                    } else {
+                        DeliveryMode.defaultForPriority(action.priority)
+                    }
                     val soundKey = if (delivery == DeliveryMode.FULL_SCREEN_ALARM) {
                         settings.defaultAlarmSoundKey
                     } else {
                         settings.defaultNotifSoundKey
                     }
-                    val nowMillis = System.currentTimeMillis()
                     val preCsv = if (action.preReminderMinutes.isNotEmpty()) {
                         action.preReminderMinutes
                             .filter { mins -> dueMillis == null || (dueMillis - mins * 60_000L) > nowMillis + 30_000L }
@@ -530,19 +534,38 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             .joinToString(",")
                     } else ""
                     val resolvedVol = (action.alarmVolumePercent ?: 60).coerceIn(5, 100)
-                    val effectiveResetHour = action.nagResetHour?.coerceIn(0, 23) ?: settings.defaultNagResetHour
-                    val expMillis = action.expirationIso?.let { iso ->
-                        val parsed = resolveSchedule(dueInMinutes = null, dueIso = iso, hasExactTime = iso.contains("T") || iso.contains(":")).first
-                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) {
-                            val cal = java.util.Calendar.getInstance().apply { timeInMillis = parsed }
-                            TimeFormatters.endOfSpecificDateMillis(
-                                year = cal.get(java.util.Calendar.YEAR),
-                                month = cal.get(java.util.Calendar.MONTH),
-                                dayOfMonth = cal.get(java.util.Calendar.DAY_OF_MONTH),
-                                resetHour = effectiveResetHour,
-                            )
-                        } else parsed
-                    }
+                    val parsedWindowStart = if (action.isNagging) {
+                        action.windowStartIso?.let { iso ->
+                            resolveSchedule(
+                                dueInMinutes = null,
+                                dueIso = iso,
+                                hasExactTime = iso.contains("T") || iso.contains(":"),
+                            ).first
+                        }
+                    } else null
+                    val effectiveWindowStart = if (action.isNagging) (parsedWindowStart ?: nowMillis) else null
+                    val expMillis = if (action.isNagging) {
+                        when {
+                            action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                (effectiveWindowStart ?: nowMillis) + action.windowDurationMinutes.toLong() * 60_000L
+                            action.expirationIso != null ->
+                                resolveSchedule(
+                                    dueInMinutes = null,
+                                    dueIso = action.expirationIso,
+                                    hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":"),
+                                ).first
+                            else -> null
+                        }
+                    } else null
+                    val nextNag = if (action.isNagging) {
+                        TimeFormatters.computeNextNagTriggerMillis(
+                            nowMillis = nowMillis,
+                            windowStartMillis = effectiveWindowStart,
+                            expirationTimeMillis = expMillis,
+                            recurrence = action.recurrence,
+                            recurrenceIntervalDays = action.recurrenceIntervalDays,
+                        )
+                    } else null
                     val effectiveRenotify = !action.isNagging && action.isRenotifyOverdue
                     val effectiveRenotifyMins = action.renotifyIntervalMinutes.coerceIn(1, 1440)
                     val entity = TaskEntity(
@@ -557,12 +580,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         preRemindersCsv = if (action.isNagging) "" else preCsv,
                         soundKey = soundKey,
                         alarmVolumePercent = resolvedVol,
-                        recurrenceName = if (action.isNagging) RecurrenceType.NONE.name else action.recurrence.name,
+                        recurrenceName = action.recurrence.name,
                         recurrenceIntervalDays = action.recurrenceIntervalDays,
                         isNagging = action.isNagging,
-                        expirationTimeMillis = if (action.isNagging) expMillis else null,
-                        nagResetHour = if (action.isNagging) action.nagResetHour?.coerceIn(0, 23) else null,
-                        nagWeekResetDay = if (action.isNagging) action.nagWeekResetDay?.coerceIn(1, 7) else null,
+                        nagWindowStartMillis = effectiveWindowStart,
+                        expirationTimeMillis = expMillis,
+                        nextNagAtMillis = nextNag,
+                        nagMissed = false,
                         isRenotifyOverdue = effectiveRenotify,
                         renotifyIntervalMinutes = effectiveRenotifyMins,
                     )
@@ -571,7 +595,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     repository.saveTask(entity, subs)
                     val whenLabel = when {
-                        action.isNagging && expMillis != null -> "Nagging until ${TimeFormatters.formatDateLabel(expMillis)}"
+                        action.isNagging && parsedWindowStart != null && parsedWindowStart > nowMillis + 5_000L && expMillis != null -> {
+                            val dur = TimeFormatters.formatIntervalFromMillis((expMillis - parsedWindowStart).coerceAtLeast(60_000L))
+                            "Opens ${TimeFormatters.formatDateTimeCompact(parsedWindowStart, nowMillis)} ($dur)"
+                        }
+                        action.isNagging && expMillis != null ->
+                            "Nagging until ${TimeFormatters.formatDateTimeCompact(expMillis, nowMillis)}"
                         action.isNagging -> "Nagging"
                         dueMillis != null -> TimeFormatters.formatDueSummary(dueMillis, resolvedExact)
                         else -> "Scheduled"
@@ -582,15 +611,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
                         DeliveryMode.STANDARD -> "Standard"
                     }
-                    val nagOverrideSuffix = if (action.isNagging) {
-                        buildList {
-                            action.nagResetHour?.let { add("resets ${TimeFormatters.formatResetHourShort(it)}") }
-                            action.nagWeekResetDay?.let { add("wk ${TimeFormatters.formatDayOfWeekShort(it)}") }
-                        }.joinToString(" · ").let { if (it.isNotEmpty()) " · $it" else "" }
+                    val repeatSuffix = if (action.isNagging && action.recurrence != RecurrenceType.NONE) {
+                        " · ${action.recurrence.label}"
                     } else ""
                     val renotifySuffix = if (effectiveRenotify) " · Re-notify ${TimeFormatters.formatIntervalCompact(effectiveRenotifyMins)}" else ""
                     AppliedActionBadge(
-                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel$nagOverrideSuffix$renotifySuffix",
+                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel$repeatSuffix$renotifySuffix",
                         succeeded = true,
                     )
                 }
@@ -611,32 +637,52 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                         else -> old.dueTimeMillis to old.hasExactTime
                     }
+                    val nowMillis = System.currentTimeMillis()
                     val nextNagging = action.isNagging ?: old.isNagging
-                    val nextResetHour = when {
+                    val convertedToNagging = !old.isNagging && nextNagging
+                    val nextDelivery = when {
+                        action.deliveryMode != null -> action.deliveryMode.name
+                        convertedToNagging && old.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> DeliveryMode.PERSISTENT.name
+                        else -> old.deliveryModeName
+                    }
+                    val parsedWindowStart = if (nextNagging && action.windowStartIso != null) {
+                        resolveSchedule(
+                            dueInMinutes = null,
+                            dueIso = action.windowStartIso,
+                            hasExactTime = action.windowStartIso.contains("T") || action.windowStartIso.contains(":"),
+                        ).first
+                    } else null
+                    val nextWindowStart = when {
                         !nextNagging -> null
-                        action.nagResetHour == -1 -> null
-                        action.nagResetHour != null -> action.nagResetHour.coerceIn(0, 23)
-                        else -> old.nagResetHour
+                        action.clearWindowStart -> nowMillis
+                        parsedWindowStart != null -> parsedWindowStart
+                        old.isNagging && old.nagWindowStartMillis != null -> old.nagWindowStartMillis
+                        else -> nowMillis
                     }
-                    val nextWeekResetDay = when {
-                        !nextNagging -> null
-                        action.nagWeekResetDay == 0 -> null
-                        action.nagWeekResetDay != null -> action.nagWeekResetDay.coerceIn(1, 7)
-                        else -> old.nagWeekResetDay
-                    }
-                    val effectiveResetHour = nextResetHour ?: settings.defaultNagResetHour
-                    val newExpMillis = action.expirationIso?.let { iso ->
-                        val parsed = resolveSchedule(dueInMinutes = null, dueIso = iso, hasExactTime = iso.contains("T") || iso.contains(":")).first
-                        if (parsed != null && !iso.contains("T") && !iso.contains(":")) {
-                            val cal = java.util.Calendar.getInstance().apply { timeInMillis = parsed }
-                            TimeFormatters.endOfSpecificDateMillis(
-                                year = cal.get(java.util.Calendar.YEAR),
-                                month = cal.get(java.util.Calendar.MONTH),
-                                dayOfMonth = cal.get(java.util.Calendar.DAY_OF_MONTH),
-                                resetHour = effectiveResetHour,
-                            )
-                        } else parsed
-                    }
+                    val nextExpMillis = if (nextNagging) {
+                        when {
+                            action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                (nextWindowStart ?: nowMillis) + action.windowDurationMinutes.toLong() * 60_000L
+                            action.expirationIso != null ->
+                                resolveSchedule(
+                                    dueInMinutes = null,
+                                    dueIso = action.expirationIso,
+                                    hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":"),
+                                ).first ?: old.expirationTimeMillis
+                            else -> old.expirationTimeMillis
+                        }
+                    } else null
+                    val nextRecurrence = action.recurrence ?: old.recurrence
+                    val nextNagMissed = if (nextNagging && (nextExpMillis == null || nextExpMillis > nowMillis)) false else old.nagMissed
+                    val nextNagAt = if (nextNagging && !nextNagMissed) {
+                        TimeFormatters.computeNextNagTriggerMillis(
+                            nowMillis = nowMillis,
+                            windowStartMillis = nextWindowStart,
+                            expirationTimeMillis = nextExpMillis,
+                            recurrence = nextRecurrence,
+                            recurrenceIntervalDays = old.recurrenceIntervalDays,
+                        )
+                    } else null
                     val nextRenotify = if (nextNagging) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
                     val nextRenotifyMins = (action.renotifyIntervalMinutes ?: old.renotifyIntervalMinutes).coerceIn(1, 1440)
                     val updated = old.copy(
@@ -647,15 +693,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         hasExactTime = if (nextNagging || newDueMillis == null) false else newExact,
                         snoozedUntilMillis = if (nextNagging || action.clearDueDate || action.dueIso != null || action.dueInMinutes != null) null else old.snoozedUntilMillis,
                         priorityLevel = action.priority?.level ?: old.priorityLevel,
-                        deliveryModeName = action.deliveryMode?.name ?: old.deliveryModeName,
+                        deliveryModeName = nextDelivery,
                         preRemindersCsv = if (nextNagging) "" else (action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv),
                         alarmVolumePercent = action.alarmVolumePercent?.coerceIn(5, 100) ?: old.alarmVolumePercent,
-                        recurrenceName = if (nextNagging) RecurrenceType.NONE.name else (action.recurrence?.name ?: old.recurrenceName),
+                        recurrenceName = nextRecurrence.name,
                         isStarred = action.isStarred ?: old.isStarred,
                         isNagging = nextNagging,
-                        expirationTimeMillis = if (nextNagging) (newExpMillis ?: old.expirationTimeMillis) else null,
-                        nagResetHour = nextResetHour,
-                        nagWeekResetDay = nextWeekResetDay,
+                        nagWindowStartMillis = nextWindowStart,
+                        expirationTimeMillis = nextExpMillis,
+                        nextNagAtMillis = nextNagAt,
+                        nagMissed = nextNagMissed,
                         isRenotifyOverdue = nextRenotify,
                         renotifyIntervalMinutes = nextRenotifyMins,
                     )
@@ -663,18 +710,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val extras = buildList {
                         if (action.alarmVolumePercent != null) add("${updated.alarmVolumePercent}% vol")
                         if (action.isNagging != null) add(if (updated.isNagging) "Nagging" else "Regular")
-                        if (action.nagResetHour != null) {
-                            add(
-                                updated.nagResetHour?.let { "resets ${TimeFormatters.formatResetHourShort(it)}" }
-                                    ?: "default day reset"
-                            )
-                        }
-                        if (action.nagWeekResetDay != null) {
-                            add(
-                                updated.nagWeekResetDay?.let { "wk ${TimeFormatters.formatDayOfWeekShort(it)}" }
-                                    ?: "default week reset"
-                            )
-                        }
+                        if (updated.isNagging && action.recurrence != null) add(updated.recurrence.label)
                         if (action.isRenotifyOverdue == true || (updated.isRenotifyOverdue && action.renotifyIntervalMinutes != null)) {
                             add("Re-notify ${TimeFormatters.formatIntervalCompact(updated.renotifyIntervalMinutes)}")
                         } else if (action.isRenotifyOverdue == false) {
@@ -958,16 +994,6 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 "defaultDeliveryMode" -> s.copy(
                     defaultDeliveryMode = DeliveryMode.fromName(value.uppercase(Locale.US))
                 )
-                "defaultNagResetHour" -> {
-                    val parsed = value.toIntOrNull()
-                    if (parsed != null && parsed in 0..23) s.copy(defaultNagResetHour = parsed)
-                    else { matched = false; s }
-                }
-                "defaultNagWeekResetDay" -> {
-                    val parsed = TimeFormatters.parseDayOfWeek(value)
-                    if (parsed != null) s.copy(defaultNagWeekResetDay = parsed)
-                    else { matched = false; s }
-                }
                 "confirmDelete" -> s.copy(confirmDelete = value.toBooleanStrictOrNull() ?: s.confirmDelete)
                 "maxAutoSnoozes" -> s.copy(
                     maxAutoSnoozes = (value.toIntOrNull() ?: s.maxAutoSnoozes).coerceIn(0, 10)

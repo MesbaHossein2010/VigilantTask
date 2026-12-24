@@ -48,8 +48,6 @@ class SettingsRepository(private val context: Context) {
         val STICKY_NOTIFS = booleanPreferencesKey("sticky_notifs")
         val REPOST_ON_SWIPE = booleanPreferencesKey("repost_on_swipe")
         val DEFAULT_DELIVERY = stringPreferencesKey("default_delivery")
-        val DEFAULT_NAG_RESET_HOUR = intPreferencesKey("default_nag_reset_hour")
-        val DEFAULT_NAG_WEEK_RESET_DAY = intPreferencesKey("default_nag_week_reset_day")
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         val TASK_COMPLETION_ENABLED = booleanPreferencesKey("task_completion_enabled")
         val TASK_COMPLETION_SOUND = stringPreferencesKey("task_completion_sound")
@@ -101,9 +99,6 @@ class SettingsRepository(private val context: Context) {
             defaultDeliveryMode = DeliveryMode.fromName(
                 prefs[Keys.DEFAULT_DELIVERY] ?: defaultSettings.defaultDeliveryMode.name
             ),
-            defaultNagResetHour = (prefs[Keys.DEFAULT_NAG_RESET_HOUR] ?: defaultSettings.defaultNagResetHour).coerceIn(0, 23),
-            defaultNagWeekResetDay = (prefs[Keys.DEFAULT_NAG_WEEK_RESET_DAY] ?: defaultSettings.defaultNagWeekResetDay)
-                .coerceIn(java.util.Calendar.SUNDAY, java.util.Calendar.SATURDAY),
             confirmDelete = prefs[Keys.CONFIRM_DELETE] ?: defaultSettings.confirmDelete,
             taskCompletionSoundEnabled = prefs[Keys.TASK_COMPLETION_ENABLED] ?: defaultSettings.taskCompletionSoundEnabled,
             taskCompletionSoundKey = prefs[Keys.TASK_COMPLETION_SOUND] ?: defaultSettings.taskCompletionSoundKey,
@@ -144,9 +139,6 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.STICKY_NOTIFS] = updated.stickyNotifications
             prefs[Keys.REPOST_ON_SWIPE] = updated.repostOnSwipe
             prefs[Keys.DEFAULT_DELIVERY] = updated.defaultDeliveryMode.name
-            prefs[Keys.DEFAULT_NAG_RESET_HOUR] = updated.defaultNagResetHour.coerceIn(0, 23)
-            prefs[Keys.DEFAULT_NAG_WEEK_RESET_DAY] = updated.defaultNagWeekResetDay
-                .coerceIn(java.util.Calendar.SUNDAY, java.util.Calendar.SATURDAY)
             prefs[Keys.CONFIRM_DELETE] = updated.confirmDelete
             prefs[Keys.TASK_COMPLETION_ENABLED] = updated.taskCompletionSoundEnabled
             prefs[Keys.TASK_COMPLETION_SOUND] = updated.taskCompletionSoundKey

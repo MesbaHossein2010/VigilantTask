@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import com.example.VigilApplication
 import com.example.data.local.DeliveryMode
+import com.example.data.local.RecurrenceType
+import com.example.util.TimeFormatters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -15,6 +17,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val taskId = intent.getLongExtra(VigilNotificationHelper.EXTRA_TASK_ID, -1L)
         val isPreReminder = intent.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_PRE_REMINDER, false)
         val preMinutes = intent.getIntExtra(VigilNotificationHelper.EXTRA_PRE_MINUTES, 0)
+        val action = intent.action
         val app = context.applicationContext as VigilApplication
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -23,8 +26,65 @@ class AlarmReceiver : BroadcastReceiver() {
                 val task = app.dao.getTaskById(taskId) ?: return@launch
                 if (task.isCompleted) return@launch
                 val now = System.currentTimeMillis()
-                if (task.expirationTimeMillis != null && now > task.expirationTimeMillis) return@launch
                 val settings = app.settingsRepository.getSettings()
+
+                // Handle exact nagging expiration event
+                if (action == VigilNotificationHelper.ACTION_FIRE_EXPIRE ||
+                    (task.isNagging && task.expirationTimeMillis != null && now >= task.expirationTimeMillis && !isPreReminder)
+                ) {
+                    if (!task.isNagging || task.nagMissed) return@launch
+                    val exp = task.expirationTimeMillis ?: return@launch
+                    VigilNotificationHelper.cancelTaskNotifications(context, task.id, task.preReminderMinutes)
+
+                    if (task.recurrence != RecurrenceType.NONE) {
+                        val nextWindow = TimeFormatters.nextRepeatingNagWindow(
+                            currentWindowStartMillis = task.nagWindowStartMillis,
+                            currentExpirationMillis = exp,
+                            recurrence = task.recurrence,
+                            intervalDays = task.recurrenceIntervalDays,
+                            nowMillis = now,
+                        )
+                        val nextStart = nextWindow?.startMillis ?: now
+                        val nextExp = nextWindow?.expirationMillis
+                        val nextNag = TimeFormatters.computeNextNagTriggerMillis(
+                            nowMillis = now,
+                            windowStartMillis = nextStart,
+                            expirationTimeMillis = nextExp,
+                            recurrence = task.recurrence,
+                            recurrenceIntervalDays = task.recurrenceIntervalDays,
+                        )
+                        val rolled = task.copy(
+                            nagWindowStartMillis = nextStart,
+                            expirationTimeMillis = nextExp,
+                            nextNagAtMillis = nextNag,
+                            nagMissed = false,
+                            streakCount = 0, // Missed this cycle -> streak resets
+                            snoozedUntilMillis = null,
+                            snoozeCount = 0,
+                            updatedAt = now,
+                        )
+                        app.dao.updateTask(rolled)
+                        VigilNotificationHelper.postNagMissedNotification(
+                            context = context,
+                            task = task,
+                            nextExpirationMillis = nextExp,
+                            nextWindowStartMillis = nextStart,
+                        )
+                        AlarmScheduler.scheduleTask(context, rolled)
+                    } else {
+                        val expired = task.copy(
+                            nagMissed = true,
+                            nextNagAtMillis = null,
+                            snoozedUntilMillis = null,
+                            updatedAt = now,
+                        )
+                        app.dao.updateTask(expired)
+                        VigilNotificationHelper.postNagMissedNotification(context, task, null)
+                        AlarmScheduler.cancelTask(context, task.id, task.preReminderMinutes)
+                    }
+                    com.example.widget.WidgetUpdater.updateAllWidgets(context)
+                    return@launch
+                }
 
                 if (isPreReminder) {
                     if (task.isNagging) return@launch
@@ -36,6 +96,7 @@ class AlarmReceiver : BroadcastReceiver() {
                         preMinutes = preMinutes,
                     )
                 } else {
+                    if (task.isNagging && task.nagMissed) return@launch
                     when (task.deliveryMode) {
                         DeliveryMode.FULL_SCREEN_ALARM -> {
                             AlarmRingingService.start(context, task.id, isTest = false)
@@ -49,8 +110,24 @@ class AlarmReceiver : BroadcastReceiver() {
                             )
                         }
                     }
-                    if (task.isNagging || task.isRenotifyOverdue) {
-                        AlarmScheduler.scheduleTask(context, task, settings.defaultNagResetHour)
+                    if (task.isNagging) {
+                        val effectiveNow = maxOf(now, task.nagWindowStartMillis ?: now)
+                        val nextNag = TimeFormatters.computeNextNagTriggerMillis(
+                            nowMillis = effectiveNow,
+                            windowStartMillis = task.nagWindowStartMillis,
+                            expirationTimeMillis = task.expirationTimeMillis,
+                            recurrence = task.recurrence,
+                            recurrenceIntervalDays = task.recurrenceIntervalDays,
+                        )
+                        val updated = task.copy(
+                            nextNagAtMillis = nextNag,
+                            snoozedUntilMillis = null,
+                            updatedAt = now,
+                        )
+                        app.dao.updateTask(updated)
+                        AlarmScheduler.scheduleTask(context, updated)
+                    } else if (task.isRenotifyOverdue) {
+                        AlarmScheduler.scheduleTask(context, task)
                     }
                     com.example.widget.WidgetUpdater.updateAllWidgets(context)
                 }

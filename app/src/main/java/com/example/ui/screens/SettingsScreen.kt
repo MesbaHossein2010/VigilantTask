@@ -629,12 +629,6 @@ fun SettingsScreen(
                             onPickNotifSound = { showDefaultNotifSoundPicker = true },
                         )
                     }
-                    item {
-                        NaggingDefaultsCard(
-                            settings = settings,
-                            onUpdateSettings = onUpdateSettings,
-                        )
-                    }
                 }
 
                 SettingsCategory.APPEARANCE -> {

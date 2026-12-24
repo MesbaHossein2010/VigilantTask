@@ -145,72 +145,185 @@ object TimeFormatters {
     }
 
     /**
-     * Returns the streak date key using the configured night-owl reset hour (default 3:00 AM).
-     * For example, with resetHour = 3, 2:30 AM still counts as the previous calendar day.
+     * Next occurrence of the given local clock time strictly in the future
+     * (e.g., 3:00 AM today if it's currently 1:00 AM, otherwise 3:00 AM tomorrow).
      */
-    fun nightOwlDateKey(
+    fun nextOccurrenceOfTimeMillis(
+        hourOfDay: Int,
+        minute: Int = 0,
         nowMillis: Long = System.currentTimeMillis(),
-        resetHour: Int = 3,
-    ): String {
-        val safeHour = resetHour.coerceIn(0, 23)
-        val cal = Calendar.getInstance().apply {
+    ): Long {
+        return Calendar.getInstance().apply {
             timeInMillis = nowMillis
-            add(Calendar.HOUR_OF_DAY, -safeHour)
+            set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= nowMillis) add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+    }
+
+    /** Represents a concrete nagging time window with exact start and expiration. */
+    data class NagWindow(
+        val startMillis: Long,
+        val expirationMillis: Long,
+    ) {
+        val durationMillis: Long get() = (expirationMillis - startMillis).coerceAtLeast(60_000L)
+    }
+
+    /** Approximate cycle length in millis for a recurrence rule, used to tell full-cycle windows from gapped windows. */
+    fun approximateCycleMillis(
+        recurrence: com.example.data.local.RecurrenceType,
+        intervalDays: Int = 1,
+    ): Long? {
+        val dayMs = 24L * 3_600_000L
+        return when (recurrence) {
+            com.example.data.local.RecurrenceType.NONE -> null
+            com.example.data.local.RecurrenceType.DAILY -> dayMs
+            com.example.data.local.RecurrenceType.WEEKDAYS -> dayMs
+            com.example.data.local.RecurrenceType.WEEKLY -> 7L * dayMs
+            com.example.data.local.RecurrenceType.BIWEEKLY -> 14L * dayMs
+            com.example.data.local.RecurrenceType.MONTHLY -> 30L * dayMs
+            com.example.data.local.RecurrenceType.YEARLY -> 365L * dayMs
+            com.example.data.local.RecurrenceType.CUSTOM_DAYS -> intervalDays.coerceAtLeast(1).toLong() * dayMs
         }
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        return fmt.format(cal.time)
+    }
+
+    /** True when the window duration spans virtually the entire recurrence cycle (e.g. a 24h daily window ending at 3 AM). */
+    fun isFullCycleWindow(
+        windowStartMillis: Long?,
+        expirationTimeMillis: Long?,
+        recurrence: com.example.data.local.RecurrenceType,
+        intervalDays: Int = 1,
+    ): Boolean {
+        if (windowStartMillis == null || expirationTimeMillis == null) return false
+        val cycleMs = approximateCycleMillis(recurrence, intervalDays) ?: return false
+        val durationMs = (expirationTimeMillis - windowStartMillis).coerceAtLeast(0L)
+        return durationMs >= (cycleMs * 0.90).toLong()
     }
 
     /**
-     * Computes the next accelerating nagging interval in milliseconds:
-     * - When expiration is > 24h away (weekly, monthly, custom multi-day): scales as a
-     *   percentage of the remaining time so reminders are days apart early on and tighten
-     *   smoothly as the deadline approaches.
-     * - Within the final 24h (or when there is no expiration): uses the daily accelerating
-     *   curve anchored to the user's night-owl reset hour (4.5h -> 2.5h -> 1.5h -> 45m).
+     * Advances a repeating nagging window as a whole unit (preserving its exact start clock time
+     * and duration). Example: "Every Tuesday 1:00 PM for 12h" shifts to next Tuesday 1:00 PM ->
+     * Wednesday 1:00 AM; "Every day ending 3:00 AM (24h)" shifts to tomorrow 3:00 AM -> day after 3:00 AM.
      */
-    fun computeAcceleratingNagIntervalMillis(
+    fun nextRepeatingNagWindow(
+        currentWindowStartMillis: Long?,
+        currentExpirationMillis: Long,
+        recurrence: com.example.data.local.RecurrenceType,
+        intervalDays: Int = 1,
         nowMillis: Long = System.currentTimeMillis(),
-        expirationTimeMillis: Long? = null,
-        resetHour: Int = 3,
-    ): Long {
-        val hourMs = 3_600_000L
+    ): NagWindow? {
+        if (recurrence == com.example.data.local.RecurrenceType.NONE) return null
+        val anchorStart = currentWindowStartMillis ?: currentExpirationMillis
+        val durationMs = if (currentWindowStartMillis != null && currentExpirationMillis > currentWindowStartMillis) {
+            (currentExpirationMillis - currentWindowStartMillis).coerceAtLeast(15L * 60_000L)
+        } else {
+            // Legacy task with expiration only -> fill the recurrence cycle
+            approximateCycleMillis(recurrence, intervalDays) ?: (24L * 3_600_000L)
+        }
+
+        var nextStart = RecurrenceHelper.nextOccurrenceMillis(
+            currentDueMillis = anchorStart,
+            recurrence = recurrence,
+            intervalDays = intervalDays,
+            nowMillis = anchorStart,
+        ) ?: return null
+
+        // Fast-forward if the user was away for multiple cycles so the next window's end is strictly in the future
+        var guard = 0
+        while (nextStart + durationMs <= nowMillis && guard < 400) {
+            nextStart = RecurrenceHelper.nextOccurrenceMillis(
+                currentDueMillis = nextStart,
+                recurrence = recurrence,
+                intervalDays = intervalDays,
+                nowMillis = nextStart,
+            ) ?: return null
+            guard++
+        }
+        return NagWindow(
+            startMillis = nextStart,
+            expirationMillis = nextStart + durationMs,
+        )
+    }
+
+    /**
+     * Computes the exact timestamp of the next nagging nudge using a single smooth
+     * percentage-of-remaining-time curve — zero cliff jumps and zero hardcoded clock assumptions.
+     *
+     * - Open-ended (no expiration): steady gentle check-in every 6 hours (or at `windowStartMillis` if deferred).
+     * - Future window (`windowStartMillis > now`):
+     *   - For gapped/scheduled windows (e.g. "Every Tuesday 1 PM for 12h"): rests silently until
+     *     `windowStartMillis`, then fires the opening nudge right when the window begins!
+     *   - For full-cycle windows (e.g. 24h daily window ending 3 AM): stays quiet through the boundary
+     *     and schedules the first nudge ~25% into the new cycle (capped at 2 days).
+     * - Active window: next interval = 25% of remaining time, smoothly shrinking from
+     *   up to 5 days apart down to ~15 minutes as expiration approaches.
+     */
+    fun computeNextNagTriggerMillis(
+        nowMillis: Long,
+        windowStartMillis: Long?,
+        expirationTimeMillis: Long?,
+        recurrence: com.example.data.local.RecurrenceType = com.example.data.local.RecurrenceType.NONE,
+        recurrenceIntervalDays: Int = 1,
+    ): Long? {
+        val minuteMs = 60_000L
+        val hourMs = 60L * minuteMs
         val dayMs = 24L * hourMs
-        val safeHour = resetHour.coerceIn(0, 23)
 
-        val remainingMs = expirationTimeMillis?.let { it - nowMillis }
-        if (remainingMs != null && remainingMs > dayMs) {
-            val fraction = when {
-                remainingMs > 14L * dayMs -> 0.20
-                remainingMs > 3L * dayMs -> 0.18
-                else -> 0.15
+        if (expirationTimeMillis == null) {
+            // Deferred open-ended window starts at windowStartMillis; otherwise calm 6h check-in
+            return if (windowStartMillis != null && windowStartMillis > nowMillis + 5_000L) {
+                windowStartMillis
+            } else {
+                nowMillis + 6L * hourMs
             }
-            val scaled = (remainingMs * fraction).toLong()
-            val minMs = 2L * hourMs
-            val maxMs = (7L * dayMs).coerceAtMost((remainingMs - hourMs).coerceAtLeast(minMs))
-            return scaled.coerceIn(minMs, maxMs)
+        }
+        if (nowMillis >= expirationTimeMillis) {
+            return null
         }
 
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val hour = cal.get(Calendar.HOUR_OF_DAY)
-        val minute = cal.get(Calendar.MINUTE)
-        val hoursIntoCycle = ((hour - safeHour + 24) % 24) + (minute / 60.0)
-        val hoursLeftInCycle = 24.0 - hoursIntoCycle
-
-        val dailyMinutes = when {
-            hoursLeftInCycle > 14.0 -> 270L // 4.5h early in day
-            hoursLeftInCycle > 8.0 -> 150L  // 2.5h midday
-            hoursLeftInCycle > 4.0 -> 90L   // 1.5h evening
-            else -> 45L                     // 45m approaching day-end reset
+        // Window hasn't opened yet (resting silently until windowStartMillis)
+        if (windowStartMillis != null && windowStartMillis > nowMillis + 5_000L) {
+            val fullCycle = isFullCycleWindow(windowStartMillis, expirationTimeMillis, recurrence, recurrenceIntervalDays)
+            return if (fullCycle) {
+                val cycleMs = (expirationTimeMillis - windowStartMillis).coerceAtLeast(30L * minuteMs)
+                val offsetMs = (cycleMs * 0.25).toLong()
+                    .coerceAtLeast((cycleMs * 0.15).toLong().coerceAtLeast(10L * minuteMs))
+                    .coerceAtMost(2L * dayMs)
+                (windowStartMillis + offsetMs)
+                    .coerceAtMost((expirationTimeMillis - 5L * minuteMs).coerceAtLeast(windowStartMillis + minuteMs))
+            } else {
+                // Gapped / custom-start window: start nagging right when the window opens
+                windowStartMillis
+            }
         }
-        val dailyMs = dailyMinutes * 60_000L
 
-        if (remainingMs != null && remainingMs in 1L..dayMs) {
-            val pctFinalDay = (remainingMs * 0.25).toLong().coerceAtLeast(20L * 60_000L)
-            val chosen = minOf(dailyMs, pctFinalDay)
-            return chosen.coerceAtMost((remainingMs - 5L * 60_000L).coerceAtLeast(10L * 60_000L))
+        val remainingMs = expirationTimeMillis - nowMillis
+        if (remainingMs <= 10L * minuteMs) {
+            // Close enough that the expiration notification itself will handle it cleanly
+            return null
         }
-        return dailyMs
+
+        val minIntervalMs = if (remainingMs > 90L * minuteMs) 30L * minuteMs else 15L * minuteMs
+        val maxIntervalMs = 5L * dayMs
+        val intervalMs = (remainingMs * 0.25).toLong().coerceIn(minIntervalMs, maxIntervalMs)
+        val rawTrigger = nowMillis + intervalMs
+        val latestSafeTrigger = expirationTimeMillis - 5L * minuteMs
+        return rawTrigger.coerceAtMost(latestSafeTrigger).takeIf { it > nowMillis + minuteMs }
+    }
+
+    /** Progress through the current nagging window from 0f (not started/just started) to 1f (expired). */
+    fun nagWindowProgress(
+        nowMillis: Long,
+        windowStartMillis: Long?,
+        expirationTimeMillis: Long?,
+    ): Float {
+        if (expirationTimeMillis == null) return 0f
+        val start = windowStartMillis ?: (expirationTimeMillis - 24L * 3_600_000L)
+        if (nowMillis <= start) return 0f
+        val total = (expirationTimeMillis - start).coerceAtLeast(60_000L)
+        return ((nowMillis - start).toFloat() / total.toFloat()).coerceIn(0f, 1f)
     }
 
     fun formatIntervalCompact(minutes: Int): String = when {
@@ -226,143 +339,119 @@ object TimeFormatters {
         return formatIntervalCompact(totalMinutes)
     }
 
-    fun formatResetHour(hour: Int): String {
-        val h = hour.coerceIn(0, 23)
-        return when (h) {
-            0 -> "12:00 AM (Midnight)"
-            12 -> "12:00 PM (Noon)"
-            in 1..11 -> "$h:00 AM"
-            else -> "${h - 12}:00 PM"
-        }
-    }
-
-    fun formatResetHourShort(hour: Int): String {
-        val h = hour.coerceIn(0, 23)
-        return when (h) {
-            0 -> "12 AM"
-            12 -> "12 PM"
-            in 1..11 -> "$h AM"
-            else -> "${h - 12} PM"
-        }
-    }
-
-    fun formatDayOfWeek(calendarDay: Int): String = when (calendarDay) {
-        Calendar.SUNDAY -> "Sunday"
-        Calendar.MONDAY -> "Monday"
-        Calendar.TUESDAY -> "Tuesday"
-        Calendar.WEDNESDAY -> "Wednesday"
-        Calendar.THURSDAY -> "Thursday"
-        Calendar.FRIDAY -> "Friday"
-        Calendar.SATURDAY -> "Saturday"
-        else -> "Sunday"
-    }
-
-    fun formatDayOfWeekShort(calendarDay: Int): String = when (calendarDay) {
-        Calendar.SUNDAY -> "Sun"
-        Calendar.MONDAY -> "Mon"
-        Calendar.TUESDAY -> "Tue"
-        Calendar.WEDNESDAY -> "Wed"
-        Calendar.THURSDAY -> "Thu"
-        Calendar.FRIDAY -> "Fri"
-        Calendar.SATURDAY -> "Sat"
-        else -> "Sun"
-    }
-
-    fun formatNagCurveSummary(
-        nowMillis: Long,
-        expirationTimeMillis: Long?,
-        resetHour: Int,
+    fun formatRemainingWindow(
+        expirationTimeMillis: Long,
+        nowMillis: Long = System.currentTimeMillis(),
     ): String {
-        val nextMs = computeAcceleratingNagIntervalMillis(nowMillis, expirationTimeMillis, resetHour)
-        val nextLabel = formatIntervalFromMillis(nextMs)
-        val resetLabel = formatResetHourShort(resetHour)
-        val dayMs = 24L * 3_600_000L
-        val remainingMs = expirationTimeMillis?.let { it - nowMillis }
-        return if (remainingMs != null && remainingMs > dayMs) {
-            val pct = when {
-                remainingMs > 14L * dayMs -> 20
-                remainingMs > 3L * dayMs -> 18
-                else -> 15
-            }
-            "Scales at ~$pct% of time left (next in $nextLabel), tightening toward final day · resets $resetLabel"
-        } else {
-            "Daily curve: 4.5h → 2.5h → 1.5h → 45m (next in $nextLabel) · day ends $resetLabel"
+        val diff = expirationTimeMillis - nowMillis
+        if (diff <= 0L) return "Expired"
+        val totalMin = (diff / 60_000L).toInt().coerceAtLeast(1)
+        return "${formatIntervalCompact(totalMin)} left"
+    }
+
+    fun formatDateTimeCompact(millis: Long, nowMillis: Long = System.currentTimeMillis()): String =
+        "${formatDateLabel(millis, nowMillis)} ${formatClockTime(millis)}"
+
+    fun nagNotificationCopy(
+        nowMillis: Long,
+        windowStartMillis: Long?,
+        expirationTimeMillis: Long?,
+    ): String {
+        if (expirationTimeMillis == null) {
+            return "Gentle check-in · complete anytime"
+        }
+        val remainingMs = expirationTimeMillis - nowMillis
+        if (remainingMs <= 0L) return "This task's window has expired"
+        val left = formatRemainingWindow(expirationTimeMillis, nowMillis)
+        val progress = nagWindowProgress(nowMillis, windowStartMillis, expirationTimeMillis)
+        val expiresLabel = formatDateTimeCompact(expirationTimeMillis, nowMillis)
+        val justOpened = windowStartMillis != null &&
+            nowMillis >= windowStartMillis - 60_000L &&
+            nowMillis <= windowStartMillis + 5L * 60_000L
+        return when {
+            justOpened ->
+                "Window open · $left (expires $expiresLabel)"
+            remainingMs <= 2L * 3_600_000L || progress >= 0.85f ->
+                "Expiring soon ($left) · expires $expiresLabel"
+            progress >= 0.50f ->
+                "$left · keep this on your radar before $expiresLabel"
+            else ->
+                "Whenever you're ready · $left (expires $expiresLabel)"
         }
     }
 
-    /**
-     * Returns the deadline timestamp representing the end of the current day
-     * honoring the user's night-owl reset hour (e.g. resetHour=3 -> next 2:59:59.999 AM).
-     */
-    fun endOfDayForResetHourMillis(
-        nowMillis: Long = System.currentTimeMillis(),
-        resetHour: Int = 3,
-    ): Long {
-        val safeHour = resetHour.coerceIn(0, 23)
-        if (safeHour == 0) return endOfTodayMillis(nowMillis)
-        return Calendar.getInstance().apply {
-            timeInMillis = nowMillis
-            set(Calendar.HOUR_OF_DAY, safeHour)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= nowMillis) add(Calendar.DAY_OF_YEAR, 1)
-            add(Calendar.MILLISECOND, -1)
-        }.timeInMillis
+    fun formatNagScheduleSummary(
+        nowMillis: Long,
+        windowStartMillis: Long?,
+        expirationTimeMillis: Long?,
+        recurrence: com.example.data.local.RecurrenceType,
+        recurrenceIntervalDays: Int = 1,
+    ): String {
+        val isRepeating = recurrence != com.example.data.local.RecurrenceType.NONE
+        val repeatText = if (recurrence == com.example.data.local.RecurrenceType.CUSTOM_DAYS) {
+            "every ${recurrenceIntervalDays}d"
+        } else {
+            recurrence.label.lowercase()
+        }
+        if (expirationTimeMillis == null) {
+            val startLine = if (windowStartMillis != null && windowStartMillis > nowMillis + 5_000L) {
+                "Starts ${formatDateTimeCompact(windowStartMillis, nowMillis)} · then check-in every 6h."
+            } else {
+                "No expiration · gentle check-in every 6h until done."
+            }
+            return startLine
+        }
+        val effectiveStart = windowStartMillis ?: nowMillis
+        val durationText = formatIntervalFromMillis((expirationTimeMillis - effectiveStart).coerceAtLeast(60_000L))
+        val isResting = windowStartMillis != null && windowStartMillis > nowMillis + 5_000L
+        val next = computeNextNagTriggerMillis(
+            nowMillis = nowMillis,
+            windowStartMillis = windowStartMillis,
+            expirationTimeMillis = expirationTimeMillis,
+            recurrence = recurrence,
+            recurrenceIntervalDays = recurrenceIntervalDays,
+        )
+        val windowLine = if (isResting) {
+            "Window: ${formatDateTimeCompact(windowStartMillis!!, nowMillis)} → ${formatDateTimeCompact(expirationTimeMillis, nowMillis)} ($durationText)"
+        } else {
+            "Active $durationText window · closes ${formatDateTimeCompact(expirationTimeMillis, nowMillis)}"
+        }
+        val nudgeLine = when {
+            next != null && isResting ->
+                "Rests silently · first nudge ${formatDateTimeCompact(next, nowMillis)}, tightening to expiration."
+            next != null ->
+                "Next nudge in ${formatIntervalFromMillis(next - nowMillis)} · tightens smoothly as deadline nears."
+            else ->
+                "Expires very soon."
+        }
+        val cycleLine = if (isRepeating) {
+            "Repeats $repeatText: the whole $durationText window shifts together when done or missed."
+        } else {
+            "One-time window: finishes once done, or marks expired if missed."
+        }
+        return "$windowLine\n$nudgeLine\n$cycleLine"
     }
 
-    /**
-     * Returns the end-of-week deadline matching the configured week reset day and reset hour.
-     * When resetHour == 0, ends at 23:59:59.999 of weekResetDay.
-     * When resetHour > 0, ends at (resetHour - 1ms) on weekResetDay (e.g. Tue 2:59 AM for Tue 3 AM reset).
-     */
-    fun endOfWeekMillis(
-        nowMillis: Long = System.currentTimeMillis(),
-        weekResetDay: Int = Calendar.SUNDAY,
-        resetHour: Int = 3,
-    ): Long {
-        val safeDay = weekResetDay.coerceIn(Calendar.SUNDAY, Calendar.SATURDAY)
-        val safeHour = resetHour.coerceIn(0, 23)
+    fun endOfWeekMillis(nowMillis: Long = System.currentTimeMillis()): Long {
         return Calendar.getInstance().apply {
             timeInMillis = nowMillis
-            set(Calendar.DAY_OF_WEEK, safeDay)
-            if (safeHour == 0) {
-                set(Calendar.HOUR_OF_DAY, 23)
-                set(Calendar.MINUTE, 59)
-                set(Calendar.SECOND, 59)
-                set(Calendar.MILLISECOND, 999)
-            } else {
-                set(Calendar.HOUR_OF_DAY, safeHour)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                add(Calendar.MILLISECOND, -1)
-            }
+            set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
             if (timeInMillis <= nowMillis) add(Calendar.WEEK_OF_YEAR, 1)
         }.timeInMillis
     }
 
-    fun endOfMonthMillis(
-        nowMillis: Long = System.currentTimeMillis(),
-        resetHour: Int = 0,
-    ): Long {
-        val safeHour = resetHour.coerceIn(0, 23)
+    fun endOfMonthMillis(nowMillis: Long = System.currentTimeMillis()): Long {
         return Calendar.getInstance().apply {
             timeInMillis = nowMillis
             set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
-            if (safeHour == 0) {
-                set(Calendar.HOUR_OF_DAY, 23)
-                set(Calendar.MINUTE, 59)
-                set(Calendar.SECOND, 59)
-                set(Calendar.MILLISECOND, 999)
-            } else {
-                add(Calendar.DAY_OF_YEAR, 1)
-                set(Calendar.HOUR_OF_DAY, safeHour)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                add(Calendar.MILLISECOND, -1)
-            }
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
             if (timeInMillis <= nowMillis) {
                 timeInMillis = nowMillis
                 add(Calendar.MONTH, 1)
@@ -373,49 +462,5 @@ object TimeFormatters {
                 set(Calendar.MILLISECOND, 999)
             }
         }.timeInMillis
-    }
-
-    fun endOfSpecificDateMillis(
-        year: Int,
-        month: Int,
-        dayOfMonth: Int,
-        resetHour: Int = 0,
-    ): Long {
-        val safeHour = resetHour.coerceIn(0, 23)
-        return Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month)
-            set(Calendar.DAY_OF_MONTH, dayOfMonth)
-            if (safeHour == 0) {
-                set(Calendar.HOUR_OF_DAY, 23)
-                set(Calendar.MINUTE, 59)
-                set(Calendar.SECOND, 59)
-                set(Calendar.MILLISECOND, 999)
-            } else {
-                add(Calendar.DAY_OF_YEAR, 1)
-                set(Calendar.HOUR_OF_DAY, safeHour)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                add(Calendar.MILLISECOND, -1)
-            }
-        }.timeInMillis
-    }
-
-    fun parseDayOfWeek(raw: String?): Int? {
-        val clean = raw?.trim()?.uppercase(Locale.US) ?: return null
-        clean.toIntOrNull()?.let { n ->
-            if (n in Calendar.SUNDAY..Calendar.SATURDAY) return n
-        }
-        return when {
-            clean.startsWith("SUN") -> Calendar.SUNDAY
-            clean.startsWith("MON") -> Calendar.MONDAY
-            clean.startsWith("TUE") -> Calendar.TUESDAY
-            clean.startsWith("WED") -> Calendar.WEDNESDAY
-            clean.startsWith("THU") -> Calendar.THURSDAY
-            clean.startsWith("FRI") -> Calendar.FRIDAY
-            clean.startsWith("SAT") -> Calendar.SATURDAY
-            else -> null
-        }
     }
 }

@@ -28,7 +28,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         AlarmRingingService.stop(context)
                         VigilNotificationHelper.refreshActiveNotifications(context)
                         com.example.widget.WidgetUpdater.updateAllWidgets(context)
-                        AlarmAudioPlayer.playCompletionChimeIfEnabled(context, app.settingsRepository)
+                        val silent = intent.getBooleanExtra("extra_silent_dismiss", false)
+                        if (!silent) {
+                            AlarmAudioPlayer.playCompletionChimeIfEnabled(context, app.settingsRepository)
+                        }
                     }
                     VigilNotificationHelper.ACTION_DONE -> {
                         AlarmRingingService.stop(context)
@@ -60,7 +63,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                         delay(450L)
                         val task = app.dao.getTaskById(taskId) ?: return@launch
-                        if (!task.isCompleted) {
+                        val now = System.currentTimeMillis()
+                        val expired = task.isNagging && (task.nagMissed || (task.expirationTimeMillis != null && now >= task.expirationTimeMillis))
+                        if (!task.isCompleted && !expired) {
                             val isPre = intent.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_PRE_REMINDER, false)
                             val preMin = intent.getIntExtra(VigilNotificationHelper.EXTRA_PRE_MINUTES, 0)
                             VigilNotificationHelper.postReminderNotification(

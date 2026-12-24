@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [TaskListEntity::class, TaskEntity::class, SubtaskEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class VigilDatabase : RoomDatabase() {
@@ -52,6 +52,79 @@ abstract class VigilDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS tasks_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        listId INTEGER NOT NULL,
+                        title TEXT NOT NULL,
+                        notes TEXT NOT NULL,
+                        priorityLevel INTEGER NOT NULL,
+                        isStarred INTEGER NOT NULL,
+                        isCompleted INTEGER NOT NULL,
+                        completedAt INTEGER,
+                        dueTimeMillis INTEGER,
+                        hasExactTime INTEGER NOT NULL,
+                        deliveryModeName TEXT NOT NULL,
+                        preRemindersCsv TEXT NOT NULL,
+                        soundKey TEXT NOT NULL,
+                        customSoundUri TEXT,
+                        customSoundLabel TEXT,
+                        alarmVolumePercent INTEGER NOT NULL,
+                        customAlarmTimeoutSec INTEGER,
+                        customDismissModeName TEXT,
+                        recurrenceName TEXT NOT NULL,
+                        recurrenceIntervalDays INTEGER NOT NULL,
+                        snoozedUntilMillis INTEGER,
+                        snoozeCount INTEGER NOT NULL,
+                        isNagging INTEGER NOT NULL,
+                        naggingMode TEXT NOT NULL,
+                        expirationTimeMillis INTEGER,
+                        nagWindowStartMillis INTEGER,
+                        nextNagAtMillis INTEGER,
+                        nagMissed INTEGER NOT NULL,
+                        streakCount INTEGER NOT NULL,
+                        lastStreakDateKey TEXT NOT NULL,
+                        isRenotifyOverdue INTEGER NOT NULL,
+                        renotifyIntervalMinutes INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        FOREIGN KEY(listId) REFERENCES task_lists(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO tasks_new (
+                        id, listId, title, notes, priorityLevel, isStarred, isCompleted, completedAt,
+                        dueTimeMillis, hasExactTime, deliveryModeName, preRemindersCsv, soundKey,
+                        customSoundUri, customSoundLabel, alarmVolumePercent, customAlarmTimeoutSec,
+                        customDismissModeName, recurrenceName, recurrenceIntervalDays, snoozedUntilMillis,
+                        snoozeCount, isNagging, naggingMode, expirationTimeMillis, nagWindowStartMillis,
+                        nextNagAtMillis, nagMissed, streakCount, lastStreakDateKey, isRenotifyOverdue,
+                        renotifyIntervalMinutes, createdAt, updatedAt
+                    )
+                    SELECT
+                        id, listId, title, notes, priorityLevel, isStarred, isCompleted, completedAt,
+                        dueTimeMillis, hasExactTime, deliveryModeName, preRemindersCsv, soundKey,
+                        customSoundUri, customSoundLabel, alarmVolumePercent, customAlarmTimeoutSec,
+                        customDismissModeName, recurrenceName, recurrenceIntervalDays, snoozedUntilMillis,
+                        snoozeCount, isNagging, naggingMode, expirationTimeMillis, createdAt,
+                        NULL, 0, streakCount, lastStreakDateKey, isRenotifyOverdue,
+                        renotifyIntervalMinutes, createdAt, updatedAt
+                    FROM tasks
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE tasks")
+                db.execSQL("ALTER TABLE tasks_new RENAME TO tasks")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_listId ON tasks(listId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_dueTimeMillis ON tasks(dueTimeMillis)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_isCompleted ON tasks(isCompleted)")
+            }
+        }
+
         fun getInstance(context: Context): VigilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -59,7 +132,7 @@ abstract class VigilDatabase : RoomDatabase() {
                     VigilDatabase::class.java,
                     "vigil_tasks.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

@@ -241,12 +241,46 @@ fun TaskCard(
                 val hasMetadata = trigger != null ||
                     (!task.isNagging && task.preReminderMinutes.isNotEmpty()) ||
                     item.subtasks.isNotEmpty() ||
-                    (!task.isNagging && task.recurrence != RecurrenceType.NONE) ||
+                    task.recurrence != RecurrenceType.NONE ||
                     task.deliveryMode != DeliveryMode.STANDARD ||
                     task.isNagging ||
                     task.isRenotifyOverdue ||
-                    task.streakCount > 0 ||
+                    (task.recurrence != RecurrenceType.NONE && task.streakCount > 0) ||
                     (isNotified && !task.isCompleted)
+
+                val isNagResting = task.isNagging && !task.isCompleted && !task.nagMissed &&
+                    task.nagWindowStartMillis != null && task.nagWindowStartMillis > now + 5_000L
+                val showNagProgressBar = task.isNagging && !task.isCompleted && !task.nagMissed &&
+                    !isNagResting && task.expirationTimeMillis != null
+                val nagProgress = if (showNagProgressBar) {
+                    TimeFormatters.nagWindowProgress(now, task.nagWindowStartMillis, task.expirationTimeMillis)
+                } else 0f
+                val nagAccentColor = when {
+                    task.nagMissed -> semantic.critical
+                    isNagResting -> MaterialTheme.colorScheme.secondary
+                    nagProgress >= 0.85f -> semantic.critical
+                    nagProgress >= 0.50f -> semantic.medium
+                    else -> MaterialTheme.colorScheme.primary
+                }
+
+                if (showNagProgressBar) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(nagProgress.coerceAtLeast(0.04f))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(nagAccentColor),
+                        )
+                    }
+                }
 
                 if (hasMetadata) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -312,7 +346,7 @@ fun TaskCard(
                             )
                         }
 
-                        if (task.streakCount > 0) {
+                        if (task.recurrence != RecurrenceType.NONE && task.streakCount > 0) {
                             val streakScale by animateFloatAsState(
                                 targetValue = if (task.isCompleted) 1.08f else 1f,
                                 animationSpec = spring(
@@ -323,7 +357,7 @@ fun TaskCard(
                             )
                             MetaBadge(
                                 icon = Icons.Rounded.Star,
-                                text = "${task.streakCount}-day streak",
+                                text = "${task.streakCount} streak",
                                 tint = semantic.medium,
                                 bg = semantic.medium.copy(alpha = 0.16f),
                                 modifier = Modifier.scale(streakScale),
@@ -331,24 +365,38 @@ fun TaskCard(
                         }
 
                         if (task.isNagging) {
-                            val parts = buildList {
-                                add("Nagging")
-                                task.expirationTimeMillis?.let {
-                                    add("until ${TimeFormatters.formatDateLabel(it, now)}")
+                            val statusText = when {
+                                task.nagMissed -> "Expired"
+                                isNagResting -> {
+                                    val openLabel = TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, now)
+                                    val durSuffix = task.expirationTimeMillis?.let {
+                                        " · ${TimeFormatters.formatIntervalFromMillis((it - task.nagWindowStartMillis).coerceAtLeast(60_000L))} window"
+                                    }.orEmpty()
+                                    "Opens $openLabel$durSuffix"
                                 }
-                                task.nagResetHour?.let {
-                                    add("resets ${TimeFormatters.formatResetHourShort(it)}")
-                                }
-                                task.nagWeekResetDay?.let {
-                                    add("wk ${TimeFormatters.formatDayOfWeekShort(it)}")
-                                }
+                                task.expirationTimeMillis != null ->
+                                    "Nagging · ${TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, now)}"
+                                else -> "Nagging · Open-ended"
                             }
                             MetaBadge(
                                 icon = Icons.Rounded.NotificationsActive,
-                                text = parts.joinToString(" · "),
-                                tint = semantic.critical,
-                                bg = semantic.critical.copy(alpha = 0.13f),
+                                text = statusText,
+                                tint = nagAccentColor,
+                                bg = nagAccentColor.copy(alpha = 0.13f),
                             )
+                            if (!task.isCompleted && !task.nagMissed && task.nextNagAtMillis != null && task.nextNagAtMillis > now) {
+                                val label = if (isNagResting) {
+                                    "First: ${TimeFormatters.formatDateTimeCompact(task.nextNagAtMillis, now)}"
+                                } else {
+                                    "Next: ${TimeFormatters.formatCountdown(task.nextNagAtMillis, now)}"
+                                }
+                                MetaBadge(
+                                    icon = Icons.Rounded.Schedule,
+                                    text = label,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                )
+                            }
                         } else if (task.isRenotifyOverdue && !task.isCompleted) {
                             MetaBadge(
                                 icon = Icons.Rounded.NotificationsActive,
@@ -358,10 +406,15 @@ fun TaskCard(
                             )
                         }
 
-                        if (!task.isNagging && task.recurrence != RecurrenceType.NONE) {
+                        if (task.recurrence != RecurrenceType.NONE) {
+                            val repeatText = if (task.recurrence == RecurrenceType.CUSTOM_DAYS) {
+                                "Every ${task.recurrenceIntervalDays}d"
+                            } else {
+                                task.recurrence.label
+                            }
                             MetaBadge(
                                 icon = Icons.Rounded.Repeat,
-                                text = task.recurrence.label,
+                                text = repeatText,
                                 tint = MaterialTheme.colorScheme.tertiary,
                                 bg = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
                             )

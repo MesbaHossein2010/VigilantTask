@@ -20,10 +20,6 @@ class TaskRepository(
     val allLists: Flow<List<TaskListEntity>> = dao.observeAllLists()
     val allTasksWithDetails: Flow<List<TaskWithDetails>> = dao.observeAllTasksWithDetails()
 
-    private suspend fun defaultNagResetHour(): Int =
-        (context.applicationContext as? com.example.VigilApplication)
-            ?.settingsRepository?.getSettings()?.defaultNagResetHour ?: 3
-
     suspend fun getTaskWithDetails(taskId: Long): TaskWithDetails? = dao.getTaskWithDetails(taskId)
 
     suspend fun saveList(list: TaskListEntity): Long {
@@ -49,27 +45,44 @@ class TaskRepository(
     }
 
     suspend fun saveTask(task: TaskEntity, subtasks: List<SubtaskEntity>): Long {
-        val existingPre = if (task.id > 0L) {
-            dao.getTaskById(task.id)?.preReminderMinutes ?: emptyList()
-        } else emptyList()
+        val existingTask = if (task.id > 0L) dao.getTaskById(task.id) else null
+        val existingPre = existingTask?.preReminderMinutes ?: emptyList()
 
         val now = System.currentTimeMillis()
         val normalized = if (task.isNagging) {
+            val exp = task.expirationTimeMillis
+            val rawStart = task.nagWindowStartMillis
+                ?: if (existingTask?.isNagging == true && existingTask.expirationTimeMillis == exp && !existingTask.nagMissed) {
+                    existingTask.nagWindowStartMillis
+                } else {
+                    null
+                }
+                ?: now
+            val safeStart = if (exp != null && rawStart >= exp) now else rawStart
+            val nextMissed = if (exp == null || exp > now) false else task.nagMissed
+            val nextNag = if (nextMissed) null else com.example.util.TimeFormatters.computeNextNagTriggerMillis(
+                nowMillis = now,
+                windowStartMillis = safeStart,
+                expirationTimeMillis = exp,
+                recurrence = task.recurrence,
+                recurrenceIntervalDays = task.recurrenceIntervalDays,
+            )
             task.copy(
                 dueTimeMillis = null,
                 hasExactTime = false,
                 preRemindersCsv = "",
-                recurrenceName = RecurrenceType.NONE.name,
                 isRenotifyOverdue = false,
-                nagResetHour = task.nagResetHour?.coerceIn(0, 23),
-                nagWeekResetDay = task.nagWeekResetDay?.coerceIn(1, 7),
+                nagWindowStartMillis = safeStart,
+                nextNagAtMillis = nextNag,
+                nagMissed = nextMissed,
                 updatedAt = now,
             )
         } else {
             task.copy(
                 expirationTimeMillis = null,
-                nagResetHour = null,
-                nagWeekResetDay = null,
+                nagWindowStartMillis = null,
+                nextNagAtMillis = null,
+                nagMissed = false,
                 updatedAt = now,
             )
         }
@@ -97,7 +110,7 @@ class TaskRepository(
             AlarmScheduler.cancelTask(context, taskId, removedPre)
             VigilNotificationHelper.cancelTaskNotifications(context, taskId, removedPre)
         }
-        AlarmScheduler.scheduleTask(context, savedTask, defaultNagResetHour())
+        AlarmScheduler.scheduleTask(context, savedTask)
         WidgetUpdater.updateAllWidgets(context)
         return taskId
     }
@@ -106,21 +119,108 @@ class TaskRepository(
         val details = dao.getTaskWithDetails(taskId) ?: return null
         val task = details.task
         val now = System.currentTimeMillis()
-        val globalResetHour = defaultNagResetHour()
-        val effectiveResetHour = task.nagResetHour ?: globalResetHour
+        val todayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
+        val isRepeating = task.recurrence != RecurrenceType.NONE
 
-        val todayKey = com.example.util.TimeFormatters.nightOwlDateKey(now, effectiveResetHour)
-        val isStreaky = task.isNagging || task.recurrence != RecurrenceType.NONE
+        var nextOccurrenceId: Long? = null
+
+        if (task.isNagging) {
+            if (completed) {
+                AlarmScheduler.cancelTask(context, taskId, task.preReminderMinutes)
+                VigilNotificationHelper.cancelTaskNotifications(context, taskId, task.preReminderMinutes)
+
+                // Streaks only belong on repeating nagging tasks (never fake streaks on one-time windows)
+                val newStreak = if (isRepeating) task.streakCount + 1 else task.streakCount
+                val completedTask = task.copy(
+                    isCompleted = true,
+                    completedAt = now,
+                    nextNagAtMillis = null,
+                    nagMissed = false,
+                    streakCount = newStreak,
+                    lastStreakDateKey = if (isRepeating) todayKey else task.lastStreakDateKey,
+                    updatedAt = now,
+                )
+                dao.updateTask(completedTask)
+
+                val exp = task.expirationTimeMillis
+                if (isRepeating && exp != null) {
+                    val nextWindow = com.example.util.TimeFormatters.nextRepeatingNagWindow(
+                        currentWindowStartMillis = task.nagWindowStartMillis,
+                        currentExpirationMillis = exp,
+                        recurrence = task.recurrence,
+                        intervalDays = task.recurrenceIntervalDays,
+                        nowMillis = now,
+                    )
+                    if (nextWindow != null) {
+                        val nextNag = com.example.util.TimeFormatters.computeNextNagTriggerMillis(
+                            nowMillis = now,
+                            windowStartMillis = nextWindow.startMillis,
+                            expirationTimeMillis = nextWindow.expirationMillis,
+                            recurrence = task.recurrence,
+                            recurrenceIntervalDays = task.recurrenceIntervalDays,
+                        )
+                        val nextTask = task.copy(
+                            id = 0L,
+                            isCompleted = false,
+                            completedAt = null,
+                            nagWindowStartMillis = nextWindow.startMillis,
+                            expirationTimeMillis = nextWindow.expirationMillis,
+                            nextNagAtMillis = nextNag,
+                            nagMissed = false,
+                            streakCount = newStreak,
+                            lastStreakDateKey = todayKey,
+                            snoozedUntilMillis = null,
+                            snoozeCount = 0,
+                            createdAt = now,
+                            updatedAt = now,
+                        )
+                        val newId = dao.insertTask(nextTask)
+                        if (details.subtasks.isNotEmpty()) {
+                            dao.insertSubtasks(
+                                details.subtasks.mapIndexed { idx, sub ->
+                                    sub.copy(id = 0L, taskId = newId, isCompleted = false, sortOrder = idx)
+                                }
+                            )
+                        }
+                        AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId))
+                        nextOccurrenceId = newId
+                    }
+                }
+            } else {
+                val exp = task.expirationTimeMillis
+                val reopenedMissed = exp != null && exp <= now
+                val nextNag = if (reopenedMissed) null else com.example.util.TimeFormatters.computeNextNagTriggerMillis(
+                    nowMillis = now,
+                    windowStartMillis = task.nagWindowStartMillis,
+                    expirationTimeMillis = exp,
+                    recurrence = task.recurrence,
+                    recurrenceIntervalDays = task.recurrenceIntervalDays,
+                )
+                val reopened = task.copy(
+                    isCompleted = false,
+                    completedAt = null,
+                    nagMissed = reopenedMissed,
+                    nextNagAtMillis = nextNag,
+                    updatedAt = now,
+                )
+                dao.updateTask(reopened)
+                AlarmScheduler.scheduleTask(context, reopened)
+            }
+            WidgetUpdater.updateAllWidgets(context)
+            return nextOccurrenceId
+        }
+
+        // Regular tasks
         val newStreak = if (completed) {
-            if (isStreaky && task.lastStreakDateKey != todayKey) {
+            if (isRepeating && task.lastStreakDateKey != todayKey) {
                 task.streakCount + 1
             } else {
-                task.streakCount.coerceAtLeast(if (isStreaky) 1 else 0)
+                task.streakCount.coerceAtLeast(if (isRepeating) 1 else 0)
             }
         } else {
             task.streakCount
         }
-        val streakDate = if (completed && isStreaky) todayKey else task.lastStreakDateKey
+        val streakDate = if (completed && isRepeating) todayKey else task.lastStreakDateKey
 
         dao.setTaskCompleted(
             taskId = taskId,
@@ -128,7 +228,7 @@ class TaskRepository(
             completedAt = if (completed) now else null,
             now = now,
         )
-        if (isStreaky) {
+        if (isRepeating) {
             dao.updateTask(
                 task.copy(
                     isCompleted = completed,
@@ -140,13 +240,12 @@ class TaskRepository(
             )
         }
 
-        var nextOccurrenceId: Long? = null
         if (completed) {
             AlarmScheduler.cancelTask(context, taskId, task.preReminderMinutes)
             VigilNotificationHelper.cancelTaskNotifications(context, taskId, task.preReminderMinutes)
 
             // If recurring, automatically create and schedule the next occurrence
-            if (task.recurrence != RecurrenceType.NONE && task.dueTimeMillis != null) {
+            if (isRepeating && task.dueTimeMillis != null) {
                 val nextDue = RecurrenceHelper.nextOccurrenceMillis(
                     currentDueMillis = task.dueTimeMillis,
                     recurrence = task.recurrence,
@@ -172,13 +271,13 @@ class TaskRepository(
                             }
                         )
                     }
-                    AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId), globalResetHour)
+                    AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId))
                     nextOccurrenceId = newId
                 }
             }
         } else {
             // Re-opened task -> reschedule
-            AlarmScheduler.scheduleTask(context, task.copy(isCompleted = false, completedAt = null), globalResetHour)
+            AlarmScheduler.scheduleTask(context, task.copy(isCompleted = false, completedAt = null))
         }
 
         WidgetUpdater.updateAllWidgets(context)
@@ -198,14 +297,26 @@ class TaskRepository(
         val task = dao.getTaskById(taskId) ?: return null
         val safeMinutes = minutesFromNow.coerceIn(1, 10_080) // up to 7 days
         val now = System.currentTimeMillis()
-        val snoozeUntil = now + (safeMinutes * 60_000L)
-        dao.setTaskSnoozed(taskId, snoozeUntil, now)
+        val rawSnoozeUntil = now + (safeMinutes * 60_000L)
+        val exp = if (task.isNagging) task.expirationTimeMillis else null
+        val snoozeUntil = if (exp != null) {
+            rawSnoozeUntil.coerceAtMost((exp - 60_000L).coerceAtLeast(now + 60_000L))
+        } else {
+            rawSnoozeUntil
+        }
+        val updated = if (task.isNagging) {
+            task.copy(
+                snoozedUntilMillis = snoozeUntil,
+                snoozeCount = task.snoozeCount + 1,
+                nextNagAtMillis = snoozeUntil,
+                updatedAt = now,
+            ).also { dao.updateTask(it) }
+        } else {
+            dao.setTaskSnoozed(taskId, snoozeUntil, now)
+            task.copy(snoozedUntilMillis = snoozeUntil, snoozeCount = task.snoozeCount + 1, updatedAt = now)
+        }
         VigilNotificationHelper.cancelTaskNotifications(context, taskId, task.preReminderMinutes)
-        AlarmScheduler.scheduleTask(
-            context,
-            task.copy(snoozedUntilMillis = snoozeUntil, snoozeCount = task.snoozeCount + 1, updatedAt = now),
-            defaultNagResetHour(),
-        )
+        AlarmScheduler.scheduleTask(context, updated)
         WidgetUpdater.updateAllWidgets(context)
         return snoozeUntil
     }
@@ -218,7 +329,6 @@ class TaskRepository(
         AlarmScheduler.scheduleTask(
             context,
             task.copy(dueTimeMillis = newDueTimeMillis, snoozedUntilMillis = null, snoozeCount = 0, updatedAt = now),
-            defaultNagResetHour(),
         )
         WidgetUpdater.updateAllWidgets(context)
     }
@@ -241,7 +351,7 @@ class TaskRepository(
     suspend fun importBackupJson(json: String): Result<Int> {
         val res = TaskBackupManager.importFromJson(dao, json)
         if (res.isSuccess) {
-            AlarmScheduler.rescheduleAll(context, dao, defaultNagResetHour())
+            AlarmScheduler.rescheduleAll(context, dao)
             WidgetUpdater.updateAllWidgets(context)
         }
         return res

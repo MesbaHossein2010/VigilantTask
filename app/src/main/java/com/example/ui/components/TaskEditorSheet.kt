@@ -58,7 +58,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
-import com.example.ui.screens.ResetHourPickerDialog
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -187,9 +186,12 @@ fun TaskEditorContent(
         mutableIntStateOf(initialTask?.recurrenceIntervalDays ?: 2)
     }
     var isNagging by remember(initialTask?.id) { mutableStateOf(initialTask?.isNagging ?: false) }
+    var nagWindowStartMillis by remember(initialTask?.id) {
+        mutableStateOf(
+            if (initialTask?.isNagging == true) initialTask.nagWindowStartMillis else null
+        )
+    }
     var expirationTimeMillis by remember(initialTask?.id) { mutableStateOf(initialTask?.expirationTimeMillis) }
-    var nagResetHour by remember(initialTask?.id) { mutableStateOf(initialTask?.nagResetHour) }
-    var nagWeekResetDay by remember(initialTask?.id) { mutableStateOf(initialTask?.nagWeekResetDay) }
     var isRenotifyOverdue by remember(initialTask?.id) { mutableStateOf(initialTask?.isRenotifyOverdue ?: false) }
     var renotifyIntervalMinutes by remember(initialTask?.id) { mutableIntStateOf((initialTask?.renotifyIntervalMinutes ?: 30).coerceIn(1, 1440)) }
     var renotifyCustomText by remember(initialTask?.id) { mutableStateOf((initialTask?.renotifyIntervalMinutes ?: 30).coerceIn(1, 1440).toString()) }
@@ -201,20 +203,31 @@ fun TaskEditorContent(
     var newSubtaskText by remember { mutableStateOf("") }
 
     var showDatePicker by remember { mutableStateOf(false) }
+    var showWindowStartDatePicker by remember { mutableStateOf(false) }
+    var showWindowStartTimePicker by remember { mutableStateOf(false) }
     var showExpirationDatePicker by remember { mutableStateOf(false) }
-    var showNagResetHourDialog by remember { mutableStateOf(false) }
+    var showExpirationTimePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var showSoundPicker by remember { mutableStateOf(false) }
     var showCustomPreDialog by remember { mutableStateOf(false) }
     var showAdvancedAlarm by remember { mutableStateOf(false) }
     var confirmDeleteDialog by remember { mutableStateOf(false) }
 
-    val effectiveNagResetHour = nagResetHour ?: settings.defaultNagResetHour
-    val effectiveNagWeekResetDay = nagWeekResetDay ?: settings.defaultNagWeekResetDay
-
     val submitTask: () -> Unit = {
         val safeTitle = title.trim()
         if (safeTitle.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val resolvedStart = if (isNagging) {
+                nagWindowStartMillis ?: if (
+                    initialTask?.isNagging == true &&
+                    initialTask.expirationTimeMillis == expirationTimeMillis &&
+                    !initialTask.nagMissed
+                ) {
+                    initialTask.nagWindowStartMillis ?: now
+                } else {
+                    now
+                }
+            } else null
             val entity = TaskEntity(
                 id = initialTask?.id ?: 0L,
                 listId = selectedListId,
@@ -234,19 +247,20 @@ fun TaskEditorContent(
                 alarmVolumePercent = alarmVolumePercent.coerceIn(5, 100),
                 customAlarmTimeoutSec = customTimeoutSec,
                 customDismissModeName = customDismissModeName,
-                recurrenceName = if (isNagging) RecurrenceType.NONE.name else recurrence.name,
+                recurrenceName = recurrence.name,
                 recurrenceIntervalDays = recurrenceIntervalDays,
                 isNagging = isNagging,
                 expirationTimeMillis = if (isNagging) expirationTimeMillis else null,
-                nagResetHour = if (isNagging) nagResetHour?.coerceIn(0, 23) else null,
-                nagWeekResetDay = if (isNagging) nagWeekResetDay?.coerceIn(1, 7) else null,
+                nagWindowStartMillis = resolvedStart,
+                nextNagAtMillis = if (isNagging) initialTask?.nextNagAtMillis else null,
+                nagMissed = false,
                 isRenotifyOverdue = if (!isNagging && dueTimeMillis != null) isRenotifyOverdue else false,
                 renotifyIntervalMinutes = renotifyIntervalMinutes.coerceIn(1, 1440),
                 streakCount = initialTask?.streakCount ?: 0,
                 lastStreakDateKey = initialTask?.lastStreakDateKey ?: "",
                 snoozedUntilMillis = null,
                 snoozeCount = 0,
-                createdAt = initialTask?.createdAt ?: System.currentTimeMillis(),
+                createdAt = initialTask?.createdAt ?: now,
             )
             onSave(entity, subtasks.toList())
         }
@@ -360,12 +374,20 @@ fun TaskEditorContent(
                             preReminders.clear()
                             dueTimeMillis = null
                             hasExactTime = false
-                            recurrence = RecurrenceType.NONE
                             isRenotifyOverdue = false
+                            // Avoid hijacking the screen repeatedly if user converted an alarm task
+                            if (deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
+                                deliveryMode = DeliveryMode.PERSISTENT
+                                if (customSoundUri.isNullOrBlank() && soundKey == settings.defaultAlarmSoundKey) {
+                                    soundKey = settings.defaultNotifSoundKey
+                                }
+                            }
+                            if (expirationTimeMillis == null) {
+                                expirationTimeMillis = TimeFormatters.endOfTodayMillis()
+                            }
                         } else {
                             expirationTimeMillis = null
-                            nagResetHour = null
-                            nagWeekResetDay = null
+                            nagWindowStartMillis = null
                         }
                     },
                     color = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -399,7 +421,7 @@ fun TaskEditorContent(
                                 maxLines = 1,
                             )
                             Text(
-                                text = if (nagOption) "Accelerating reminders" else "Scheduled date & time",
+                                text = if (nagOption) "Flexible time window" else "Scheduled date & time",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -587,29 +609,13 @@ fun TaskEditorContent(
             }
         }
         if (isNagging) {
-            // Dedicated Nagging Schedule & Expiration section (replaces Anytime tasks)
             val nowMillis = remember { System.currentTimeMillis() }
-            val endToday = remember(nowMillis, effectiveNagResetHour) {
-                TimeFormatters.endOfDayForResetHourMillis(nowMillis, effectiveNagResetHour)
-            }
-            val endWeek = remember(nowMillis, effectiveNagWeekResetDay, effectiveNagResetHour) {
-                TimeFormatters.endOfWeekMillis(nowMillis, effectiveNagWeekResetDay, effectiveNagResetHour)
-            }
-            val endMonth = remember(nowMillis, effectiveNagResetHour) {
-                TimeFormatters.endOfMonthMillis(nowMillis, effectiveNagResetHour)
-            }
-            val presetHours = listOf(0, 2, 3, 4, 5)
-            val weekDays = listOf(
-                Calendar.SUNDAY,
-                Calendar.MONDAY,
-                Calendar.TUESDAY,
-                Calendar.WEDNESDAY,
-                Calendar.THURSDAY,
-                Calendar.FRIDAY,
-                Calendar.SATURDAY,
-            )
+            val effectiveStartMillis = nagWindowStartMillis ?: nowMillis
+            val currentDurationMs = expirationTimeMillis?.let { (it - effectiveStartMillis).takeIf { d -> d > 0L } }
+            val tonightEnd = remember(nowMillis) { TimeFormatters.endOfTodayMillis(nowMillis) }
+            val next3Am = remember(nowMillis) { TimeFormatters.nextOccurrenceOfTimeMillis(3, 0, nowMillis) }
 
-            EditorSectionHeader("Nagging Schedule & Expiration")
+            EditorSectionHeader("Nagging Window")
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(16.dp),
@@ -618,36 +624,44 @@ fun TaskEditorContent(
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Accelerating Reminder Curve",
+                                text = if (expirationTimeMillis != null) {
+                                    "Smart Window Schedule"
+                                } else {
+                                    "Open-Ended Gentle Nudge"
+                                },
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = TimeFormatters.formatNagCurveSummary(
+                                text = TimeFormatters.formatNagScheduleSummary(
                                     nowMillis = nowMillis,
+                                    windowStartMillis = nagWindowStartMillis,
                                     expirationTimeMillis = expirationTimeMillis,
-                                    resetHour = effectiveNagResetHour,
+                                    recurrence = recurrence,
+                                    recurrenceIntervalDays = recurrenceIntervalDays,
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if ((initialTask?.streakCount ?: 0) > 0) {
+                        if (recurrence != RecurrenceType.NONE && (initialTask?.streakCount ?: 0) > 0) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             Surface(
                                 color = semantic.medium.copy(alpha = 0.18f),
                                 shape = RoundedCornerShape(99.dp),
                             ) {
                                 Text(
-                                    text = "${initialTask?.streakCount}-day",
+                                    text = "${initialTask?.streakCount} streak",
                                     style = MonoTimeStyle,
                                     color = semantic.medium,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -658,50 +672,9 @@ fun TaskEditorContent(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(
-                        text = expirationTimeMillis?.let {
-                            "Expires: ${TimeFormatters.formatDateLabel(it, nowMillis)} · ${TimeFormatters.formatClockTime(it)}"
-                        } ?: "Expiration Deadline (Optional)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    val isSameExpDay: (Long?) -> Boolean = { candidate ->
-                        if (candidate == null) expirationTimeMillis == null
-                        else expirationTimeMillis != null &&
-                            kotlin.math.abs(expirationTimeMillis!! - candidate) < 60_000L
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        listOf(
-                            null to "No Expiration",
-                            endToday to "End of Today",
-                            endWeek to "End of Week (${TimeFormatters.formatDayOfWeekShort(effectiveNagWeekResetDay)})",
-                            endMonth to "End of Month",
-                        ).forEach { (millis, label) ->
-                            FilterChip(
-                                selected = isSameExpDay(millis),
-                                onClick = { expirationTimeMillis = millis },
-                                label = { Text(label) },
-                            )
-                        }
-                        FilterChip(
-                            selected = expirationTimeMillis != null &&
-                                !isSameExpDay(endToday) && !isSameExpDay(endWeek) && !isSameExpDay(endMonth),
-                            onClick = { showExpirationDatePicker = true },
-                            label = { Text("Pick Date") },
-                            leadingIcon = { Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                        )
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text(
-                        text = if (nagResetHour == null) {
-                            "Day Ends (Night-Owl): Default (${TimeFormatters.formatResetHourShort(settings.defaultNagResetHour)})"
-                        } else {
-                            "Day Ends (Night-Owl): ${TimeFormatters.formatResetHour(nagResetHour!!)}"
-                        },
+                        text = nagWindowStartMillis?.let {
+                            "Window Starts: ${TimeFormatters.formatDateTimeCompact(it, nowMillis)}"
+                        } ?: "Window Starts: Right now",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -710,40 +683,148 @@ fun TaskEditorContent(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         FilterChip(
-                            selected = nagResetHour == null,
-                            onClick = { nagResetHour = null },
-                            label = { Text("Default (${TimeFormatters.formatResetHourShort(settings.defaultNagResetHour)})") },
-                            modifier = Modifier.testTag("task_nag_reset_hour_default"),
+                            selected = nagWindowStartMillis == null,
+                            onClick = { nagWindowStartMillis = null },
+                            label = { Text("Now") },
+                            modifier = Modifier.testTag("nag_start_now"),
                         )
-                        presetHours.forEach { hour ->
-                            FilterChip(
-                                selected = nagResetHour == hour,
-                                onClick = { nagResetHour = hour },
-                                label = { Text(TimeFormatters.formatResetHourShort(hour)) },
-                                modifier = Modifier.testTag("task_nag_reset_hour_$hour"),
-                            )
-                        }
-                        val isCustomTaskHour = nagResetHour != null && nagResetHour !in presetHours
                         FilterChip(
-                            selected = isCustomTaskHour,
-                            onClick = { showNagResetHourDialog = true },
+                            selected = nagWindowStartMillis != null,
+                            onClick = { showWindowStartDatePicker = true },
                             label = {
                                 Text(
-                                    if (isCustomTaskHour) TimeFormatters.formatResetHourShort(nagResetHour!!)
-                                    else "Custom"
+                                    nagWindowStartMillis?.let { TimeFormatters.formatDateLabel(it, nowMillis) }
+                                        ?: "Start Date",
                                 )
                             },
-                            modifier = Modifier.testTag("task_nag_reset_hour_custom"),
+                            leadingIcon = { Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            modifier = Modifier.testTag("nag_start_date"),
+                        )
+                        FilterChip(
+                            selected = nagWindowStartMillis != null,
+                            onClick = {
+                                if (nagWindowStartMillis == null) {
+                                    nagWindowStartMillis = Calendar.getInstance().apply {
+                                        add(Calendar.HOUR_OF_DAY, 1)
+                                        set(Calendar.MINUTE, 0)
+                                        set(Calendar.SECOND, 0)
+                                        set(Calendar.MILLISECOND, 0)
+                                    }.timeInMillis
+                                }
+                                showWindowStartTimePicker = true
+                            },
+                            label = {
+                                Text(
+                                    nagWindowStartMillis?.let { TimeFormatters.formatClockTime(it) }
+                                        ?: "Start Time",
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            modifier = Modifier.testTag("nag_start_time"),
                         )
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(
-                        text = if (nagWeekResetDay == null) {
-                            "Week Resets On: Default (${TimeFormatters.formatDayOfWeek(settings.defaultNagWeekResetDay)})"
-                        } else {
-                            "Week Resets On: ${TimeFormatters.formatDayOfWeek(nagWeekResetDay!!)}"
-                        },
+                        text = expirationTimeMillis?.let {
+                            val dur = TimeFormatters.formatIntervalFromMillis((it - effectiveStartMillis).coerceAtLeast(60_000L))
+                            "Expires: ${TimeFormatters.formatDateTimeCompact(it, nowMillis)} ($dur window)"
+                        } ?: "Expires: No deadline (open-ended)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+
+                    val durationPresets = listOf(
+                        2L * 3_600_000L to "2h",
+                        6L * 3_600_000L to "6h",
+                        12L * 3_600_000L to "12h",
+                        24L * 3_600_000L to "24h",
+                        3L * 24L * 3_600_000L to "3d",
+                        7L * 24L * 3_600_000L to "7d",
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        durationPresets.forEach { (durMs, label) ->
+                            val isSelected = currentDurationMs != null && kotlin.math.abs(currentDurationMs - durMs) < 60_000L
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    expirationTimeMillis = effectiveStartMillis + durMs
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("nag_dur_$label"),
+                            )
+                        }
+                        FilterChip(
+                            selected = expirationTimeMillis == null,
+                            onClick = { expirationTimeMillis = null },
+                            label = { Text("No End") },
+                            modifier = Modifier.testTag("nag_dur_none"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showExpirationDatePicker = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nag_end_date"),
+                        ) {
+                            Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = expirationTimeMillis?.let { TimeFormatters.formatDateLabel(it, nowMillis) }
+                                    ?: "End Date",
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (expirationTimeMillis == null) {
+                                    expirationTimeMillis = effectiveStartMillis + 12L * 3_600_000L
+                                }
+                                showExpirationTimePicker = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nag_end_time"),
+                        ) {
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = expirationTimeMillis?.let { TimeFormatters.formatClockTime(it) }
+                                    ?: "End Time",
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = expirationTimeMillis != null && kotlin.math.abs(expirationTimeMillis!! - tonightEnd) < 60_000L,
+                            onClick = { expirationTimeMillis = tonightEnd },
+                            label = { Text("Tonight 11:59 PM") },
+                        )
+                        FilterChip(
+                            selected = expirationTimeMillis != null && kotlin.math.abs(expirationTimeMillis!! - next3Am) < 60_000L,
+                            onClick = { expirationTimeMillis = next3Am },
+                            label = { Text("Next 3:00 AM") },
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = "Repeat This Whole Window (Optional)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -751,19 +832,31 @@ fun TaskEditorContent(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        FilterChip(
-                            selected = nagWeekResetDay == null,
-                            onClick = { nagWeekResetDay = null },
-                            label = { Text("Default (${TimeFormatters.formatDayOfWeekShort(settings.defaultNagWeekResetDay)})") },
-                            modifier = Modifier.testTag("task_nag_week_reset_default"),
-                        )
-                        weekDays.forEach { day ->
+                        RecurrenceType.entries.forEach { r ->
                             FilterChip(
-                                selected = nagWeekResetDay == day,
-                                onClick = { nagWeekResetDay = day },
-                                label = { Text(TimeFormatters.formatDayOfWeekShort(day)) },
-                                modifier = Modifier.testTag("task_nag_week_reset_$day"),
+                                selected = recurrence == r,
+                                onClick = { recurrence = r },
+                                label = { Text(r.label) },
+                                leadingIcon = if (recurrence == r && r != RecurrenceType.NONE) {
+                                    { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                modifier = Modifier.testTag("nag_repeat_${r.name.lowercase()}"),
                             )
+                        }
+                    }
+                    if (recurrence == RecurrenceType.CUSTOM_DAYS) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("Repeat every", style = MaterialTheme.typography.bodyMedium)
+                            OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays - 1).coerceAtLeast(1) }) {
+                                Text("-")
+                            }
+                            Text("$recurrenceIntervalDays days", style = MonoTimeStyle)
+                            OutlinedButton(onClick = { recurrenceIntervalDays = (recurrenceIntervalDays + 1).coerceAtMost(365) }) {
+                                Text("+")
+                            }
                         }
                     }
                 }
@@ -823,7 +916,7 @@ fun TaskEditorContent(
                 val horizonPresets = listOf(
                     "Today" to TimeFormatters.endOfTodayMillis(nowMs),
                     "Tomorrow" to TimeFormatters.endOfTomorrowMillis(nowMs),
-                    "This Week" to TimeFormatters.endOfWeekMillis(nowMs, settings.defaultNagWeekResetDay, 0),
+                    "This Week" to TimeFormatters.endOfWeekMillis(nowMs),
                     "Next Week" to (nowMs + 7L * 24L * 60L * 60L * 1000L),
                 )
                 horizonPresets.forEach { (label, ts) ->
@@ -1339,6 +1432,79 @@ fun TaskEditorContent(
         }
     }
 
+    if (showWindowStartDatePicker) {
+        val startState = rememberDatePickerState(initialSelectedDateMillis = nagWindowStartMillis ?: System.currentTimeMillis())
+        DatePickerDialog(
+            onDismissRequest = { showWindowStartDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val selectedUtc = startState.selectedDateMillis
+                    if (selectedUtc != null) {
+                        val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                            timeInMillis = selectedUtc
+                        }
+                        val prevStart = nagWindowStartMillis ?: System.currentTimeMillis()
+                        val prevDuration = expirationTimeMillis?.let { (it - prevStart).takeIf { d -> d > 0L } }
+                        val target = Calendar.getInstance().apply {
+                            timeInMillis = nagWindowStartMillis ?: Calendar.getInstance().apply {
+                                add(Calendar.HOUR_OF_DAY, 1)
+                                set(Calendar.MINUTE, 0)
+                            }.timeInMillis
+                            set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                            set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                            set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        val nextStart = target.timeInMillis
+                        nagWindowStartMillis = nextStart
+                        if (prevDuration != null && (expirationTimeMillis == null || nextStart >= expirationTimeMillis!!)) {
+                            expirationTimeMillis = nextStart + prevDuration
+                        }
+                    }
+                    showWindowStartDatePicker = false
+                }) { Text("Set Start Date") }
+            },
+            dismissButton = { TextButton(onClick = { showWindowStartDatePicker = false }) { Text("Cancel") } },
+        ) {
+            DatePicker(state = startState)
+        }
+    }
+
+    if (showWindowStartTimePicker) {
+        val baseCal = Calendar.getInstance().apply {
+            timeInMillis = nagWindowStartMillis ?: System.currentTimeMillis()
+        }
+        val tpState = rememberTimePickerState(
+            initialHour = baseCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = baseCal.get(Calendar.MINUTE),
+        )
+        AlertDialog(
+            onDismissRequest = { showWindowStartTimePicker = false },
+            title = { Text("Window Start Time") },
+            text = { TimePicker(state = tpState) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val prevStart = nagWindowStartMillis ?: System.currentTimeMillis()
+                    val prevDuration = expirationTimeMillis?.let { (it - prevStart).takeIf { d -> d > 0L } }
+                    baseCal.set(Calendar.HOUR_OF_DAY, tpState.hour)
+                    baseCal.set(Calendar.MINUTE, tpState.minute)
+                    baseCal.set(Calendar.SECOND, 0)
+                    baseCal.set(Calendar.MILLISECOND, 0)
+                    val nextStart = baseCal.timeInMillis
+                    nagWindowStartMillis = nextStart
+                    if (prevDuration != null && (expirationTimeMillis == null || nextStart >= expirationTimeMillis!!)) {
+                        expirationTimeMillis = nextStart + prevDuration
+                    }
+                    showWindowStartTimePicker = false
+                }) { Text("Set Time") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWindowStartTimePicker = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showExpirationDatePicker) {
         val expState = rememberDatePickerState(initialSelectedDateMillis = expirationTimeMillis ?: System.currentTimeMillis())
         DatePickerDialog(
@@ -1350,12 +1516,20 @@ fun TaskEditorContent(
                         val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
                             timeInMillis = selectedUtc
                         }
-                        expirationTimeMillis = TimeFormatters.endOfSpecificDateMillis(
-                            year = utcCal.get(Calendar.YEAR),
-                            month = utcCal.get(Calendar.MONTH),
-                            dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH),
-                            resetHour = effectiveNagResetHour,
-                        )
+                        val target = Calendar.getInstance().apply {
+                            if (expirationTimeMillis != null) {
+                                timeInMillis = expirationTimeMillis!!
+                            } else {
+                                set(Calendar.HOUR_OF_DAY, 23)
+                                set(Calendar.MINUTE, 59)
+                            }
+                            set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                            set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                            set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        expirationTimeMillis = target.timeInMillis
                     }
                     showExpirationDatePicker = false
                 }) { Text("Set Expiration") }
@@ -1366,15 +1540,31 @@ fun TaskEditorContent(
         }
     }
 
-    if (showNagResetHourDialog) {
-        ResetHourPickerDialog(
-            title = "Task Day-End Reset Hour",
-            selectedHour = effectiveNagResetHour,
-            onSelect = { hour ->
-                nagResetHour = hour
-                showNagResetHourDialog = false
+    if (showExpirationTimePicker) {
+        val baseCal = Calendar.getInstance().apply {
+            timeInMillis = expirationTimeMillis ?: (System.currentTimeMillis() + 12L * 3_600_000L)
+        }
+        val tpState = rememberTimePickerState(
+            initialHour = baseCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = baseCal.get(Calendar.MINUTE),
+        )
+        AlertDialog(
+            onDismissRequest = { showExpirationTimePicker = false },
+            title = { Text("Expiration Time") },
+            text = { TimePicker(state = tpState) },
+            confirmButton = {
+                TextButton(onClick = {
+                    baseCal.set(Calendar.HOUR_OF_DAY, tpState.hour)
+                    baseCal.set(Calendar.MINUTE, tpState.minute)
+                    baseCal.set(Calendar.SECOND, 0)
+                    baseCal.set(Calendar.MILLISECOND, 0)
+                    expirationTimeMillis = baseCal.timeInMillis
+                    showExpirationTimePicker = false
+                }) { Text("Set Time") }
             },
-            onDismiss = { showNagResetHourDialog = false },
+            dismissButton = {
+                TextButton(onClick = { showExpirationTimePicker = false }) { Text("Cancel") }
+            },
         )
     }
 

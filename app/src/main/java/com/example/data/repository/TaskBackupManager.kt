@@ -57,8 +57,9 @@ object TaskBackupManager {
                     put("isNagging", task.isNagging)
                     put("naggingMode", task.naggingMode)
                     put("expirationTimeMillis", task.expirationTimeMillis ?: JSONObject.NULL)
-                    put("nagResetHour", task.nagResetHour ?: JSONObject.NULL)
-                    put("nagWeekResetDay", task.nagWeekResetDay ?: JSONObject.NULL)
+                    put("nagWindowStartMillis", task.nagWindowStartMillis ?: JSONObject.NULL)
+                    put("nextNagAtMillis", task.nextNagAtMillis ?: JSONObject.NULL)
+                    put("nagMissed", task.nagMissed)
                     put("streakCount", task.streakCount)
                     put("lastStreakDateKey", task.lastStreakDateKey)
                     put("isRenotifyOverdue", task.isRenotifyOverdue)
@@ -145,13 +146,14 @@ object TaskBackupManager {
                     alarmVolumePercent = obj.optInt("alarmVolumePercent", 60).coerceIn(5, 100),
                     customAlarmTimeoutSec = if (obj.isNull("customAlarmTimeoutSec")) null else obj.getInt("customAlarmTimeoutSec"),
                     customDismissModeName = if (obj.isNull("customDismissModeName")) null else obj.getString("customDismissModeName"),
-                    recurrenceName = if (importedNagging) "NONE" else obj.optString("recurrenceName", "NONE"),
+                    recurrenceName = obj.optString("recurrenceName", "NONE"),
                     recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1),
                     isNagging = importedNagging,
                     naggingMode = obj.optString("naggingMode", "ACCELERATING"),
                     expirationTimeMillis = if (!importedNagging || obj.isNull("expirationTimeMillis")) null else obj.getLong("expirationTimeMillis"),
-                    nagResetHour = if (!importedNagging || obj.isNull("nagResetHour")) null else obj.getInt("nagResetHour").coerceIn(0, 23),
-                    nagWeekResetDay = if (!importedNagging || obj.isNull("nagWeekResetDay")) null else obj.getInt("nagWeekResetDay").coerceIn(1, 7),
+                    nagWindowStartMillis = if (!importedNagging || obj.isNull("nagWindowStartMillis")) null else obj.getLong("nagWindowStartMillis"),
+                    nextNagAtMillis = if (!importedNagging || obj.isNull("nextNagAtMillis")) null else obj.getLong("nextNagAtMillis"),
+                    nagMissed = importedNagging && obj.optBoolean("nagMissed", false),
                     streakCount = obj.optInt("streakCount", 0),
                     lastStreakDateKey = obj.optString("lastStreakDateKey", ""),
                     isRenotifyOverdue = if (importedNagging) false else obj.optBoolean("isRenotifyOverdue", false),

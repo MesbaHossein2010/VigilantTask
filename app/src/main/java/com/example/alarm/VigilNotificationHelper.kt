@@ -50,6 +50,7 @@ object VigilNotificationHelper {
     const val ACTION_REPOST_CHECK = "com.example.alarm.ACTION_REPOST_CHECK"
     const val ACTION_FIRE_MAIN = "com.example.alarm.ACTION_FIRE_MAIN"
     const val ACTION_FIRE_PRE = "com.example.alarm.ACTION_FIRE_PRE"
+    const val ACTION_FIRE_EXPIRE = "com.example.alarm.ACTION_FIRE_EXPIRE"
 
     private val _activeNotifiedTaskIds = MutableStateFlow<Set<Long>>(emptySet())
     val activeNotifiedTaskIds: StateFlow<Set<Long>> = _activeNotifiedTaskIds.asStateFlow()
@@ -252,11 +253,18 @@ object VigilNotificationHelper {
         ensureBaseChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val isPersistent = isPreReminder || task.deliveryMode != DeliveryMode.STANDARD || settings.stickyNotifications
+        val isPersistent = when {
+            isPreReminder -> true
+            task.isNagging -> task.deliveryMode == DeliveryMode.PERSISTENT
+            else -> task.deliveryMode != DeliveryMode.STANDARD || settings.stickyNotifications
+        }
         val channelId = ensureSoundChannel(context, task.soundKey, task.customSoundUri)
         val notifId = notificationIdForTask(task.id, isPreReminder, preMinutes)
 
+        val now = System.currentTimeMillis()
         val contentText = customSubtitle ?: when {
+            task.isNagging ->
+                TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
             isPreReminder && task.dueTimeMillis != null ->
                 "Due in ${TimeFormatters.formatMinutesChip(preMinutes).replace(" before", "")} · ${TimeFormatters.formatClockTime(task.dueTimeMillis)}"
             task.snoozedUntilMillis != null ->
@@ -372,13 +380,37 @@ object VigilNotificationHelper {
                 "+${settings.defaultSnoozeMinutes}m",
                 snoozePending,
             )
-            .addAction(
+        val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DISMISS
+            putExtra(EXTRA_TASK_ID, task.id)
+            putExtra(EXTRA_NOTIF_ID, notifId)
+            putExtra(EXTRA_IS_TEST, isTest)
+            putExtra("extra_silent_dismiss", task.isNagging)
+        }
+        val dismissPending = PendingIntent.getBroadcast(
+            context,
+            notifId + 5,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        if (task.isNagging) {
+            builder.addAction(
+                R.drawable.ic_stat_vigil,
+                context.getString(R.string.action_dismiss),
+                dismissPending,
+            )
+        } else {
+            builder.addAction(
                 R.drawable.ic_stat_vigil,
                 context.getString(R.string.action_reschedule),
                 reschedulePending,
             )
+        }
 
-        if (isPersistent && settings.repostOnSwipe && !isTest) {
+        if (isPersistent && settings.repostOnSwipe && !isTest && !task.isNagging) {
+            builder.setDeleteIntent(deletePending)
+        } else if (isPersistent && settings.repostOnSwipe && !isTest && task.deliveryMode == DeliveryMode.PERSISTENT) {
             builder.setDeleteIntent(deletePending)
         }
 
@@ -391,6 +423,63 @@ object VigilNotificationHelper {
         if (!isPreReminder && !isTest) {
             refreshActiveNotifications(context)
         }
+    }
+
+    fun postNagMissedNotification(
+        context: Context,
+        task: TaskEntity,
+        nextExpirationMillis: Long?,
+        nextWindowStartMillis: Long? = null,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureBaseChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notifId = 500_000 + (task.id.hashCode() and 0x000FFFFF)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_TASK_ID, task.id)
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            notifId + 1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val now = System.currentTimeMillis()
+        val title = if (nextExpirationMillis != null) {
+            "Missed · ${task.title}"
+        } else {
+            "Expired · ${task.title}"
+        }
+        val body = when {
+            nextExpirationMillis != null && nextWindowStartMillis != null && nextWindowStartMillis > now + 5_000L -> {
+                val openLabel = TimeFormatters.formatDateTimeCompact(nextWindowStartMillis, now)
+                val endLabel = TimeFormatters.formatDateTimeCompact(nextExpirationMillis, now)
+                "You didn't finish this window in time. Next window opens $openLabel (until $endLabel)."
+            }
+            nextExpirationMillis != null -> {
+                val nextLabel = TimeFormatters.formatDateTimeCompact(nextExpirationMillis, now)
+                "You didn't finish this in time. Next window is open until $nextLabel."
+            }
+            else -> {
+                "This task's window expired before completion. Tap to extend or mark done late."
+            }
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_GENERAL_ID)
+            .setSmallIcon(R.drawable.ic_stat_vigil)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .build()
+        nm.notify(notifId, notification)
     }
 
     private fun createReschedulePendingIntent(

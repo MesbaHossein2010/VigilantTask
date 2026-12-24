@@ -14,37 +14,95 @@ object AlarmScheduler {
 
     private fun mainRequestCode(taskId: Long): Int = ((taskId.hashCode() and 0x000FFFFF) * 2)
 
+    private fun expireRequestCode(taskId: Long): Int =
+        500_000 + ((taskId.hashCode() and 0x0007FFFF) * 2)
+
     private fun preRequestCode(taskId: Long, minutesBefore: Int): Int =
         1_000_000 + (((taskId.hashCode() and 0x0000FFFF) * 37 + minutesBefore) and 0x00FFFFFF)
 
-    fun scheduleTask(context: Context, task: TaskEntity, defaultNagResetHour: Int = 3) {
+    fun scheduleTask(context: Context, task: TaskEntity) {
         cancelTask(context, task.id, task.preReminderMinutes)
         if (task.isCompleted) return
 
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val now = System.currentTimeMillis()
 
-        // If task has expired, do not schedule anything further
-        val expiration = task.expirationTimeMillis
-        if (expiration != null && now >= expiration) {
+        if (task.isNagging) {
+            if (task.nagMissed) return
+
+            val expiration = task.expirationTimeMillis
+            // Schedule exact expiration check so repeating tasks roll over & one-time tasks mark lost right on time
+            if (expiration != null) {
+                if (expiration <= now) {
+                    // Fire expiration handler immediately (within 2s) so missed notification/rollover runs cleanly
+                    val expIntent = Intent(context, AlarmReceiver::class.java).apply {
+                        action = VigilNotificationHelper.ACTION_FIRE_EXPIRE
+                        putExtra(VigilNotificationHelper.EXTRA_TASK_ID, task.id)
+                    }
+                    val expPending = PendingIntent.getBroadcast(
+                        context,
+                        expireRequestCode(task.id),
+                        expIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    scheduleExactSafe(context, am, now + 2_000L, expPending, isAlarmClock = false)
+                    return
+                } else {
+                    val expIntent = Intent(context, AlarmReceiver::class.java).apply {
+                        action = VigilNotificationHelper.ACTION_FIRE_EXPIRE
+                        putExtra(VigilNotificationHelper.EXTRA_TASK_ID, task.id)
+                    }
+                    val expPending = PendingIntent.getBroadcast(
+                        context,
+                        expireRequestCode(task.id),
+                        expIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    scheduleExactSafe(context, am, expiration, expPending, isAlarmClock = false)
+                }
+            }
+
+            // Pick next nudge timestamp (honoring snooze or precomputed nextNagAtMillis)
+            val nextNudge = when {
+                task.snoozedUntilMillis != null && task.snoozedUntilMillis > now ->
+                    if (expiration != null) task.snoozedUntilMillis.coerceAtMost(expiration - 60_000L) else task.snoozedUntilMillis
+                task.nextNagAtMillis != null && task.nextNagAtMillis > now && (expiration == null || task.nextNagAtMillis < expiration) ->
+                    task.nextNagAtMillis
+                else -> com.example.util.TimeFormatters.computeNextNagTriggerMillis(
+                    nowMillis = now,
+                    windowStartMillis = task.nagWindowStartMillis,
+                    expirationTimeMillis = expiration,
+                    recurrence = task.recurrence,
+                    recurrenceIntervalDays = task.recurrenceIntervalDays,
+                )
+            }
+
+            if (nextNudge != null && nextNudge > now && (expiration == null || nextNudge < expiration)) {
+                val intent = Intent(context, AlarmReceiver::class.java).apply {
+                    action = VigilNotificationHelper.ACTION_FIRE_MAIN
+                    putExtra(VigilNotificationHelper.EXTRA_TASK_ID, task.id)
+                    putExtra(VigilNotificationHelper.EXTRA_IS_PRE_REMINDER, false)
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    mainRequestCode(task.id),
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                scheduleExactSafe(
+                    context,
+                    am,
+                    nextNudge,
+                    pendingIntent,
+                    isAlarmClock = task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM,
+                )
+            }
             return
         }
 
-        val baseTrigger = task.effectiveTriggerMillis
+        // Regular tasks
+        val baseTrigger = task.effectiveTriggerMillis ?: return
         val trigger = when {
-            task.isNagging -> {
-                if (baseTrigger != null && baseTrigger > now) {
-                    baseTrigger
-                } else {
-                    val effectiveResetHour = task.nagResetHour ?: defaultNagResetHour
-                    now + com.example.util.TimeFormatters.computeAcceleratingNagIntervalMillis(
-                        nowMillis = now,
-                        expirationTimeMillis = expiration,
-                        resetHour = effectiveResetHour,
-                    )
-                }
-            }
-            baseTrigger == null -> return
             task.isRenotifyOverdue && baseTrigger <= now -> {
                 val safeMinutes = task.renotifyIntervalMinutes.coerceIn(1, 1440)
                 now + (safeMinutes.toLong() * 60_000L)
@@ -52,15 +110,9 @@ object AlarmScheduler {
             else -> baseTrigger
         }
 
-        if (expiration != null && trigger > expiration) {
-            return // Next trigger would fall past expiration deadline
-        }
+        val isOverdueRenotify = task.isRenotifyOverdue && baseTrigger <= now
+        if (!task.hasExactTime && task.snoozedUntilMillis == null && !isOverdueRenotify) return
 
-        // For regular non-nagging, non-renotifying date-only tasks without snooze, skip intrusive alarms
-        val isOverdueRenotify = task.isRenotifyOverdue && baseTrigger != null && baseTrigger <= now
-        if (!task.hasExactTime && task.snoozedUntilMillis == null && !task.isNagging && !isOverdueRenotify) return
-
-        // Schedule main due/snoozed alarm if in the future
         if (trigger > now) {
             val intent = Intent(context, AlarmReceiver::class.java).apply {
                 action = VigilNotificationHelper.ACTION_FIRE_MAIN
@@ -73,13 +125,12 @@ object AlarmScheduler {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-
             scheduleExactSafe(context, am, trigger, pendingIntent, isAlarmClock = task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM)
         }
 
-        // Schedule pre-reminders only for regular (non-nagging) tasks when NOT snoozed and based on dueTimeMillis
+        // Pre-reminders only for regular tasks when NOT snoozed
         val due = task.dueTimeMillis
-        if (!task.isNagging && task.snoozedUntilMillis == null && due != null) {
+        if (task.snoozedUntilMillis == null && due != null) {
             task.preReminderMinutes.forEach { minutesBefore ->
                 val preTrigger = due - (minutesBefore * 60_000L)
                 if (preTrigger > now) {
@@ -152,6 +203,20 @@ object AlarmScheduler {
             it.cancel()
         }
 
+        val expIntent = Intent(context, AlarmReceiver::class.java).apply {
+            action = VigilNotificationHelper.ACTION_FIRE_EXPIRE
+        }
+        val expPending = PendingIntent.getBroadcast(
+            context,
+            expireRequestCode(taskId),
+            expIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        expPending?.let {
+            am.cancel(it)
+            it.cancel()
+        }
+
         val allPresets = (knownPreMinutes + listOf(1, 2, 5, 10, 15, 20, 30, 45, 60, 120, 180, 360, 1440)).distinct()
         allPresets.forEach { min ->
             val preIntent = Intent(context, AlarmReceiver::class.java).apply {
@@ -170,8 +235,8 @@ object AlarmScheduler {
         }
     }
 
-    suspend fun rescheduleAll(context: Context, dao: VigilDao, defaultNagResetHour: Int = 3) {
+    suspend fun rescheduleAll(context: Context, dao: VigilDao) {
         val tasks = dao.getScheduledActiveTasksSync()
-        tasks.forEach { scheduleTask(context, it, defaultNagResetHour) }
+        tasks.forEach { scheduleTask(context, it) }
     }
 }
