@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeMute
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -276,6 +278,86 @@ internal fun TaskEditorNaggingSection(
                     onClick = { state.expirationTimeMillis = next3Am },
                     label = { Text("Next 3:00 AM") },
                 )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val warnColor = semantic.high
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (state.isSuperManualMode) warnColor.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.5.dp, if (state.isSuperManualMode) warnColor else MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { state.isSuperManualMode = !state.isSuperManualMode }
+                    .testTag("nag_super_manual_mode_toggle"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = warnColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "⚡ Super Manual Mode",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (state.isSuperManualMode) warnColor else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (state.isSuperManualMode) "Advanced: Exactly determine reminder counts & exact stages." else "Tap to unlock precise manual reminder schedule control.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.isSuperManualMode,
+                        onCheckedChange = { state.isSuperManualMode = it },
+                    )
+                }
+            }
+
+            if (state.isSuperManualMode) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = warnColor.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, warnColor.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Exact Schedule Calibration",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = warnColor,
+                        )
+                        Text(
+                            text = "Total Reminders: ${state.nagTotalCount} (Simple: ${state.nagSimpleEnd}, Pinned: ${state.nagPinnedEnd - state.nagSimpleEnd}, Alarm: ${state.nagAlarmCount})",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { if (state.nagTotalCount > 1) state.updateNagTotal(state.nagTotalCount - 1) },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Less Reminders") }
+                            OutlinedButton(
+                                onClick = { if (state.nagTotalCount < 30) state.updateNagTotal(state.nagTotalCount + 1) },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("More Reminders") }
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

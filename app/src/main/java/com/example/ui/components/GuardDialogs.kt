@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,10 +19,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Apps
@@ -378,13 +381,18 @@ fun BlockedAppsPickerSheet(
                     )
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 140.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                     contentPadding = PaddingValues(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(filtered, key = { it.packageName }) { app ->
                         val checked = selected.contains(app.packageName)
-                        AppPickerRow(
+                        AppPickerGridCard(
                             app = app,
                             checked = checked,
                             isAiFlagged = aiDistractions.contains(app.packageName),
@@ -402,7 +410,7 @@ fun BlockedAppsPickerSheet(
 }
 
 @Composable
-private fun AppPickerRow(
+private fun AppPickerGridCard(
     app: InstalledAppInfo,
     checked: Boolean,
     isAiFlagged: Boolean = false,
@@ -417,69 +425,83 @@ private fun AppPickerRow(
         }
     }
 
-    Row(
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(16.dp),
+        color = if (checked) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            if (checked) 1.5.dp else 1.dp,
+            if (checked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .testTag("app_grid_card_${app.packageName}"),
     ) {
-        val bmp = iconBmp
-        if (bmp != null) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = app.label,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp)),
-            )
-        } else {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(10.dp)),
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(22.dp))
+                val bmp = iconBmp
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = app.label,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                    )
+                } else {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp)),
+                    ) {
+                        Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { onToggle() },
+                    modifier = Modifier.size(24.dp),
+                )
             }
-        }
 
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = app.label,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = if (checked) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (isAiFlagged || app.isCommonDistraction) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (isAiFlagged) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                        color = if (isAiFlagged) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
                     ) {
                         Text(
-                            text = if (isAiFlagged) "AI · DISTRACTION" else "DISTRACTION",
-                            style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold),
-                            color = if (isAiFlagged) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            text = if (isAiFlagged) "AI DISTRACTION" else "DISTRACTION",
+                            style = MonoTimeStyle.copy(fontWeight = FontWeight.Bold, fontSize = 8.sp),
+                            color = if (isAiFlagged) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                         )
                     }
                 }
             }
-            Text(
-                text = app.packageName,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
-
-        Checkbox(
-            checked = checked,
-            onCheckedChange = { onToggle() },
-        )
     }
 }

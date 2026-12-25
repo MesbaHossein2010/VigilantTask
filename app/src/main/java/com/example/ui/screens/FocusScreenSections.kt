@@ -173,7 +173,11 @@ internal fun FocusSessionTabContent(
                         FilterChip(
                             selected = durationMinutes == min,
                             onClick = { onDurationChange(min) },
-                            label = { Text(if (min >= 60) "${min / 60}h" else "${min}m") },
+                            label = {
+                                val h = min / 60
+                                val m = min % 60
+                                Text(if (h > 0 && m > 0) "${h}h ${m}m" else if (h > 0) "${h}h" else "${m}m")
+                            },
                             modifier = Modifier.testTag("focus_preset_${min}m"),
                         )
                     }

@@ -115,6 +115,10 @@ private class TodayWidgetViewsFactory(
             builtItems.add(WidgetListItem.FlapHeader("TODAY", today.size, isOverdue = false, accentColor = p.accent))
             today.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
         }
+        if (nagging.isNotEmpty()) {
+            builtItems.add(WidgetListItem.FlapHeader("NAGGING TASKS", nagging.size, isOverdue = false, accentColor = p.critical))
+            nagging.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
+        }
         if (tomorrow.isNotEmpty()) {
             builtItems.add(WidgetListItem.FlapHeader("TOMORROW", tomorrow.size, isOverdue = false, accentColor = p.textSecondary))
             tomorrow.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
@@ -122,10 +126,6 @@ private class TodayWidgetViewsFactory(
         if (upcoming.isNotEmpty()) {
             builtItems.add(WidgetListItem.FlapHeader("UPCOMING", upcoming.size, isOverdue = false, accentColor = p.textSecondary))
             upcoming.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
-        }
-        if (nagging.isNotEmpty()) {
-            builtItems.add(WidgetListItem.FlapHeader("NAGGING", nagging.size, isOverdue = false, accentColor = p.critical))
-            nagging.forEach { builtItems.add(WidgetListItem.TaskItem(it)) }
         }
 
         items = builtItems.take(35)
@@ -261,6 +261,10 @@ private class TodayWidgetViewsFactory(
                                 task.nagMissed -> metaParts.add("Expired")
                                 isResting -> metaParts.add("Opens ${TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, nowMs)}")
                                 task.expirationTimeMillis != null -> {
+                                    val totalDuration = (task.expirationTimeMillis - (task.nagWindowStartMillis ?: task.createdAt)).coerceAtLeast(1L)
+                                    val elapsed = (nowMs - (task.nagWindowStartMillis ?: task.createdAt)).coerceIn(0L, totalDuration)
+                                    val pct = ((elapsed * 100) / totalDuration).toInt().coerceIn(0, 100)
+                                    metaParts.add("Progress: $pct%")
                                     metaParts.add(TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, nowMs))
                                     if (task.nextNagAtMillis != null && task.nextNagAtMillis > nowMs) {
                                         metaParts.add("Next ${TimeFormatters.formatCountdown(task.nextNagAtMillis, nowMs)}")

@@ -340,7 +340,7 @@ data class AlarmSettings(
     val taskCompletionSoundEnabled: Boolean = true,
     val taskCompletionSoundKey: String = "done_spark",
     val autoCheckUpdatesEnabled: Boolean = true,
-    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    val updateChannel: UpdateChannel = UpdateChannel.PREVIEW,
     val updateIgnoredVersionKey: String = "",
     val updateRemindAfterMillis: Long = 0L,
     val updateLastCheckMillis: Long = 0L,

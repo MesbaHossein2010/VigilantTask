@@ -179,6 +179,7 @@ class FocusLockActivity : ComponentActivity() {
                             releaseLockTaskSafely()
                             VigilGuardBridge.clearFocusSession(this@FocusLockActivity)
                             com.example.guard.VigilGuardAccessibilityService.onFocusSessionStopped()
+                            com.example.alarm.AlarmAudioPlayer.playCompletionChime(this@FocusLockActivity, "tone_horizon_bell")
                             lifecycleScope.launch {
                                 app.focusRepository.finishSession(completedNaturally = true)
                                 FocusNotificationHelper.cancelFocusEnd(this@FocusLockActivity)

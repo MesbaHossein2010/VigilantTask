@@ -92,6 +92,7 @@ internal class TaskEditorState(
     var nagTotalCount by mutableIntStateOf(initialSplit.totalCount)
     var nagSimpleEnd by mutableIntStateOf(initialSplit.simpleEnd)
     var nagPinnedEnd by mutableIntStateOf(initialSplit.pinnedEnd)
+    var isSuperManualMode by mutableStateOf(false)
 
     val nagAlarmCount: Int get() = (nagTotalCount - nagPinnedEnd).coerceAtLeast(0)
 
