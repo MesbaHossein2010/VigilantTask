@@ -3,12 +3,15 @@ package com.example.data.repository
 import android.content.Context
 import com.example.alarm.AlarmScheduler
 import com.example.alarm.VigilNotificationHelper
+import com.example.data.local.AlarmSettings
 import com.example.data.local.RecurrenceType
 import com.example.data.local.SubtaskEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskListEntity
 import com.example.data.local.TaskWithDetails
 import com.example.data.local.VigilDao
+import com.example.data.preferences.SettingsRepository
+import com.example.util.NagCurveHelper
 import com.example.util.RecurrenceHelper
 import com.example.widget.WidgetUpdater
 import kotlinx.coroutines.flow.Flow
@@ -16,7 +19,10 @@ import kotlinx.coroutines.flow.Flow
 class TaskRepository(
     private val context: Context,
     private val dao: VigilDao,
+    private val settingsRepository: SettingsRepository? = null,
 ) {
+    private suspend fun currentSettings(): AlarmSettings =
+        settingsRepository?.getSettings() ?: AlarmSettings()
     val allLists: Flow<List<TaskListEntity>> = dao.observeAllLists()
     val allTasksWithDetails: Flow<List<TaskWithDetails>> = dao.observeAllTasksWithDetails()
 
@@ -49,33 +55,50 @@ class TaskRepository(
         val existingPre = existingTask?.preReminderMinutes ?: emptyList()
 
         val now = System.currentTimeMillis()
+        val settings = currentSettings()
         val normalized = if (task.isNagging) {
-            val exp = task.expirationTimeMillis
+            // No open-ended nagging tasks: default legacy null expiration to 24h from start
             val rawStart = task.nagWindowStartMillis
-                ?: if (existingTask?.isNagging == true && existingTask.expirationTimeMillis == exp && !existingTask.nagMissed) {
+                ?: if (existingTask?.isNagging == true && existingTask.expirationTimeMillis == task.expirationTimeMillis && !existingTask.nagMissed) {
                     existingTask.nagWindowStartMillis
                 } else {
                     null
                 }
                 ?: now
-            val safeStart = if (exp != null && rawStart >= exp) now else rawStart
-            val nextMissed = if (exp == null || exp > now) false else task.nagMissed
-            val nextNag = if (nextMissed) null else com.example.util.TimeFormatters.computeNextNagTriggerMillis(
-                nowMillis = now,
-                windowStartMillis = safeStart,
-                expirationTimeMillis = exp,
-                recurrence = task.recurrence,
-                recurrenceIntervalDays = task.recurrenceIntervalDays,
+            val exp = task.expirationTimeMillis ?: (rawStart + 24L * 3_600_000L)
+            val safeStart = if (rawStart >= exp) now.coerceAtMost(exp - 60_000L) else rawStart
+            val split = NagCurveHelper.sanitizeSplit(
+                totalCount = task.nagTotalCount,
+                simpleEnd = task.nagSimpleEnd,
+                pinnedEnd = task.nagPinnedEnd,
             )
-            task.copy(
+            val windowOrCurveChanged = existingTask == null ||
+                !existingTask.isNagging ||
+                existingTask.nagWindowStartMillis != safeStart ||
+                existingTask.expirationTimeMillis != exp ||
+                existingTask.nagTotalCount != split.totalCount ||
+                existingTask.nagSimpleEnd != split.simpleEnd ||
+                existingTask.nagPinnedEnd != split.pinnedEnd ||
+                existingTask.naggingMode != task.naggingMode
+            val nextMissed = if (exp > now) false else task.nagMissed
+            val candidate = task.copy(
                 dueTimeMillis = null,
                 hasExactTime = false,
                 preRemindersCsv = "",
                 isRenotifyOverdue = false,
+                expirationTimeMillis = exp,
                 nagWindowStartMillis = safeStart,
-                nextNagAtMillis = nextNag,
+                nagTotalCount = split.totalCount,
+                nagSimpleEnd = split.simpleEnd,
+                nagPinnedEnd = split.pinnedEnd,
+                nagNextIndex = if (windowOrCurveChanged) 0 else task.nagNextIndex,
                 nagMissed = nextMissed,
                 updatedAt = now,
+            )
+            val nextStep = if (nextMissed) null else NagCurveHelper.nextStepForTask(candidate, now, settings)
+            candidate.copy(
+                nextNagAtMillis = nextStep?.triggerAtMillis,
+                nagNextIndex = nextStep?.index ?: if (windowOrCurveChanged) 0 else candidate.nagNextIndex,
             )
         } else {
             task.copy(
@@ -83,6 +106,7 @@ class TaskRepository(
                 nagWindowStartMillis = null,
                 nextNagAtMillis = null,
                 nagMissed = false,
+                nagNextIndex = 0,
                 updatedAt = now,
             )
         }
@@ -110,7 +134,7 @@ class TaskRepository(
             AlarmScheduler.cancelTask(context, taskId, removedPre)
             VigilNotificationHelper.cancelTaskNotifications(context, taskId, removedPre)
         }
-        AlarmScheduler.scheduleTask(context, savedTask)
+        AlarmScheduler.scheduleTask(context, savedTask, settings)
         WidgetUpdater.updateAllWidgets(context)
         return taskId
     }
@@ -144,6 +168,7 @@ class TaskRepository(
 
                 val exp = task.expirationTimeMillis
                 if (isRepeating && exp != null) {
+                    val settings = currentSettings()
                     val nextWindow = com.example.util.TimeFormatters.nextRepeatingNagWindow(
                         currentWindowStartMillis = task.nagWindowStartMillis,
                         currentExpirationMillis = exp,
@@ -152,20 +177,13 @@ class TaskRepository(
                         nowMillis = now,
                     )
                     if (nextWindow != null) {
-                        val nextNag = com.example.util.TimeFormatters.computeNextNagTriggerMillis(
-                            nowMillis = now,
-                            windowStartMillis = nextWindow.startMillis,
-                            expirationTimeMillis = nextWindow.expirationMillis,
-                            recurrence = task.recurrence,
-                            recurrenceIntervalDays = task.recurrenceIntervalDays,
-                        )
-                        val nextTask = task.copy(
+                        val baseNext = task.copy(
                             id = 0L,
                             isCompleted = false,
                             completedAt = null,
                             nagWindowStartMillis = nextWindow.startMillis,
                             expirationTimeMillis = nextWindow.expirationMillis,
-                            nextNagAtMillis = nextNag,
+                            nagNextIndex = 0,
                             nagMissed = false,
                             streakCount = newStreak,
                             lastStreakDateKey = todayKey,
@@ -173,6 +191,11 @@ class TaskRepository(
                             snoozeCount = 0,
                             createdAt = now,
                             updatedAt = now,
+                        )
+                        val nextStep = NagCurveHelper.nextStepForTask(baseNext, now, settings)
+                        val nextTask = baseNext.copy(
+                            nextNagAtMillis = nextStep?.triggerAtMillis,
+                            nagNextIndex = nextStep?.index ?: 0,
                         )
                         val newId = dao.insertTask(nextTask)
                         if (details.subtasks.isNotEmpty()) {
@@ -182,29 +205,27 @@ class TaskRepository(
                                 }
                             )
                         }
-                        AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId))
+                        AlarmScheduler.scheduleTask(context, nextTask.copy(id = newId), settings)
                         nextOccurrenceId = newId
                     }
                 }
             } else {
+                val settings = currentSettings()
                 val exp = task.expirationTimeMillis
                 val reopenedMissed = exp != null && exp <= now
-                val nextNag = if (reopenedMissed) null else com.example.util.TimeFormatters.computeNextNagTriggerMillis(
-                    nowMillis = now,
-                    windowStartMillis = task.nagWindowStartMillis,
-                    expirationTimeMillis = exp,
-                    recurrence = task.recurrence,
-                    recurrenceIntervalDays = task.recurrenceIntervalDays,
-                )
-                val reopened = task.copy(
+                val baseReopened = task.copy(
                     isCompleted = false,
                     completedAt = null,
                     nagMissed = reopenedMissed,
-                    nextNagAtMillis = nextNag,
                     updatedAt = now,
                 )
+                val nextStep = if (reopenedMissed) null else NagCurveHelper.nextStepForTask(baseReopened, now, settings)
+                val reopened = baseReopened.copy(
+                    nextNagAtMillis = nextStep?.triggerAtMillis,
+                    nagNextIndex = nextStep?.index ?: baseReopened.nagNextIndex,
+                )
                 dao.updateTask(reopened)
-                AlarmScheduler.scheduleTask(context, reopened)
+                AlarmScheduler.scheduleTask(context, reopened, settings)
             }
             WidgetUpdater.updateAllWidgets(context)
             return nextOccurrenceId
@@ -351,7 +372,7 @@ class TaskRepository(
     suspend fun importBackupJson(json: String): Result<Int> {
         val res = TaskBackupManager.importFromJson(dao, json)
         if (res.isSuccess) {
-            AlarmScheduler.rescheduleAll(context, dao)
+            AlarmScheduler.rescheduleAll(context, dao, currentSettings())
             WidgetUpdater.updateAllWidgets(context)
         }
         return res

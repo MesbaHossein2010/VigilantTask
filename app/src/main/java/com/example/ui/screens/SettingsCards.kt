@@ -359,6 +359,67 @@ internal fun PersistentNotificationsCard(
             checked = settings.confirmDelete,
             onCheckedChange = { c -> onUpdateSettings { it.copy(confirmDelete = c) } },
         )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SwitchRow(
+            title = "Nagging quiet hours",
+            subtitle = "Skips Simple & Pinned nagging alerts overnight (${com.example.util.NagCurveHelper.formatHourLabel(settings.nagQuietStartHour)}–${com.example.util.NagCurveHelper.formatHourLabel(settings.nagQuietEndHour)}). Alarm-stage alerts still ring.",
+            checked = settings.nagQuietHoursEnabled,
+            onCheckedChange = { c -> onUpdateSettings { it.copy(nagQuietHoursEnabled = c) } },
+        )
+        if (settings.nagQuietHoursEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                QuietHourChip(
+                    label = "Start",
+                    hour = settings.nagQuietStartHour,
+                    onChange = { next -> onUpdateSettings { it.copy(nagQuietStartHour = next) } },
+                    modifier = Modifier.weight(1f),
+                )
+                QuietHourChip(
+                    label = "End",
+                    hour = settings.nagQuietEndHour,
+                    onChange = { next -> onUpdateSettings { it.copy(nagQuietEndHour = next) } },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuietHourChip(
+    label: String,
+    hour: Int,
+    onChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = com.example.util.NagCurveHelper.formatHourLabel(hour),
+                style = MonoTimeStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { onChange((hour + 23) % 24) }) { Text("-1h") }
+                TextButton(onClick = { onChange((hour + 1) % 24) }) { Text("+1h") }
+            }
+        }
     }
 }
 

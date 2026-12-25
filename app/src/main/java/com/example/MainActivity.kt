@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +62,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -102,6 +104,7 @@ import com.example.data.local.ThemeMode
 import com.example.ui.AppTab
 import com.example.ui.SnackbarMessage
 import com.example.ui.VigilViewModel
+import com.example.ui.components.NaggingTaskEditorContent
 import com.example.ui.components.QuickVoiceOverlayBar
 import com.example.ui.components.TaskEditorContent
 import com.example.ui.components.UpdateAvailableDialog
@@ -112,6 +115,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilTheme
+import com.example.ui.theme.VigilThemeTokens
 import com.example.util.GitHubReleaseInfo
 import com.example.util.GitHubUpdateChecker
 import com.example.util.UpdateCheckResult
@@ -289,6 +293,7 @@ private fun VigilRootApp(
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val editingTaskId by viewModel.editingTaskId.collectAsStateWithLifecycle()
     val newTaskDefaultPriority by viewModel.newTaskDefaultPriority.collectAsStateWithLifecycle()
+    val newTaskIsNagging by viewModel.newTaskIsNagging.collectAsStateWithLifecycle()
     val rescheduleTarget by viewModel.rescheduleTarget.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -530,6 +535,14 @@ private fun VigilRootApp(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(top = 8.dp),
                         ) {
+                            SmallFloatingActionButton(
+                                onClick = { viewModel.openNewNaggingTaskEditor() },
+                                containerColor = VigilThemeTokens.colors.critical.copy(alpha = 0.16f),
+                                contentColor = VigilThemeTokens.colors.critical,
+                                modifier = Modifier.testTag("fab_add_nagging_rail"),
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = "New nagging task")
+                            }
                             FloatingActionButton(
                                 onClick = { viewModel.openNewTaskEditor() },
                                 containerColor = MaterialTheme.colorScheme.secondary,
@@ -611,16 +624,31 @@ private fun VigilRootApp(
                             .fillMaxHeight(),
                     ) {
                         if (editingTaskId != null) {
-                            TaskEditorContent(
-                                existing = editingExisting,
-                                lists = lists,
-                                settings = settings,
-                                defaultPriority = newTaskDefaultPriority,
-                                onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = false) },
-                                onDelete = viewModel::deleteTask,
-                                onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
-                                onClose = viewModel::closeTaskEditor,
-                            )
+                            val editingIsNagging = if (editingExisting != null) editingExisting.task.isNagging else newTaskIsNagging
+                            if (editingIsNagging) {
+                                NaggingTaskEditorContent(
+                                    existing = editingExisting,
+                                    lists = lists,
+                                    settings = settings,
+                                    defaultPriority = newTaskDefaultPriority,
+                                    onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = false) },
+                                    onDelete = viewModel::deleteTask,
+                                    onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
+                                    onClose = viewModel::closeTaskEditor,
+                                )
+                            } else {
+                                TaskEditorContent(
+                                    existing = editingExisting,
+                                    lists = lists,
+                                    settings = settings,
+                                    defaultPriority = newTaskDefaultPriority,
+                                    onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = false) },
+                                    onDelete = viewModel::deleteTask,
+                                    onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
+                                    onClose = viewModel::closeTaskEditor,
+                                    onSwitchToNagging = viewModel::switchNewTaskEditorToNagging,
+                                )
+                            }
                         } else {
                             Column(
                                 modifier = Modifier
@@ -684,27 +712,61 @@ private fun VigilRootApp(
                 },
                 floatingActionButton = {
                     if (selectedTab == AppTab.TASKS) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (!aiButtonDismissed) {
-                                VigilAiFab(
-                                    isRecording = isQuickRecording,
-                                    onTap = triggerQuickVoice,
-                                    onLongPress = openFullAssistantChat,
-                                    modifier = Modifier.testTag("fab_assistant"),
+                            Surface(
+                                onClick = { viewModel.openNewNaggingTaskEditor(TaskPriority.MEDIUM) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = VigilThemeTokens.colors.critical.copy(alpha = 0.14f),
+                                shadowElevation = 4.dp,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    VigilThemeTokens.colors.critical.copy(alpha = 0.38f),
+                                ),
+                                modifier = Modifier.testTag("fab_add_nagging_task"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.NotificationsActive,
+                                        contentDescription = "New nagging task",
+                                        tint = VigilThemeTokens.colors.critical,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Nagging",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = VigilThemeTokens.colors.critical,
+                                    )
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (!aiButtonDismissed) {
+                                    VigilAiFab(
+                                        isRecording = isQuickRecording,
+                                        onTap = triggerQuickVoice,
+                                        onLongPress = openFullAssistantChat,
+                                        modifier = Modifier.testTag("fab_assistant"),
+                                    )
+                                }
+                                ExtendedFloatingActionButton(
+                                    onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                    text = { Text("New Task") },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.testTag("fab_add_task"),
                                 )
                             }
-                            ExtendedFloatingActionButton(
-                                onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
-                                containerColor = MaterialTheme.colorScheme.secondary,
-                                contentColor = MaterialTheme.colorScheme.onSecondary,
-                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                                text = { Text("New Task") },
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.testTag("fab_add_task"),
-                            )
                         }
                     }
                 },
@@ -748,21 +810,36 @@ private fun VigilRootApp(
         // Modal Bottom Sheet editor for Phone & Medium screens (Expanded uses side pane)
         if (!isExpanded && editingTaskId != null) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val editingIsNagging = if (editingExisting != null) editingExisting.task.isNagging else newTaskIsNagging
             ModalBottomSheet(
                 onDismissRequest = viewModel::closeTaskEditor,
                 sheetState = sheetState,
                 containerColor = MaterialTheme.colorScheme.surface,
             ) {
-                TaskEditorContent(
-                    existing = editingExisting,
-                    lists = lists,
-                    settings = settings,
-                    defaultPriority = newTaskDefaultPriority,
-                    onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = true) },
-                    onDelete = viewModel::deleteTask,
-                    onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
-                    onClose = viewModel::closeTaskEditor,
-                )
+                if (editingIsNagging) {
+                    NaggingTaskEditorContent(
+                        existing = editingExisting,
+                        lists = lists,
+                        settings = settings,
+                        defaultPriority = newTaskDefaultPriority,
+                        onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = true) },
+                        onDelete = viewModel::deleteTask,
+                        onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
+                        onClose = viewModel::closeTaskEditor,
+                    )
+                } else {
+                    TaskEditorContent(
+                        existing = editingExisting,
+                        lists = lists,
+                        settings = settings,
+                        defaultPriority = newTaskDefaultPriority,
+                        onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = true) },
+                        onDelete = viewModel::deleteTask,
+                        onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
+                        onClose = viewModel::closeTaskEditor,
+                        onSwitchToNagging = viewModel::switchNewTaskEditorToNagging,
+                    )
+                }
             }
         }
     }

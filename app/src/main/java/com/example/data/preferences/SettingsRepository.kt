@@ -47,6 +47,9 @@ class SettingsRepository(private val context: Context) {
         val DEFAULT_PRE_REMINDERS = stringPreferencesKey("default_pre_reminders")
         val STICKY_NOTIFS = booleanPreferencesKey("sticky_notifs")
         val REPOST_ON_SWIPE = booleanPreferencesKey("repost_on_swipe")
+        val NAG_QUIET_HOURS_ENABLED = booleanPreferencesKey("nag_quiet_hours_enabled")
+        val NAG_QUIET_START_HOUR = intPreferencesKey("nag_quiet_start_hour")
+        val NAG_QUIET_END_HOUR = intPreferencesKey("nag_quiet_end_hour")
         val DEFAULT_DELIVERY = stringPreferencesKey("default_delivery")
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         val TASK_COMPLETION_ENABLED = booleanPreferencesKey("task_completion_enabled")
@@ -96,6 +99,9 @@ class SettingsRepository(private val context: Context) {
                 } ?: defaultSettings.defaultPreReminders,
             stickyNotifications = prefs[Keys.STICKY_NOTIFS] ?: defaultSettings.stickyNotifications,
             repostOnSwipe = prefs[Keys.REPOST_ON_SWIPE] ?: defaultSettings.repostOnSwipe,
+            nagQuietHoursEnabled = prefs[Keys.NAG_QUIET_HOURS_ENABLED] ?: defaultSettings.nagQuietHoursEnabled,
+            nagQuietStartHour = (prefs[Keys.NAG_QUIET_START_HOUR] ?: defaultSettings.nagQuietStartHour).coerceIn(0, 23),
+            nagQuietEndHour = (prefs[Keys.NAG_QUIET_END_HOUR] ?: defaultSettings.nagQuietEndHour).coerceIn(0, 23),
             defaultDeliveryMode = DeliveryMode.fromName(
                 prefs[Keys.DEFAULT_DELIVERY] ?: defaultSettings.defaultDeliveryMode.name
             ),
@@ -138,6 +144,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.DEFAULT_PRE_REMINDERS] = updated.defaultPreReminders.joinToString(",")
             prefs[Keys.STICKY_NOTIFS] = updated.stickyNotifications
             prefs[Keys.REPOST_ON_SWIPE] = updated.repostOnSwipe
+            prefs[Keys.NAG_QUIET_HOURS_ENABLED] = updated.nagQuietHoursEnabled
+            prefs[Keys.NAG_QUIET_START_HOUR] = updated.nagQuietStartHour.coerceIn(0, 23)
+            prefs[Keys.NAG_QUIET_END_HOUR] = updated.nagQuietEndHour.coerceIn(0, 23)
             prefs[Keys.DEFAULT_DELIVERY] = updated.defaultDeliveryMode.name
             prefs[Keys.CONFIRM_DELETE] = updated.confirmDelete
             prefs[Keys.TASK_COMPLETION_ENABLED] = updated.taskCompletionSoundEnabled

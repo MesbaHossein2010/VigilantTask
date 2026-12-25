@@ -60,6 +60,10 @@ object TaskBackupManager {
                     put("nagWindowStartMillis", task.nagWindowStartMillis ?: JSONObject.NULL)
                     put("nextNagAtMillis", task.nextNagAtMillis ?: JSONObject.NULL)
                     put("nagMissed", task.nagMissed)
+                    put("nagTotalCount", task.nagTotalCount)
+                    put("nagSimpleEnd", task.nagSimpleEnd)
+                    put("nagPinnedEnd", task.nagPinnedEnd)
+                    put("nagNextIndex", task.nagNextIndex)
                     put("streakCount", task.streakCount)
                     put("lastStreakDateKey", task.lastStreakDateKey)
                     put("isRenotifyOverdue", task.isRenotifyOverdue)
@@ -154,6 +158,10 @@ object TaskBackupManager {
                     nagWindowStartMillis = if (!importedNagging || obj.isNull("nagWindowStartMillis")) null else obj.getLong("nagWindowStartMillis"),
                     nextNagAtMillis = if (!importedNagging || obj.isNull("nextNagAtMillis")) null else obj.getLong("nextNagAtMillis"),
                     nagMissed = importedNagging && obj.optBoolean("nagMissed", false),
+                    nagTotalCount = obj.optInt("nagTotalCount", 8).coerceIn(1, 30),
+                    nagSimpleEnd = obj.optInt("nagSimpleEnd", 5).coerceIn(0, 30),
+                    nagPinnedEnd = obj.optInt("nagPinnedEnd", 7).coerceIn(0, 30),
+                    nagNextIndex = if (importedNagging) obj.optInt("nagNextIndex", 0).coerceAtLeast(0) else 0,
                     streakCount = obj.optInt("streakCount", 0),
                     lastStreakDateKey = obj.optString("lastStreakDateKey", ""),
                     isRenotifyOverdue = if (importedNagging) false else obj.optBoolean("isRenotifyOverdue", false),

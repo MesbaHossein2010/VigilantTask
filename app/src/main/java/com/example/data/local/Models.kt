@@ -50,6 +50,29 @@ enum class RecurrenceType(val label: String) {
     }
 }
 
+enum class NaggingMode(val label: String, val shortLabel: String, val description: String) {
+    ACCELERATING(
+        label = "Accelerating",
+        shortLabel = "Accelerating",
+        description = "Starts relaxed and tightens smoothly as expiration nears.",
+    ),
+    STEADY(
+        label = "Steady Pace",
+        shortLabel = "Steady",
+        description = "Evenly spaced check-ins throughout your flexible window.",
+    ),
+    GENTLE(
+        label = "Gentle",
+        shortLabel = "Gentle",
+        description = "Lighter, less frequent reminders with extra breathing room.",
+    );
+
+    companion object {
+        fun fromName(name: String?): NaggingMode =
+            entries.firstOrNull { it.name == name } ?: ACCELERATING
+    }
+}
+
 enum class ThemeMode(val label: String) {
     SYSTEM("System"),
     LIGHT("Light"),
@@ -309,6 +332,9 @@ data class AlarmSettings(
     val defaultPreReminders: List<Int> = listOf(30, 15, 5),
     val stickyNotifications: Boolean = true,
     val repostOnSwipe: Boolean = true,
+    val nagQuietHoursEnabled: Boolean = false,
+    val nagQuietStartHour: Int = 23,
+    val nagQuietEndHour: Int = 7,
     val defaultDeliveryMode: DeliveryMode = DeliveryMode.PERSISTENT,
     val confirmDelete: Boolean = true,
     val taskCompletionSoundEnabled: Boolean = true,

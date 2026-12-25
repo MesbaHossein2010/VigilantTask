@@ -6,6 +6,7 @@ import android.content.Intent
 import com.example.VigilApplication
 import com.example.data.local.DeliveryMode
 import com.example.data.local.RecurrenceType
+import com.example.util.NagCurveHelper
 import com.example.util.TimeFormatters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,22 +47,20 @@ class AlarmReceiver : BroadcastReceiver() {
                         )
                         val nextStart = nextWindow?.startMillis ?: now
                         val nextExp = nextWindow?.expirationMillis
-                        val nextNag = TimeFormatters.computeNextNagTriggerMillis(
-                            nowMillis = now,
-                            windowStartMillis = nextStart,
-                            expirationTimeMillis = nextExp,
-                            recurrence = task.recurrence,
-                            recurrenceIntervalDays = task.recurrenceIntervalDays,
-                        )
-                        val rolled = task.copy(
+                        val baseRolled = task.copy(
                             nagWindowStartMillis = nextStart,
                             expirationTimeMillis = nextExp,
-                            nextNagAtMillis = nextNag,
+                            nagNextIndex = 0,
                             nagMissed = false,
                             streakCount = 0, // Missed this cycle -> streak resets
                             snoozedUntilMillis = null,
                             snoozeCount = 0,
                             updatedAt = now,
+                        )
+                        val nextStep = NagCurveHelper.nextStepForTask(baseRolled, now, settings)
+                        val rolled = baseRolled.copy(
+                            nextNagAtMillis = nextStep?.triggerAtMillis,
+                            nagNextIndex = nextStep?.index ?: 0,
                         )
                         app.dao.updateTask(rolled)
                         VigilNotificationHelper.postNagMissedNotification(
@@ -70,7 +69,7 @@ class AlarmReceiver : BroadcastReceiver() {
                             nextExpirationMillis = nextExp,
                             nextWindowStartMillis = nextStart,
                         )
-                        AlarmScheduler.scheduleTask(context, rolled)
+                        AlarmScheduler.scheduleTask(context, rolled, settings)
                     } else {
                         val expired = task.copy(
                             nagMissed = true,
@@ -97,37 +96,53 @@ class AlarmReceiver : BroadcastReceiver() {
                     )
                 } else {
                     if (task.isNagging && task.nagMissed) return@launch
-                    when (task.deliveryMode) {
+                    val effectiveMode = if (task.isNagging) {
+                        intent.getStringExtra(VigilNotificationHelper.EXTRA_DELIVERY_MODE)
+                            ?.let { DeliveryMode.fromName(it) }
+                            ?: NagCurveHelper.deliveryModeForTask(task, task.nagNextIndex)
+                    } else {
+                        task.deliveryMode
+                    }
+                    when (effectiveMode) {
                         DeliveryMode.FULL_SCREEN_ALARM -> {
-                            AlarmRingingService.start(context, task.id, isTest = false)
+                            AlarmRingingService.start(
+                                context = context,
+                                taskId = task.id,
+                                isTest = false,
+                                nagStepNumber = if (task.isNagging) task.nagNextIndex + 1 else 0,
+                            )
                         }
                         DeliveryMode.PERSISTENT, DeliveryMode.STANDARD -> {
+                            val stageSubtitle = if (task.isNagging) {
+                                val stepNum = (task.nagNextIndex + 1).coerceAtMost(task.nagTotalCount)
+                                val baseCopy = TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
+                                "#$stepNum/${task.nagTotalCount} · $baseCopy"
+                            } else {
+                                null
+                            }
                             VigilNotificationHelper.postReminderNotification(
                                 context = context,
                                 task = task,
                                 settings = settings,
                                 isPreReminder = false,
+                                customSubtitle = stageSubtitle,
+                                effectiveDeliveryMode = effectiveMode,
                             )
                         }
                     }
                     if (task.isNagging) {
-                        val effectiveNow = maxOf(now, task.nagWindowStartMillis ?: now)
-                        val nextNag = TimeFormatters.computeNextNagTriggerMillis(
-                            nowMillis = effectiveNow,
-                            windowStartMillis = task.nagWindowStartMillis,
-                            expirationTimeMillis = task.expirationTimeMillis,
-                            recurrence = task.recurrence,
-                            recurrenceIntervalDays = task.recurrenceIntervalDays,
-                        )
-                        val updated = task.copy(
-                            nextNagAtMillis = nextNag,
+                        val advanced = task.copy(nagNextIndex = task.nagNextIndex + 1)
+                        val nextStep = NagCurveHelper.nextStepForTask(advanced, now, settings)
+                        val updated = advanced.copy(
+                            nextNagAtMillis = nextStep?.triggerAtMillis,
+                            nagNextIndex = nextStep?.index ?: advanced.nagNextIndex,
                             snoozedUntilMillis = null,
                             updatedAt = now,
                         )
                         app.dao.updateTask(updated)
-                        AlarmScheduler.scheduleTask(context, updated)
+                        AlarmScheduler.scheduleTask(context, updated, settings)
                     } else if (task.isRenotifyOverdue) {
-                        AlarmScheduler.scheduleTask(context, task)
+                        AlarmScheduler.scheduleTask(context, task, settings)
                     }
                     com.example.widget.WidgetUpdater.updateAllWidgets(context)
                 }

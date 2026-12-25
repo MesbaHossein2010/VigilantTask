@@ -56,13 +56,17 @@ data class TaskEntity(
     val recurrenceIntervalDays: Int = 1,
     val snoozedUntilMillis: Long? = null,
     val snoozeCount: Int = 0,
-    // Nagging Task (windowed reminder that escalates toward expirationTimeMillis and optionally repeats)
+    // Nagging Task (windowed reminder that escalates Simple -> Pinned -> Alarm toward expirationTimeMillis)
     val isNagging: Boolean = false,
     val naggingMode: String = "ACCELERATING",
     val expirationTimeMillis: Long? = null,
     val nagWindowStartMillis: Long? = null,
     val nextNagAtMillis: Long? = null,
     val nagMissed: Boolean = false,
+    val nagTotalCount: Int = 8,
+    val nagSimpleEnd: Int = 5,
+    val nagPinnedEnd: Int = 7,
+    val nagNextIndex: Int = 0,
     val streakCount: Int = 0,
     val lastStreakDateKey: String = "",
     val isRenotifyOverdue: Boolean = false,

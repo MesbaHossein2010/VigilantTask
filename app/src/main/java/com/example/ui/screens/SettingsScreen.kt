@@ -720,368 +720,15 @@ fun SettingsScreen(
                 }
 
                 SettingsCategory.UPDATES -> {
-
                     item {
-                        var updateStatus by remember { mutableStateOf<String?>(null) }
-                        var updateError by remember { mutableStateOf(false) }
-                        var latestRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
-                        var isCheckingUpdate by remember { mutableStateOf(false) }
-                        var updateProgress by remember {
-                            mutableStateOf(UpdateProgress(stage = UpdateStage.IDLE, message = ""))
-                        }
-                        val hasUpdate = latestRelease?.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) == true
-
-                        fun applyResult(result: UpdateCheckResult) {
-                            when (result) {
-                                is UpdateCheckResult.Success -> {
-                                    latestRelease = result.release
-                                    updateError = false
-                                    updateStatus = if (result.release.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
-                                        "Update available: ${result.release.displayLabel}"
-                                    } else {
-                                        "You are on the latest version (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE})"
-                                    }
-                                }
-                                is UpdateCheckResult.Error -> {
-                                    latestRelease = null
-                                    updateError = true
-                                    updateStatus = result.message
-                                }
-                            }
-                        }
-
-                        fun runUpdate(forceRedownload: Boolean) {
-                            val release = latestRelease ?: return
-                            scope.launch {
-                                updateError = false
-                                GitHubUpdateChecker.downloadAndInstall(
-                                    context = context,
-                                    release = release,
-                                    forceRedownload = forceRedownload,
-                                ) { next ->
-                                    updateProgress = next
-                                }
-                            }
-                        }
-
-                        LaunchedEffect(settings.updateChannel) {
-                            isCheckingUpdate = true
-                            latestRelease = null
-                            updateError = false
-                            updateStatus = "Checking ${settings.updateChannel.label} releases..."
-                            val result = GitHubUpdateChecker.fetchLatestRelease(settings.updateChannel)
-                            isCheckingUpdate = false
-                            applyResult(result)
-                        }
-
-                        SettingsCard(
-                            title = "In-App Updates",
-                            icon = Icons.Rounded.CloudDownload,
-                            accent = semantic.success,
-                        ) {
-                            val currentChannelLabel = if (BuildConfig.RELEASE_CHANNEL.equals("preview", true)) {
-                                "Unstable"
-                            } else {
-                                "Stable"
-                            }
-                            Text(
-                                text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · $currentChannelLabel build",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-
-                            // Release channel selector (Stable vs Preview/Beta)
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "Update Channel",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    UpdateChannel.entries.forEach { channel ->
-                                        val selected = settings.updateChannel == channel
-                                        val btnModifier = Modifier
-                                            .weight(1f)
-                                            .testTag("update_channel_${channel.name.lowercase()}")
-                                        if (selected) {
-                                            Button(
-                                                onClick = { },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = btnModifier,
-                                            ) {
-                                                Text(channel.label, maxLines = 1)
-                                            }
-                                        } else {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    onUpdateSettings {
-                                                        it.copy(
-                                                            updateChannel = channel,
-                                                            updateIgnoredVersionKey = "",
-                                                            updateRemindAfterMillis = 0L,
-                                                        )
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = btnModifier,
-                                            ) {
-                                                Text(channel.label, maxLines = 1)
-                                            }
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = settings.updateChannel.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (settings.updateChannel == UpdateChannel.PREVIEW) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = semantic.medium.copy(alpha = 0.12f),
-                                        border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.45f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("unstable_channel_warning"),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.Top,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Warning,
-                                                contentDescription = "Warning",
-                                                tint = semantic.medium,
-                                                modifier = Modifier
-                                                    .padding(top = 2.dp)
-                                                    .size(18.dp),
-                                            )
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = "Warning: Unstable test builds",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                    color = semantic.medium,
-                                                )
-                                                Text(
-                                                    text = "Unstable releases may be buggy, incomplete, or not work properly. Use them only for testing. Only Stable releases send update notifications.",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (updateStatus != null) {
-                                Text(
-                                    text = updateStatus!!,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = when {
-                                        updateError -> semantic.critical
-                                        hasUpdate && latestRelease?.isPrerelease == true -> semantic.medium
-                                        hasUpdate -> semantic.success
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                            }
-                            if (latestRelease?.releaseNotes?.isNotBlank() == true) {
-                                Text(
-                                    text = latestRelease!!.releaseNotes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 4,
-                                )
-                            }
-                            UpdateProgressPanel(
-                                progress = updateProgress,
-                                fallbackApkUrl = latestRelease?.apkDownloadUrl,
-                                onRetryInstaller = { runUpdate(false) },
-                                onRetryDownload = { runUpdate(true) },
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            isCheckingUpdate = true
-                                            updateError = false
-                                            updateProgress = UpdateProgress(stage = UpdateStage.IDLE, message = "")
-                                            updateStatus = "Checking ${settings.updateChannel.label} releases..."
-                                            val result = GitHubUpdateChecker.fetchLatestRelease(settings.updateChannel)
-                                            isCheckingUpdate = false
-                                            applyResult(result)
-                                        }
-                                    },
-                                    enabled = !isCheckingUpdate && !updateProgress.isBusy,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text(if (isCheckingUpdate) "Checking..." else "Check for Updates", maxLines = 1)
-                                }
-
-                                val apkUrl = latestRelease?.apkDownloadUrl
-                                if (apkUrl != null && hasUpdate &&
-                                    (updateProgress.stage == UpdateStage.IDLE || updateProgress.isBusy)
-                                ) {
-                                    Button(
-                                        onClick = { runUpdate(false) },
-                                        enabled = !updateProgress.isBusy,
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Text(
-                                            when (updateProgress.stage) {
-                                                UpdateStage.CONNECTING -> "Connecting..."
-                                                UpdateStage.VERIFYING -> "Verifying..."
-                                                UpdateStage.SAVING -> "Saving..."
-                                                UpdateStage.DOWNLOADING -> "Downloading..."
-                                                else -> "Install Update"
-                                            },
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (updateError) {
-                                OutlinedButton(
-                                    onClick = { uriHandler.openUri(GitHubUpdateChecker.RELEASES_PAGE_URL) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text("Open GitHub Releases in Browser")
-                                }
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text("Automatic update notifications", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "Periodically check GitHub and notify you only when a new Stable release is ready",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = settings.autoCheckUpdatesEnabled,
-                                    onCheckedChange = { enabled ->
-                                        onUpdateSettings { it.copy(autoCheckUpdatesEnabled = enabled) }
-                                    },
-                                )
-                            }
-                            if (settings.updateIgnoredVersionKey.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        onUpdateSettings {
-                                            it.copy(
-                                                updateIgnoredVersionKey = "",
-                                                updateRemindAfterMillis = 0L,
-                                                updateLastNotifiedVersionKey = "",
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text("Reset dismissed update prompt")
-                                }
-                            }
-                        }
+                        InAppUpdatesCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                        )
                     }
-
                     item {
-                        var copiedHint by remember { mutableStateOf<String?>(null) }
-                        var logCount by remember { mutableStateOf(VigilDiagnostics.entryCount()) }
-
-                        SettingsCard(
-                            title = "Diagnostic Logs",
-                            icon = Icons.Rounded.BugReport,
-                            accent = MaterialTheme.colorScheme.primary,
-                        ) {
-                            Text(
-                                text = "Copy or share device model, Android version, permission status, AI provider state, and recent error/crash logs for bug reports. No tasks, notes, API keys, or chat messages are included.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "$logCount event${if (logCount == 1) "" else "s"} stored locally",
-                                style = MonoTimeStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (copiedHint != null) {
-                                Text(
-                                    text = copiedHint!!,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = semantic.success,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val len = VigilDiagnostics.copyReportToClipboard(context, settings)
-                                        logCount = VigilDiagnostics.entryCount()
-                                        copiedHint = "Copied diagnostic report ($len chars) to clipboard."
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("about_copy_logs_button"),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Copy Logs", maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        VigilDiagnostics.shareReport(context, settings)
-                                        copiedHint = null
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("about_share_logs_button"),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Share,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Share", maxLines = 1)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    VigilDiagnostics.clear(context)
-                                    logCount = VigilDiagnostics.entryCount()
-                                    copiedHint = "Cleared previous logs."
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("about_clear_logs_button"),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("Clear Stored Logs")
-                            }
-                        }
+                        DiagnosticLogsCard(settings = settings)
                     }
-
                 }
 
                 SettingsCategory.ABOUT -> {
@@ -1285,6 +932,382 @@ private fun SettingsCategoryHubCard(
                 contentDescription = "Open ${category.title}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun InAppUpdatesCard(
+    settings: AlarmSettings,
+    onUpdateSettings: ((AlarmSettings) -> AlarmSettings) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
+    val semantic = VigilThemeTokens.colors
+
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var updateError by remember { mutableStateOf(false) }
+    var latestRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateProgress by remember {
+        mutableStateOf(UpdateProgress(stage = UpdateStage.IDLE, message = ""))
+    }
+    val hasUpdate = latestRelease?.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME) == true
+
+    fun applyResult(result: UpdateCheckResult) {
+        when (result) {
+            is UpdateCheckResult.Success -> {
+                latestRelease = result.release
+                updateError = false
+                updateStatus = if (result.release.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
+                    "Update available: ${result.release.displayLabel}"
+                } else {
+                    "You are on the latest version (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE})"
+                }
+            }
+            is UpdateCheckResult.Error -> {
+                latestRelease = null
+                updateError = true
+                updateStatus = result.message
+            }
+        }
+    }
+
+    fun runUpdate(forceRedownload: Boolean) {
+        val release = latestRelease ?: return
+        scope.launch {
+            updateError = false
+            GitHubUpdateChecker.downloadAndInstall(
+                context = context,
+                release = release,
+                forceRedownload = forceRedownload,
+            ) { next ->
+                updateProgress = next
+            }
+        }
+    }
+
+    LaunchedEffect(settings.updateChannel) {
+        isCheckingUpdate = true
+        latestRelease = null
+        updateError = false
+        updateStatus = "Checking ${settings.updateChannel.label} releases..."
+        val result = GitHubUpdateChecker.fetchLatestRelease(settings.updateChannel)
+        isCheckingUpdate = false
+        applyResult(result)
+    }
+
+    SettingsCard(
+        title = "In-App Updates",
+        icon = Icons.Rounded.CloudDownload,
+        accent = semantic.success,
+    ) {
+        val currentChannelLabel = if (BuildConfig.RELEASE_CHANNEL.equals("preview", true)) {
+            "Unstable"
+        } else {
+            "Stable"
+        }
+        Text(
+            text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · $currentChannelLabel build",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Release channel selector (Stable vs Preview/Beta)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Update Channel",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                UpdateChannel.entries.forEach { channel ->
+                    val selected = settings.updateChannel == channel
+                    val btnModifier = Modifier
+                        .weight(1f)
+                        .testTag("update_channel_${channel.name.lowercase()}")
+                    if (selected) {
+                        Button(
+                            onClick = { },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = btnModifier,
+                        ) {
+                            Text(channel.label, maxLines = 1)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                onUpdateSettings {
+                                    it.copy(
+                                        updateChannel = channel,
+                                        updateIgnoredVersionKey = "",
+                                        updateRemindAfterMillis = 0L,
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = btnModifier,
+                        ) {
+                            Text(channel.label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            Text(
+                text = settings.updateChannel.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (settings.updateChannel == UpdateChannel.PREVIEW) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = semantic.medium.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unstable_channel_warning"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = "Warning",
+                            tint = semantic.medium,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Warning: Unstable test builds",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = semantic.medium,
+                            )
+                            Text(
+                                text = "Unstable releases may be buggy, incomplete, or not work properly. Use them only for testing. Only Stable releases send update notifications.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (updateStatus != null) {
+            Text(
+                text = updateStatus!!,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = when {
+                    updateError -> semantic.critical
+                    hasUpdate && latestRelease?.isPrerelease == true -> semantic.medium
+                    hasUpdate -> semantic.success
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
+        if (latestRelease?.releaseNotes?.isNotBlank() == true) {
+            Text(
+                text = latestRelease!!.releaseNotes,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 4,
+            )
+        }
+        UpdateProgressPanel(
+            progress = updateProgress,
+            fallbackApkUrl = latestRelease?.apkDownloadUrl,
+            onRetryInstaller = { runUpdate(false) },
+            onRetryDownload = { runUpdate(true) },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        isCheckingUpdate = true
+                        updateError = false
+                        updateProgress = UpdateProgress(stage = UpdateStage.IDLE, message = "")
+                        updateStatus = "Checking ${settings.updateChannel.label} releases..."
+                        val result = GitHubUpdateChecker.fetchLatestRelease(settings.updateChannel)
+                        isCheckingUpdate = false
+                        applyResult(result)
+                    }
+                },
+                enabled = !isCheckingUpdate && !updateProgress.isBusy,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(if (isCheckingUpdate) "Checking..." else "Check for Updates", maxLines = 1)
+            }
+
+            val apkUrl = latestRelease?.apkDownloadUrl
+            if (apkUrl != null && hasUpdate &&
+                (updateProgress.stage == UpdateStage.IDLE || updateProgress.isBusy)
+            ) {
+                Button(
+                    onClick = { runUpdate(false) },
+                    enabled = !updateProgress.isBusy,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        when (updateProgress.stage) {
+                            UpdateStage.CONNECTING -> "Connecting..."
+                            UpdateStage.VERIFYING -> "Verifying..."
+                            UpdateStage.SAVING -> "Saving..."
+                            UpdateStage.DOWNLOADING -> "Downloading..."
+                            else -> "Install Update"
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (updateError) {
+            OutlinedButton(
+                onClick = { uriHandler.openUri(GitHubUpdateChecker.RELEASES_PAGE_URL) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Open GitHub Releases in Browser")
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Automatic update notifications", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Periodically check GitHub and notify you only when a new Stable release is ready",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = settings.autoCheckUpdatesEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(autoCheckUpdatesEnabled = enabled) }
+                },
+            )
+        }
+        if (settings.updateIgnoredVersionKey.isNotBlank()) {
+            OutlinedButton(
+                onClick = {
+                    onUpdateSettings {
+                        it.copy(
+                            updateIgnoredVersionKey = "",
+                            updateRemindAfterMillis = 0L,
+                            updateLastNotifiedVersionKey = "",
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Reset dismissed update prompt")
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticLogsCard(
+    settings: AlarmSettings,
+) {
+    val context = LocalContext.current
+    val semantic = VigilThemeTokens.colors
+
+    var copiedHint by remember { mutableStateOf<String?>(null) }
+    var logCount by remember { mutableStateOf(VigilDiagnostics.entryCount()) }
+
+    SettingsCard(
+        title = "Diagnostic Logs",
+        icon = Icons.Rounded.BugReport,
+        accent = MaterialTheme.colorScheme.primary,
+    ) {
+        Text(
+            text = "Copy or share device model, Android version, permission status, AI provider state, and recent error/crash logs for bug reports. No tasks, notes, API keys, or chat messages are included.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = "$logCount event${if (logCount == 1) "" else "s"} stored locally",
+            style = MonoTimeStyle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (copiedHint != null) {
+            Text(
+                text = copiedHint!!,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                color = semantic.success,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    val len = VigilDiagnostics.copyReportToClipboard(context, settings)
+                    logCount = VigilDiagnostics.entryCount()
+                    copiedHint = "Copied diagnostic report ($len chars) to clipboard."
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("about_copy_logs_button"),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Copy Logs", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    VigilDiagnostics.shareReport(context, settings)
+                    copiedHint = null
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("about_share_logs_button"),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Share", maxLines = 1)
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                VigilDiagnostics.clear(context)
+                logCount = VigilDiagnostics.entryCount()
+                copiedHint = "Cleared previous logs."
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("about_clear_logs_button"),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Clear Stored Logs")
         }
     }
 }

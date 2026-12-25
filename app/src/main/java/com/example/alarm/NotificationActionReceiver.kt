@@ -68,12 +68,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         if (!task.isCompleted && !expired) {
                             val isPre = intent.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_PRE_REMINDER, false)
                             val preMin = intent.getIntExtra(VigilNotificationHelper.EXTRA_PRE_MINUTES, 0)
+                            val modeOverride = intent.getStringExtra(VigilNotificationHelper.EXTRA_DELIVERY_MODE)
+                                ?.let { com.example.data.local.DeliveryMode.fromName(it) }
                             VigilNotificationHelper.postReminderNotification(
                                 context = context,
                                 task = task,
                                 settings = settings,
                                 isPreReminder = isPre,
                                 preMinutes = preMin,
+                                effectiveDeliveryMode = modeOverride,
                             )
                         }
                     }

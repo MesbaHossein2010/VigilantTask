@@ -12,7 +12,7 @@ class VigilApplication : Application() {
     val dao by lazy { database.vigilDao() }
     val settingsRepository: SettingsRepository by lazy { SettingsRepository(this) }
     val focusRepository: FocusRepository by lazy { FocusRepository(this) }
-    val repository: TaskRepository by lazy { TaskRepository(this, dao) }
+    val repository: TaskRepository by lazy { TaskRepository(this, dao, settingsRepository) }
 
     override fun onCreate() {
         super.onCreate()

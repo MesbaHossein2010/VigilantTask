@@ -52,6 +52,8 @@ data class RingingAlarmState(
     val keepScreenOn: Boolean,
     val strictAlarmGuard: Boolean,
     val pinScreenOnAlarm: Boolean,
+    val isNagging: Boolean = false,
+    val nagProgressLabel: String = "",
 )
 
 class AlarmRingingService : Service() {
@@ -81,13 +83,14 @@ class AlarmRingingService : Service() {
             ACTION_START_ALARM, null -> {
                 val taskId = intent?.getLongExtra(VigilNotificationHelper.EXTRA_TASK_ID, -1L) ?: -1L
                 val isTest = intent?.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_TEST, false) ?: false
-                startAlarm(taskId, isTest)
+                val nagStepNumber = intent?.getIntExtra(EXTRA_NAG_STEP, 0) ?: 0
+                startAlarm(taskId, isTest, nagStepNumber)
             }
         }
         return START_STICKY
     }
 
-    private fun startAlarm(taskId: Long, isTest: Boolean) {
+    private fun startAlarm(taskId: Long, isTest: Boolean, nagStepNumber: Int = 0) {
         activeTaskId = taskId
         activeIsTest = isTest
         AlarmAudioPlayer.stop()
@@ -161,6 +164,17 @@ class AlarmRingingService : Service() {
                 keepScreenOn = settings.keepScreenOn,
                 strictAlarmGuard = effectiveStrictGuard,
                 pinScreenOnAlarm = effectivePinScreen,
+                isNagging = task?.isNagging == true,
+                nagProgressLabel = if (task?.isNagging == true) {
+                    val stepNum = if (nagStepNumber > 0) {
+                        nagStepNumber.coerceIn(1, task.nagTotalCount)
+                    } else {
+                        task.nagNextIndex.coerceIn(1, task.nagTotalCount)
+                    }
+                    "NAGGING #$stepNum/${task.nagTotalCount}"
+                } else {
+                    ""
+                },
             )
             _ringingState.value = state
             com.example.guard.VigilGuardBridge.setAlarmRinging(
@@ -177,6 +191,7 @@ class AlarmRingingService : Service() {
                 subtitle = "$listName · $soundLabel · Tap to open",
                 isTest = isTest,
                 defaultSnoozeMinutes = settings.defaultSnoozeMinutes,
+                isNagging = task?.isNagging == true,
             )
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
             nm.notify(NOTIFICATION_ID, realNotif)
@@ -317,6 +332,19 @@ class AlarmRingingService : Service() {
             stopAlarmAndService()
             return
         }
+        if (task.isNagging) {
+            // Leave the nagging curve schedule untouched; keep a pinned notification with Okay + Done.
+            VigilNotificationHelper.postReminderNotification(
+                context = this,
+                task = task,
+                settings = settings,
+                isPreReminder = false,
+                customSubtitle = "Alarm silenced · Tap Okay (wait for next) or Done",
+                effectiveDeliveryMode = com.example.data.local.DeliveryMode.PERSISTENT,
+            )
+            stopAlarmAndService()
+            return
+        }
         val app = application as VigilApplication
         when (settings.timeoutAction) {
             TimeoutAction.AUTO_SNOOZE -> {
@@ -415,9 +443,10 @@ class AlarmRingingService : Service() {
                 context = this@AlarmRingingService,
                 taskId = current.taskId,
                 title = current.title,
-                subtitle = "Still ringing · Must Snooze, Complete, or Dismiss",
+                subtitle = if (current.isNagging) "Still ringing · Tap Okay or Done" else "Still ringing · Must Snooze, Complete, or Dismiss",
                 isTest = current.isTest,
                 defaultSnoozeMinutes = current.defaultSnoozeMinutes,
+                isNagging = current.isNagging,
             )
             nm.notify(NOTIFICATION_ID, notif)
             val activityIntent = Intent(this@AlarmRingingService, AlarmActivity::class.java).apply {
@@ -446,15 +475,17 @@ class AlarmRingingService : Service() {
         const val ACTION_START_ALARM = "com.example.alarm.ACTION_START_ALARM"
         const val ACTION_RESURFACE = "com.example.alarm.ACTION_RESURFACE"
         const val ACTION_STOP = "com.example.alarm.ACTION_STOP"
+        const val EXTRA_NAG_STEP = "extra_nag_step"
 
         private val _ringingState = MutableStateFlow<RingingAlarmState?>(null)
         val ringingState: StateFlow<RingingAlarmState?> = _ringingState.asStateFlow()
 
-        fun start(context: Context, taskId: Long, isTest: Boolean = false) {
+        fun start(context: Context, taskId: Long, isTest: Boolean = false, nagStepNumber: Int = 0) {
             val intent = Intent(context, AlarmRingingService::class.java).apply {
                 action = ACTION_START_ALARM
                 putExtra(VigilNotificationHelper.EXTRA_TASK_ID, taskId)
                 putExtra(VigilNotificationHelper.EXTRA_IS_TEST, isTest)
+                if (nagStepNumber > 0) putExtra(EXTRA_NAG_STEP, nagStepNumber)
             }
             ContextCompat.startForegroundService(context, intent)
         }

@@ -22,6 +22,7 @@ import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
 import com.example.data.local.TaskEntity
 import com.example.data.local.VigilSoundCatalog
+import com.example.util.NagCurveHelper
 import com.example.util.TimeFormatters
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -158,6 +159,7 @@ object VigilNotificationHelper {
         subtitle: String,
         isTest: Boolean,
         defaultSnoozeMinutes: Int,
+        isNagging: Boolean = false,
     ): Notification {
         ensureBaseChannels(context)
         val fullScreenIntent = Intent(context, AlarmActivity::class.java).apply {
@@ -198,9 +200,22 @@ object VigilNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val okayIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DISMISS
+            putExtra(EXTRA_TASK_ID, taskId)
+            putExtra(EXTRA_IS_TEST, isTest)
+            putExtra("extra_silent_dismiss", true)
+        }
+        val okayPending = PendingIntent.getBroadcast(
+            context,
+            (taskId.toInt() * 7 + 4),
+            okayIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val reschedulePending = createReschedulePendingIntent(context, taskId, title, isTest)
 
-        return NotificationCompat.Builder(context, CHANNEL_ALARM_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ALARM_ID)
             .setSmallIcon(R.drawable.ic_stat_vigil)
             .setContentTitle(title)
             .setContentText(subtitle)
@@ -219,25 +234,41 @@ object VigilNotificationHelper {
             )
             .setContentIntent(fullScreenPendingIntent)
             .setFullScreenIntent(fullScreenPendingIntent, true)
-            .addAction(
-                R.drawable.ic_stat_vigil,
-                if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
-                donePending,
-            )
-            .addAction(
-                R.drawable.ic_stat_vigil,
-                "Snooze ${defaultSnoozeMinutes}m",
-                snoozePending,
-            )
-            .addAction(
-                R.drawable.ic_stat_vigil,
-                context.getString(R.string.action_reschedule),
-                reschedulePending,
-            )
-            .build()
-            .apply {
-                flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
-            }
+
+        if (isNagging && !isTest) {
+            builder
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    context.getString(R.string.action_okay),
+                    okayPending,
+                )
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    context.getString(R.string.action_done),
+                    donePending,
+                )
+        } else {
+            builder
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
+                    donePending,
+                )
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    "Snooze ${defaultSnoozeMinutes}m",
+                    snoozePending,
+                )
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    context.getString(R.string.action_reschedule),
+                    reschedulePending,
+                )
+        }
+
+        return builder.build().apply {
+            flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+        }
     }
 
     fun postReminderNotification(
@@ -248,15 +279,18 @@ object VigilNotificationHelper {
         preMinutes: Int = 0,
         customSubtitle: String? = null,
         isTest: Boolean = false,
+        effectiveDeliveryMode: DeliveryMode? = null,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureBaseChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+        val resolvedMode = effectiveDeliveryMode
+            ?: if (task.isNagging) NagCurveHelper.deliveryModeForTask(task, task.nagNextIndex) else task.deliveryMode
         val isPersistent = when {
             isPreReminder -> true
-            task.isNagging -> task.deliveryMode == DeliveryMode.PERSISTENT
-            else -> task.deliveryMode != DeliveryMode.STANDARD || settings.stickyNotifications
+            task.isNagging -> resolvedMode == DeliveryMode.PERSISTENT
+            else -> resolvedMode != DeliveryMode.STANDARD || settings.stickyNotifications
         }
         val channelId = ensureSoundChannel(context, task.soundKey, task.customSoundUri)
         val notifId = notificationIdForTask(task.id, isPreReminder, preMinutes)
@@ -323,7 +357,7 @@ object VigilNotificationHelper {
             putExtra(EXTRA_IS_PRE_REMINDER, isPreReminder)
             putExtra(EXTRA_PRE_MINUTES, preMinutes)
             putExtra(EXTRA_NOTIF_ID, notifId)
-            putExtra(EXTRA_DELIVERY_MODE, task.deliveryModeName)
+            putExtra(EXTRA_DELIVERY_MODE, resolvedMode.name)
             putExtra(EXTRA_DUE_TIME, task.dueTimeMillis ?: 0L)
         }
         val deletePending = PendingIntent.getBroadcast(
@@ -370,16 +404,6 @@ object VigilNotificationHelper {
                 }
             )
             .setContentIntent(openPending)
-            .addAction(
-                R.drawable.ic_stat_vigil,
-                if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
-                donePending,
-            )
-            .addAction(
-                R.drawable.ic_stat_vigil,
-                "+${settings.defaultSnoozeMinutes}m",
-                snoozePending,
-            )
         val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_DISMISS
             putExtra(EXTRA_TASK_ID, task.id)
@@ -394,23 +418,39 @@ object VigilNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        if (task.isNagging) {
-            builder.addAction(
-                R.drawable.ic_stat_vigil,
-                context.getString(R.string.action_dismiss),
-                dismissPending,
-            )
+        if (task.isNagging && !isTest) {
+            // Nagging notifications (both Simple & Pinned): only Okay (wait for next nag) + Done
+            builder
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    context.getString(R.string.action_okay),
+                    dismissPending,
+                )
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    context.getString(R.string.action_done),
+                    donePending,
+                )
         } else {
-            builder.addAction(
-                R.drawable.ic_stat_vigil,
-                context.getString(R.string.action_reschedule),
-                reschedulePending,
-            )
+            builder
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
+                    donePending,
+                )
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    "+${settings.defaultSnoozeMinutes}m",
+                    snoozePending,
+                )
+                .addAction(
+                    R.drawable.ic_stat_vigil,
+                    context.getString(R.string.action_reschedule),
+                    reschedulePending,
+                )
         }
 
-        if (isPersistent && settings.repostOnSwipe && !isTest && !task.isNagging) {
-            builder.setDeleteIntent(deletePending)
-        } else if (isPersistent && settings.repostOnSwipe && !isTest && task.deliveryMode == DeliveryMode.PERSISTENT) {
+        if (isPersistent && settings.repostOnSwipe && !isTest) {
             builder.setDeleteIntent(deletePending)
         }
 

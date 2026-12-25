@@ -15,6 +15,7 @@
     <string name="action_snooze_10">Snooze 10m</string>
     <string name="action_reschedule">Reschedule</string>
     <string name="action_dismiss">Dismiss</string>
+    <string name="action_okay">Okay</string>
     <string name="empty_today_title">All clear for today</string>
     <string name="empty_today_subtitle">Add a task with pre-reminders or a full-screen priority alarm so nothing slips through. (v2.1.0)</string>
     <string name="empty_alarms_title">No active alarms scheduled</string>

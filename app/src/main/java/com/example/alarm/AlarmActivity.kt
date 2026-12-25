@@ -180,10 +180,12 @@ class AlarmActivity : ComponentActivity() {
                             com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
                             AlarmRingingService.stop(this@AlarmActivity)
-                            val appCtx = applicationContext
-                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                                kotlinx.coroutines.delay(140L)
-                                AlarmAudioPlayer.playCompletionChimeIfEnabled(appCtx, app.settingsRepository)
+                            if (!state.isNagging) {
+                                val appCtx = applicationContext
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    kotlinx.coroutines.delay(140L)
+                                    AlarmAudioPlayer.playCompletionChimeIfEnabled(appCtx, app.settingsRepository)
+                                }
                             }
                             finish()
                         },
@@ -333,8 +335,12 @@ private fun FullScreenAlarmUI(
                         )
                         Text(
                             text = buildString {
-                                append(if (state.isTest) "TEST ALARM" else state.listName.uppercase())
-                                if (state.snoozeCount > 0) append(" · SNOOZED #${state.snoozeCount}")
+                                when {
+                                    state.isTest -> append("TEST ALARM")
+                                    state.isNagging && state.nagProgressLabel.isNotBlank() -> append(state.nagProgressLabel)
+                                    else -> append(state.listName.uppercase())
+                                }
+                                if (!state.isNagging && state.snoozeCount > 0) append(" · SNOOZED #${state.snoozeCount}")
                             },
                             style = MonoTimeStyle,
                             color = Color.White,
@@ -448,71 +454,80 @@ private fun FullScreenAlarmUI(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Snooze & reschedule from now",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFFB0B9CC),
-                )
+                if (!state.isNagging || state.isTest) {
+                    Text(
+                        text = "Snooze & reschedule from now",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFB0B9CC),
+                    )
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    state.snoozePresets.take(4).forEach { min ->
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        state.snoozePresets.take(4).forEach { min ->
+                            Surface(
+                                onClick = { onSnooze(min) },
+                                color = Color(0xFF1F2838),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .border(1.dp, Color(0xFF34415A), RoundedCornerShape(14.dp))
+                                    .testTag("alarm_snooze_$min"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Snooze,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFFB547),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = TimeFormatters.formatSnoozeChip(min),
+                                        style = MonoTimeStyle,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
                         Surface(
-                            onClick = { onSnooze(min) },
-                            color = Color(0xFF1F2838),
+                            onClick = { showCustomSnooze = true },
+                            color = Color(0xFF28344B),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .border(1.dp, Color(0xFF34415A), RoundedCornerShape(14.dp))
-                                .testTag("alarm_snooze_$min"),
+                                .border(1.dp, Color(0xFFFFB547).copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .testTag("alarm_snooze_custom"),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Snooze,
-                                    contentDescription = null,
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = "Pick custom snooze minutes",
                                     tint = Color(0xFFFFB547),
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = TimeFormatters.formatSnoozeChip(min),
-                                    style = MonoTimeStyle,
-                                    color = Color.White,
+                                    text = "Custom",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color(0xFFFFB547),
                                 )
                             }
                         }
                     }
-                    Surface(
-                        onClick = { showCustomSnooze = true },
-                        color = Color(0xFF28344B),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .border(1.dp, Color(0xFFFFB547).copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                            .testTag("alarm_snooze_custom"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Schedule,
-                                contentDescription = "Pick custom snooze minutes",
-                                tint = Color(0xFFFFB547),
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Custom",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color(0xFFFFB547),
-                            )
-                        }
-                    }
+                } else {
+                    Text(
+                        text = "Tap Done if finished, or Okay to wait for the next alert",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFB0B9CC),
+                        textAlign = TextAlign.Center,
+                    )
                 }
 
                 // Mark Done button
@@ -535,19 +550,26 @@ private fun FullScreenAlarmUI(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (state.isTest) "Finish Test Alarm" else "Mark Task Complete",
+                        text = when {
+                            state.isTest -> "Finish Test Alarm"
+                            state.isNagging -> "Done"
+                            else -> "Mark Task Complete"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
 
-                // Safeguarded Dismiss Control
+                // Safeguarded Dismiss / Okay Control
+                val dismissLabel = if (state.isNagging && !state.isTest) "Okay" else "Dismiss Alarm"
                 when (dismissMode) {
                     DismissMode.SLIDE -> SlideToDismissBar(
                         accentColor = priorityColor,
+                        label = if (state.isNagging && !state.isTest) "Slide for Okay (next nag stays)" else "Slide to dismiss alarm",
                         onDismissed = onDismiss,
                     )
                     DismissMode.HOLD -> HoldToDismissButton(
                         accentColor = priorityColor,
+                        idleLabel = if (state.isNagging && !state.isTest) "Hold 1.5s for Okay" else "Hold 1.5s to dismiss",
                         onDismissed = onDismiss,
                     )
                     DismissMode.TAP -> OutlinedButton(
@@ -564,7 +586,7 @@ private fun FullScreenAlarmUI(
                             tint = Color(0xFFE0E5F0),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Dismiss Alarm", color = Color(0xFFE0E5F0))
+                        Text(dismissLabel, color = Color(0xFFE0E5F0))
                     }
                 }
             }
@@ -586,6 +608,7 @@ private fun FullScreenAlarmUI(
 @Composable
 private fun SlideToDismissBar(
     accentColor: Color,
+    label: String = "Slide to dismiss alarm",
     onDismissed: () -> Unit,
 ) {
     BoxWithConstraints(
@@ -604,7 +627,7 @@ private fun SlideToDismissBar(
         var dragX by remember { mutableFloatStateOf(0f) }
 
         Text(
-            text = "Slide to dismiss alarm",
+            text = label,
             style = MaterialTheme.typography.titleSmall,
             color = Color(0xFFAAB4C8).copy(alpha = (1f - (dragX / maxDragPx)).coerceIn(0f, 1f)),
             modifier = Modifier.align(Alignment.Center),
@@ -647,6 +670,7 @@ private fun SlideToDismissBar(
 @Composable
 private fun HoldToDismissButton(
     accentColor: Color,
+    idleLabel: String = "Hold 1.5s to dismiss",
     onDismissed: () -> Unit,
 ) {
     var holding by remember { mutableStateOf(false) }
@@ -692,7 +716,7 @@ private fun HoldToDismissButton(
                 .background(accentColor.copy(alpha = 0.55f))
         )
         Text(
-            text = if (holding) "Keep holding..." else "Hold 1.5s to dismiss",
+            text = if (holding) "Keep holding..." else idleLabel,
             style = MaterialTheme.typography.titleSmall,
             color = Color.White,
         )

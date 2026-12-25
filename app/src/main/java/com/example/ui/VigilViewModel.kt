@@ -86,6 +86,9 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
     private val _newTaskDefaultPriority = MutableStateFlow(TaskPriority.MEDIUM)
     val newTaskDefaultPriority: StateFlow<TaskPriority> = _newTaskDefaultPriority.asStateFlow()
 
+    private val _newTaskIsNagging = MutableStateFlow(false)
+    val newTaskIsNagging: StateFlow<Boolean> = _newTaskIsNagging.asStateFlow()
+
     private val _rescheduleTarget = MutableStateFlow<TaskEntity?>(null)
     val rescheduleTarget: StateFlow<TaskEntity?> = _rescheduleTarget.asStateFlow()
 
@@ -120,15 +123,29 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openNewTaskEditor(defaultPriority: TaskPriority = TaskPriority.MEDIUM) {
         _newTaskDefaultPriority.value = defaultPriority
+        _newTaskIsNagging.value = false
+        _editingTaskId.value = 0L
+    }
+
+    fun openNewNaggingTaskEditor(defaultPriority: TaskPriority = TaskPriority.MEDIUM) {
+        _newTaskDefaultPriority.value = defaultPriority
+        _newTaskIsNagging.value = true
+        _editingTaskId.value = 0L
+    }
+
+    fun switchNewTaskEditorToNagging() {
+        _newTaskIsNagging.value = true
         _editingTaskId.value = 0L
     }
 
     fun openTaskEditor(taskId: Long) {
+        _newTaskIsNagging.value = false
         _editingTaskId.value = taskId
     }
 
     fun closeTaskEditor() {
         _editingTaskId.value = null
+        _newTaskIsNagging.value = false
     }
 
     fun openRescheduleDialog(task: TaskEntity) {
@@ -148,6 +165,8 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
                 _editingTaskId.value = savedId
             }
             val msg = when {
+                task.isNagging ->
+                    "Nagging task set · ${task.nagTotalCount} reminders"
                 task.effectiveTriggerMillis != null && task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM ->
                     "Alarm set for ${TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis)}"
                 task.dueTimeMillis != null ->

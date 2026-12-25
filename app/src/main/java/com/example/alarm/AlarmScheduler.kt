@@ -6,9 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.example.MainActivity
+import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
 import com.example.data.local.TaskEntity
 import com.example.data.local.VigilDao
+import com.example.util.NagCurveHelper
 
 object AlarmScheduler {
 
@@ -20,7 +22,7 @@ object AlarmScheduler {
     private fun preRequestCode(taskId: Long, minutesBefore: Int): Int =
         1_000_000 + (((taskId.hashCode() and 0x0000FFFF) * 37 + minutesBefore) and 0x00FFFFFF)
 
-    fun scheduleTask(context: Context, task: TaskEntity) {
+    fun scheduleTask(context: Context, task: TaskEntity, settings: AlarmSettings = AlarmSettings()) {
         cancelTask(context, task.id, task.preReminderMinutes)
         if (task.isCompleted) return
 
@@ -62,26 +64,24 @@ object AlarmScheduler {
                 }
             }
 
-            // Pick next nudge timestamp (honoring snooze or precomputed nextNagAtMillis)
+            // Pick next step on the nagging escalation curve
+            val nextStep = NagCurveHelper.nextStepForTask(task, now, settings)
             val nextNudge = when {
                 task.snoozedUntilMillis != null && task.snoozedUntilMillis > now ->
                     if (expiration != null) task.snoozedUntilMillis.coerceAtMost(expiration - 60_000L) else task.snoozedUntilMillis
+                nextStep != null -> nextStep.triggerAtMillis
                 task.nextNagAtMillis != null && task.nextNagAtMillis > now && (expiration == null || task.nextNagAtMillis < expiration) ->
                     task.nextNagAtMillis
-                else -> com.example.util.TimeFormatters.computeNextNagTriggerMillis(
-                    nowMillis = now,
-                    windowStartMillis = task.nagWindowStartMillis,
-                    expirationTimeMillis = expiration,
-                    recurrence = task.recurrence,
-                    recurrenceIntervalDays = task.recurrenceIntervalDays,
-                )
+                else -> null
             }
+            val nextMode = nextStep?.deliveryMode ?: NagCurveHelper.deliveryModeForTask(task, task.nagNextIndex)
 
             if (nextNudge != null && nextNudge > now && (expiration == null || nextNudge < expiration)) {
                 val intent = Intent(context, AlarmReceiver::class.java).apply {
                     action = VigilNotificationHelper.ACTION_FIRE_MAIN
                     putExtra(VigilNotificationHelper.EXTRA_TASK_ID, task.id)
                     putExtra(VigilNotificationHelper.EXTRA_IS_PRE_REMINDER, false)
+                    putExtra(VigilNotificationHelper.EXTRA_DELIVERY_MODE, nextMode.name)
                 }
                 val pendingIntent = PendingIntent.getBroadcast(
                     context,
@@ -94,7 +94,7 @@ object AlarmScheduler {
                     am,
                     nextNudge,
                     pendingIntent,
-                    isAlarmClock = task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM,
+                    isAlarmClock = nextMode == DeliveryMode.FULL_SCREEN_ALARM,
                 )
             }
             return
@@ -235,8 +235,8 @@ object AlarmScheduler {
         }
     }
 
-    suspend fun rescheduleAll(context: Context, dao: VigilDao) {
+    suspend fun rescheduleAll(context: Context, dao: VigilDao, settings: AlarmSettings = AlarmSettings()) {
         val tasks = dao.getScheduledActiveTasksSync()
-        tasks.forEach { scheduleTask(context, it) }
+        tasks.forEach { scheduleTask(context, it, settings) }
     }
 }
