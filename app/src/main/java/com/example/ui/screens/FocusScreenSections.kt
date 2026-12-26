@@ -86,6 +86,7 @@ internal fun FocusSessionTabContent(
     onLabelChange: (String) -> Unit,
     onDurationChange: (Int) -> Unit,
     onJumpToTab: (FocusSectionTab) -> Unit,
+    presetsSection: @Composable () -> Unit = {},
 ) {
     val durationPresets = listOf(15, 25, 45, 60, 90, 120, 180)
     val labelPresets = listOf("Deep Study", "Work Sprint", "Exam Prep", "No Social")
@@ -103,6 +104,8 @@ internal fun FocusSessionTabContent(
             FocusCompactStat(Icons.Rounded.Schedule, focusedText, "Focused", Modifier.weight(1f))
             FocusCompactStat(Icons.Rounded.LocalFireDepartment, "${focusStats.currentStreakDays}d", "Streak", Modifier.weight(1f))
         }
+
+        presetsSection()
 
         // Session Timer card
         Surface(
@@ -696,7 +699,7 @@ internal fun FocusShieldTabContent(
 }
 
 @Composable
-private fun FocusCompactStat(
+internal fun FocusCompactStat(
     icon: ImageVector,
     value: String,
     label: String,

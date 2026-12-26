@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
@@ -63,6 +64,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.FocusLimits
 import com.example.data.local.FocusMode
+import com.example.data.local.FocusPresetEntity
+import com.example.data.local.FocusSessionRecordEntity
 import com.example.data.local.FocusSessionState
 import com.example.data.local.FocusStats
 import com.example.focus.formatCountdown
@@ -78,15 +81,20 @@ internal enum class FocusSectionTab(val label: String, val icon: ImageVector) {
     APPS("Apps", Icons.Rounded.Apps),
     UNLOCK("Unlock", Icons.Rounded.Shield),
     SHIELD("Guard", Icons.Rounded.VerifiedUser),
+    STATS("Stats", Icons.Rounded.BarChart),
 }
 
 @Composable
 fun FocusScreen(
     focusSession: FocusSessionState,
     focusStats: FocusStats,
+    focusPresets: List<FocusPresetEntity> = emptyList(),
+    focusHistory: List<FocusSessionRecordEntity> = emptyList(),
     onStartFocus: (FocusSessionState) -> Unit,
     onSaveBlockedPackages: (Set<String>) -> Unit,
     onResumeActiveSession: () -> Unit,
+    onSavePreset: (FocusPresetEntity, ((Long) -> Unit)?) -> Unit = { _, _ -> },
+    onDeletePreset: (Long, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -151,10 +159,35 @@ fun FocusScreen(
     var pinScreen by remember { mutableStateOf(focusSession.pinScreen) }
     var strictGuard by remember { mutableStateOf(focusSession.strictGuard) }
 
+    var selectedPresetId by remember { mutableStateOf<Long?>(focusSession.activePresetId) }
+    var showPresetEditor by remember { mutableStateOf(false) }
+    var editingPreset by remember { mutableStateOf<FocusPresetEntity?>(null) }
+
     LaunchedEffect(focusSession.blockedPackages) {
         if (focusSession.blockedPackages.isNotEmpty() && blockedPackages.isEmpty()) {
             blockedPackages = focusSession.blockedPackages
         }
+    }
+
+    val applyPresetToEditor: (FocusPresetEntity) -> Unit = { preset ->
+        selectedPresetId = preset.id
+        sessionLabel = preset.name
+        durationMinutes = preset.durationMinutes.coerceIn(5, 240)
+        focusMode = preset.focusMode
+        blockedPackages = preset.blockedPackagesSet
+        blockSettingsDuringFocus = preset.blockSettingsDuringFocus
+        selectedChallenge = preset.challengeType
+        stepTarget = preset.stepTarget.coerceIn(FocusLimits.MIN_STEPS, FocusLimits.MAX_STEPS)
+        mathCount = preset.mathProblemCount.coerceIn(FocusLimits.MIN_MATH_PROBLEMS, FocusLimits.MAX_MATH_PROBLEMS)
+        mathDifficulty = preset.mathDifficulty
+        photoCountTarget = preset.photoCountTarget.coerceIn(1, 4)
+        photoMinBrightness = preset.photoMinBrightnessPct.coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS)
+        photoMinDetail = preset.photoMinDetailPct.coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL)
+        pledgeSentences = preset.pledgeSentenceCount.coerceIn(FocusLimits.MIN_PLEDGE_SENTENCES, FocusLimits.MAX_PLEDGE_SENTENCES)
+        customPledgeText = preset.customPledgeText
+        strictPledgeReset = preset.strictPledgeResetOnTypo
+        pinScreen = preset.pinScreen
+        strictGuard = preset.strictGuard
     }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -170,6 +203,7 @@ fun FocusScreen(
     val buildConfig: () -> FocusSessionState = {
         FocusSessionState(
             isActive = true,
+            activePresetId = selectedPresetId,
             label = sessionLabel,
             durationMinutes = durationMinutes,
             focusMode = focusMode,
@@ -190,17 +224,19 @@ fun FocusScreen(
         )
     }
 
-    val triggerStart: () -> Unit = {
+    val triggerStartWithConfig: (FocusSessionState) -> Unit = { cfg ->
         if (!accessibilityEnabled) {
             promptBeforeStart = true
             showAccessibilityDialog = true
-        } else if (focusMode == FocusMode.BLOCK_SELECTED_APPS && blockedPackages.isEmpty()) {
+        } else if (cfg.focusMode == FocusMode.BLOCK_SELECTED_APPS && cfg.blockedPackages.isEmpty()) {
             activeTab = FocusSectionTab.APPS
             showAppPicker = true
         } else {
-            onStartFocus(buildConfig())
+            onStartFocus(cfg)
         }
     }
+
+    val triggerStart: () -> Unit = { triggerStartWithConfig(buildConfig()) }
 
     Column(
         modifier = modifier.fillMaxSize(),
@@ -292,8 +328,8 @@ fun FocusScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 720.dp)
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 FocusSectionTab.entries.forEach { tab ->
                     val selected = activeTab == tab
@@ -307,24 +343,24 @@ fun FocusScreen(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(54.dp)
                             .testTag("focus_tab_${tab.name.lowercase()}"),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 2.dp),
                         ) {
                             Icon(
                                 imageVector = tab.icon,
                                 contentDescription = null,
                                 tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = tab.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
+                                style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 ),
                                 color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -463,6 +499,37 @@ fun FocusScreen(
                     onLabelChange = { sessionLabel = it },
                     onDurationChange = { durationMinutes = it },
                     onJumpToTab = { activeTab = it },
+                    presetsSection = {
+                        FocusPresetsSection(
+                            presets = focusPresets,
+                            selectedPresetId = selectedPresetId,
+                            onApplyPreset = { preset -> applyPresetToEditor(preset) },
+                            onQuickStartPreset = { preset ->
+                                applyPresetToEditor(preset)
+                                triggerStartWithConfig(preset.toSessionConfig().copy(isActive = true))
+                            },
+                            onCreateNewPreset = {
+                                editingPreset = null
+                                showPresetEditor = true
+                            },
+                            onEditPreset = { preset ->
+                                applyPresetToEditor(preset)
+                                editingPreset = preset
+                                showPresetEditor = true
+                            },
+                            onUpdateSelectedPreset = { preset ->
+                                onSavePreset(
+                                    FocusPresetEntity.fromSessionConfig(
+                                        name = sessionLabel.trim().ifBlank { preset.name },
+                                        colorHex = preset.colorHex,
+                                        state = buildConfig(),
+                                        existingId = preset.id,
+                                        createdAt = preset.createdAt,
+                                    )
+                                ) { savedId -> selectedPresetId = savedId }
+                            },
+                        )
+                    },
                 )
 
                 FocusSectionTab.APPS -> FocusAppsTabContent(
@@ -519,6 +586,12 @@ fun FocusScreen(
                     onPinScreenChange = { pinScreen = it },
                     onStrictGuardChange = { strictGuard = it },
                 )
+
+                FocusSectionTab.STATS -> FocusStatsTabContent(
+                    records = focusHistory,
+                    presets = focusPresets,
+                    onStartFocusClick = { activeTab = FocusSectionTab.SESSION },
+                )
             }
         }
     }
@@ -550,6 +623,44 @@ fun FocusScreen(
                 showAppPicker = false
             },
             onDismiss = { showAppPicker = false },
+        )
+    }
+
+    if (showPresetEditor) {
+        val currentTarget = editingPreset
+        val cfg = buildConfig()
+        FocusPresetEditorDialog(
+            initialName = currentTarget?.name ?: sessionLabel.takeIf { it.isNotBlank() && it != "Deep Focus" }.orEmpty(),
+            initialColorHex = currentTarget?.colorHex ?: 0xFF0E7C7BL,
+            currentConfig = cfg,
+            existingPreset = currentTarget,
+            onSave = { name, colorHex ->
+                val entity = FocusPresetEntity.fromSessionConfig(
+                    name = name,
+                    colorHex = colorHex,
+                    state = cfg,
+                    existingId = currentTarget?.id ?: 0L,
+                    createdAt = currentTarget?.createdAt ?: System.currentTimeMillis(),
+                )
+                onSavePreset(entity) { savedId ->
+                    selectedPresetId = savedId
+                    sessionLabel = name
+                }
+                showPresetEditor = false
+                editingPreset = null
+            },
+            onDelete = currentTarget?.let { target ->
+                {
+                    onDeletePreset(target.id, target.name)
+                    if (selectedPresetId == target.id) selectedPresetId = null
+                    showPresetEditor = false
+                    editingPreset = null
+                }
+            },
+            onDismiss = {
+                showPresetEditor = false
+                editingPreset = null
+            },
         )
     }
 }

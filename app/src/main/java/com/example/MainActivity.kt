@@ -289,6 +289,8 @@ private fun VigilRootApp(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val focusSession by viewModel.focusSession.collectAsStateWithLifecycle()
     val focusStats by viewModel.focusStats.collectAsStateWithLifecycle()
+    val focusPresets by viewModel.focusPresets.collectAsStateWithLifecycle()
+    val focusHistory by viewModel.focusHistory.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val selectedSmartList by viewModel.selectedSmartList.collectAsStateWithLifecycle()
     val selectedCustomListId by viewModel.selectedCustomListId.collectAsStateWithLifecycle()
@@ -497,12 +499,16 @@ private fun VigilRootApp(
                 AppTab.FOCUS -> FocusScreen(
                     focusSession = focusSession,
                     focusStats = focusStats,
+                    focusPresets = focusPresets,
+                    focusHistory = focusHistory,
                     onStartFocus = { config ->
                         requestNotifPerm()
                         viewModel.startFocusSession(config)
                     },
                     onSaveBlockedPackages = viewModel::saveBlockedPackages,
                     onResumeActiveSession = viewModel::resumeFocusSession,
+                    onSavePreset = viewModel::saveFocusPreset,
+                    onDeletePreset = viewModel::deleteFocusPreset,
                     modifier = mod,
                 )
                 AppTab.SETTINGS -> SettingsScreen(

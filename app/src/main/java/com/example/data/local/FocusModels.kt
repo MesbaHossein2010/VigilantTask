@@ -67,6 +67,7 @@ enum class UnlockChallengeType(
 
 data class FocusSessionState(
     val isActive: Boolean = false,
+    val activePresetId: Long? = null,
     val label: String = "Deep Focus",
     val startTimeMillis: Long = 0L,
     val endTimeMillis: Long = 0L,

@@ -107,9 +107,11 @@ sealed class AssistantAction {
     ) : AssistantAction()
 
     data class StartFocus(
-        val durationMinutes: Int,
-        val focusMode: FocusMode = FocusMode.BLOCK_SELECTED_APPS,
-        val label: String = "Deep Focus",
+        val presetId: Long? = null,
+        val presetName: String? = null,
+        val durationMinutes: Int? = null,
+        val focusMode: FocusMode? = null,
+        val label: String? = null,
         val challengeType: UnlockChallengeType? = null,
         val randomChallenge: Boolean = false,
         val challengeDifficulty: String? = null,

@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import com.example.data.local.FocusPresetEntity
+import com.example.data.local.FocusSessionRecordEntity
 import com.example.data.local.SubtaskEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskListEntity
@@ -91,6 +93,54 @@ object TaskBackupManager {
             )
         }
         root.put("subtasks", subtasksArr)
+
+        val focusPresetsArr = JSONArray()
+        dao.getFocusPresetsSync().forEach { p ->
+            focusPresetsArr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("colorHex", p.colorHex)
+                    put("durationMinutes", p.durationMinutes)
+                    put("focusModeName", p.focusModeName)
+                    put("blockedPackagesCsv", p.blockedPackagesCsv)
+                    put("blockSettingsDuringFocus", p.blockSettingsDuringFocus)
+                    put("challengeTypeName", p.challengeTypeName)
+                    put("stepTarget", p.stepTarget)
+                    put("mathProblemCount", p.mathProblemCount)
+                    put("mathDifficultyName", p.mathDifficultyName)
+                    put("photoCountTarget", p.photoCountTarget)
+                    put("photoMinBrightnessPct", p.photoMinBrightnessPct)
+                    put("photoMinDetailPct", p.photoMinDetailPct)
+                    put("pledgeSentenceCount", p.pledgeSentenceCount)
+                    put("customPledgeText", p.customPledgeText)
+                    put("strictPledgeResetOnTypo", p.strictPledgeResetOnTypo)
+                    put("pinScreen", p.pinScreen)
+                    put("strictGuard", p.strictGuard)
+                    put("createdAt", p.createdAt)
+                    put("updatedAt", p.updatedAt)
+                }
+            )
+        }
+        root.put("focusPresets", focusPresetsArr)
+
+        val focusSessionsArr = JSONArray()
+        dao.getAllFocusSessionRecordsSync().forEach { s ->
+            focusSessionsArr.put(
+                JSONObject().apply {
+                    put("presetId", s.presetId ?: JSONObject.NULL)
+                    put("label", s.label)
+                    put("durationMinutes", s.durationMinutes)
+                    put("plannedMinutes", s.plannedMinutes)
+                    put("completedNaturally", s.completedNaturally)
+                    put("focusModeName", s.focusModeName)
+                    put("challengeTypeName", s.challengeTypeName)
+                    put("startedAtMillis", s.startedAtMillis)
+                    put("endedAtMillis", s.endedAtMillis)
+                }
+            )
+        }
+        root.put("focusSessions", focusSessionsArr)
 
         return root.toString(2)
     }
@@ -192,6 +242,62 @@ object TaskBackupManager {
         }
         if (subsToInsert.isNotEmpty()) {
             dao.insertSubtasks(subsToInsert)
+        }
+
+        val presetIdMap = mutableMapOf<Long, Long>()
+        val focusPresetsArr = root.optJSONArray("focusPresets")
+        if (focusPresetsArr != null) {
+            for (i in 0 until focusPresetsArr.length()) {
+                val obj = focusPresetsArr.getJSONObject(i)
+                val oldId = obj.optLong("id", -1L)
+                val newId = dao.insertFocusPreset(
+                    FocusPresetEntity(
+                        name = obj.optString("name", "Focus Preset").take(40),
+                        colorHex = obj.optLong("colorHex", 0xFF0E7C7BL),
+                        durationMinutes = obj.optInt("durationMinutes", 45).coerceIn(5, 240),
+                        focusModeName = obj.optString("focusModeName", "BLOCK_SELECTED_APPS"),
+                        blockedPackagesCsv = obj.optString("blockedPackagesCsv", ""),
+                        blockSettingsDuringFocus = obj.optBoolean("blockSettingsDuringFocus", true),
+                        challengeTypeName = obj.optString("challengeTypeName", "WALK_STEPS"),
+                        stepTarget = obj.optInt("stepTarget", 150),
+                        mathProblemCount = obj.optInt("mathProblemCount", 6),
+                        mathDifficultyName = obj.optString("mathDifficultyName", "HARD"),
+                        photoCountTarget = obj.optInt("photoCountTarget", 2),
+                        photoMinBrightnessPct = obj.optInt("photoMinBrightnessPct", 50),
+                        photoMinDetailPct = obj.optInt("photoMinDetailPct", 20),
+                        pledgeSentenceCount = obj.optInt("pledgeSentenceCount", 3),
+                        customPledgeText = obj.optString("customPledgeText", ""),
+                        strictPledgeResetOnTypo = obj.optBoolean("strictPledgeResetOnTypo", true),
+                        pinScreen = obj.optBoolean("pinScreen", true),
+                        strictGuard = obj.optBoolean("strictGuard", true),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                    )
+                )
+                if (oldId > 0L) presetIdMap[oldId] = newId
+            }
+        }
+
+        val focusSessionsArr = root.optJSONArray("focusSessions")
+        if (focusSessionsArr != null) {
+            for (i in 0 until focusSessionsArr.length()) {
+                val obj = focusSessionsArr.getJSONObject(i)
+                val oldPresetId = if (obj.isNull("presetId")) null else obj.optLong("presetId")
+                val mappedPresetId = oldPresetId?.let { presetIdMap[it] }
+                dao.insertFocusSessionRecord(
+                    FocusSessionRecordEntity(
+                        presetId = mappedPresetId,
+                        label = obj.optString("label", "Deep Focus"),
+                        durationMinutes = obj.optInt("durationMinutes", 1).coerceAtLeast(1),
+                        plannedMinutes = obj.optInt("plannedMinutes", 1).coerceAtLeast(1),
+                        completedNaturally = obj.optBoolean("completedNaturally", true),
+                        focusModeName = obj.optString("focusModeName", "BLOCK_SELECTED_APPS"),
+                        challengeTypeName = obj.optString("challengeTypeName", "WALK_STEPS"),
+                        startedAtMillis = obj.optLong("startedAtMillis", System.currentTimeMillis()),
+                        endedAtMillis = obj.optLong("endedAtMillis", System.currentTimeMillis()),
+                    )
+                )
+            }
         }
 
         tasksArr.length()

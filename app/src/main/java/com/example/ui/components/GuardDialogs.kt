@@ -32,13 +32,16 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Deselect
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -258,6 +261,61 @@ fun BlockedAppsPickerSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            val filteredPackages = remember(filtered) { filtered.map { it.packageName }.toSet() }
+            val allFilteredSelected = filteredPackages.isNotEmpty() && filteredPackages.all { it in selected }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalButton(
+                    enabled = filteredPackages.isNotEmpty(),
+                    onClick = {
+                        selected = if (allFilteredSelected) {
+                            selected - filteredPackages
+                        } else {
+                            selected + filteredPackages
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("blocked_apps_select_all"),
+                ) {
+                    Icon(
+                        imageVector = if (allFilteredSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (allFilteredSelected) {
+                            if (search.isBlank()) "Deselect All" else "Deselect Shown"
+                        } else {
+                            if (search.isBlank()) "Select All (${filteredPackages.size})" else "Select Shown (${filteredPackages.size})"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (selected.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { selected = emptySet() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("blocked_apps_clear"),
+                    ) {
+                        Text("Clear", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -320,14 +378,6 @@ fun BlockedAppsPickerSheet(
                     label = { Text("Quick Select Distractions") },
                     modifier = Modifier.testTag("blocked_apps_select_social"),
                 )
-                if (selected.isNotEmpty()) {
-                    FilterChip(
-                        selected = false,
-                        onClick = { selected = emptySet() },
-                        label = { Text("Clear") },
-                        modifier = Modifier.testTag("blocked_apps_clear"),
-                    )
-                }
             }
 
             if (aiStatusMessage != null) {
@@ -431,11 +481,11 @@ private fun AppPickerGridCard(
         color = if (checked) {
             MaterialTheme.colorScheme.secondaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f)
         },
         border = BorderStroke(
             if (checked) 1.5.dp else 1.dp,
-            if (checked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+            if (checked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
         ),
         modifier = Modifier
             .fillMaxWidth()

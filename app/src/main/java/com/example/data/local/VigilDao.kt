@@ -120,4 +120,36 @@ interface VigilDao {
 
     @Query("DELETE FROM task_lists")
     suspend fun clearAllLists()
+
+    // Focus Presets
+    @Query("SELECT * FROM focus_presets ORDER BY updatedAt DESC, id DESC")
+    fun observeFocusPresets(): Flow<List<FocusPresetEntity>>
+
+    @Query("SELECT * FROM focus_presets ORDER BY updatedAt DESC, id DESC")
+    suspend fun getFocusPresetsSync(): List<FocusPresetEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFocusPreset(preset: FocusPresetEntity): Long
+
+    @Query("DELETE FROM focus_presets WHERE id = :presetId")
+    suspend fun deleteFocusPresetById(presetId: Long)
+
+    // Focus Session History
+    @Query("SELECT * FROM focus_sessions WHERE startedAtMillis >= :sinceMillis ORDER BY startedAtMillis DESC")
+    fun observeFocusSessionRecordsSince(sinceMillis: Long): Flow<List<FocusSessionRecordEntity>>
+
+    @Query("SELECT * FROM focus_sessions ORDER BY startedAtMillis DESC")
+    fun observeAllFocusSessionRecords(): Flow<List<FocusSessionRecordEntity>>
+
+    @Query("SELECT * FROM focus_sessions WHERE startedAtMillis >= :sinceMillis ORDER BY startedAtMillis DESC")
+    suspend fun getFocusSessionRecordsSince(sinceMillis: Long): List<FocusSessionRecordEntity>
+
+    @Query("SELECT * FROM focus_sessions ORDER BY startedAtMillis DESC")
+    suspend fun getAllFocusSessionRecordsSync(): List<FocusSessionRecordEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFocusSessionRecord(record: FocusSessionRecordEntity): Long
+
+    @Query("DELETE FROM focus_sessions")
+    suspend fun clearFocusSessionRecords()
 }

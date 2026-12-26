@@ -120,3 +120,110 @@ data class TaskWithDetails(
     )
     val subtasks: List<SubtaskEntity> = emptyList(),
 )
+
+@Entity(tableName = "focus_presets")
+data class FocusPresetEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val colorHex: Long = 0xFF0E7C7BL,
+    val durationMinutes: Int = 45,
+    val focusModeName: String = FocusMode.BLOCK_SELECTED_APPS.name,
+    val blockedPackagesCsv: String = "",
+    val blockSettingsDuringFocus: Boolean = true,
+    val challengeTypeName: String = UnlockChallengeType.WALK_STEPS.name,
+    val stepTarget: Int = 150,
+    val mathProblemCount: Int = 6,
+    val mathDifficultyName: String = MathDifficulty.HARD.name,
+    val photoCountTarget: Int = 2,
+    val photoMinBrightnessPct: Int = 50,
+    val photoMinDetailPct: Int = 20,
+    val pledgeSentenceCount: Int = 3,
+    val customPledgeText: String = "",
+    val strictPledgeResetOnTypo: Boolean = true,
+    val pinScreen: Boolean = true,
+    val strictGuard: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    val focusMode: FocusMode get() = FocusMode.fromName(focusModeName)
+    val challengeType: UnlockChallengeType get() = UnlockChallengeType.fromName(challengeTypeName)
+    val mathDifficulty: MathDifficulty get() = MathDifficulty.fromName(mathDifficultyName)
+    val blockedPackagesSet: Set<String>
+        get() = blockedPackagesCsv
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+    fun toSessionConfig(): FocusSessionState = FocusSessionState(
+        isActive = false,
+        activePresetId = id,
+        label = name,
+        durationMinutes = durationMinutes.coerceIn(5, 240),
+        focusMode = focusMode,
+        blockedPackages = blockedPackagesSet,
+        blockSettingsDuringFocus = blockSettingsDuringFocus,
+        challengeType = challengeType,
+        stepTarget = stepTarget.coerceIn(FocusLimits.MIN_STEPS, FocusLimits.MAX_STEPS),
+        mathProblemCount = mathProblemCount.coerceIn(FocusLimits.MIN_MATH_PROBLEMS, FocusLimits.MAX_MATH_PROBLEMS),
+        mathDifficulty = mathDifficulty,
+        photoCountTarget = photoCountTarget.coerceIn(1, 4),
+        photoMinBrightnessPct = photoMinBrightnessPct.coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS),
+        photoMinDetailPct = photoMinDetailPct.coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL),
+        pledgeSentenceCount = pledgeSentenceCount.coerceIn(FocusLimits.MIN_PLEDGE_SENTENCES, FocusLimits.MAX_PLEDGE_SENTENCES),
+        customPledgeText = customPledgeText,
+        strictPledgeResetOnTypo = strictPledgeResetOnTypo,
+        pinScreen = pinScreen,
+        strictGuard = strictGuard,
+    )
+
+    companion object {
+        fun fromSessionConfig(
+            name: String,
+            colorHex: Long,
+            state: FocusSessionState,
+            existingId: Long = 0L,
+            createdAt: Long = System.currentTimeMillis(),
+        ): FocusPresetEntity = FocusPresetEntity(
+            id = existingId,
+            name = name.trim().take(40),
+            colorHex = colorHex,
+            durationMinutes = state.durationMinutes.coerceIn(5, 240),
+            focusModeName = state.focusMode.name,
+            blockedPackagesCsv = state.blockedPackages.sorted().joinToString(","),
+            blockSettingsDuringFocus = state.blockSettingsDuringFocus,
+            challengeTypeName = state.challengeType.name,
+            stepTarget = state.stepTarget.coerceIn(FocusLimits.MIN_STEPS, FocusLimits.MAX_STEPS),
+            mathProblemCount = state.mathProblemCount.coerceIn(FocusLimits.MIN_MATH_PROBLEMS, FocusLimits.MAX_MATH_PROBLEMS),
+            mathDifficultyName = state.mathDifficulty.name,
+            photoCountTarget = state.photoCountTarget.coerceIn(1, 4),
+            photoMinBrightnessPct = state.photoMinBrightnessPct.coerceIn(FocusLimits.MIN_PHOTO_BRIGHTNESS, FocusLimits.MAX_PHOTO_BRIGHTNESS),
+            photoMinDetailPct = state.photoMinDetailPct.coerceIn(FocusLimits.MIN_PHOTO_DETAIL, FocusLimits.MAX_PHOTO_DETAIL),
+            pledgeSentenceCount = state.pledgeSentenceCount.coerceIn(FocusLimits.MIN_PLEDGE_SENTENCES, FocusLimits.MAX_PLEDGE_SENTENCES),
+            customPledgeText = state.customPledgeText,
+            strictPledgeResetOnTypo = state.strictPledgeResetOnTypo,
+            pinScreen = state.pinScreen,
+            strictGuard = state.strictGuard,
+            createdAt = createdAt,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+}
+
+@Entity(
+    tableName = "focus_sessions",
+    indices = [Index("startedAtMillis"), Index("presetId")],
+)
+data class FocusSessionRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val presetId: Long? = null,
+    val label: String,
+    val durationMinutes: Int,
+    val plannedMinutes: Int,
+    val completedNaturally: Boolean,
+    val focusModeName: String = FocusMode.BLOCK_SELECTED_APPS.name,
+    val challengeTypeName: String = UnlockChallengeType.WALK_STEPS.name,
+    val startedAtMillis: Long,
+    val endedAtMillis: Long,
+)
+

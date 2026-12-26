@@ -237,6 +237,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 val tasks = repository.allTasksWithDetails.first()
                 val lists = repository.allLists.first()
                 val settings = settingsRepo.getSettings()
+                val focusPresets = app.dao.getFocusPresetsSync()
+                val since60d = System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L
+                val focusHistory = app.dao.getFocusSessionRecordsSince(since60d)
                 val turn = engine.runTurn(
                     userPrompt = transcript,
                     imageUri = null,
@@ -244,6 +247,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     tasks = tasks,
                     lists = lists,
                     settings = settings,
+                    focusPresets = focusPresets,
+                    focusHistory = focusHistory,
                 )
 
                 val applied = mutableListOf<AppliedActionBadge>()
@@ -384,6 +389,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 val tasks = repository.allTasksWithDetails.first()
                 val lists = repository.allLists.first()
                 val settings = settingsRepo.getSettings()
+                val focusPresets = app.dao.getFocusPresetsSync()
+                val since60d = System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L
+                val focusHistory = app.dao.getFocusSessionRecordsSince(since60d)
 
                 val turn = engine.runTurn(
                     userPrompt = prompt,
@@ -392,6 +400,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     tasks = tasks,
                     lists = lists,
                     settings = settings,
+                    focusPresets = focusPresets,
+                    focusHistory = focusHistory,
                     onProgressText = { hint -> _statusHint.value = hint },
                 )
 
@@ -810,7 +820,23 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 is AssistantAction.UpdateSetting -> applySetting(action.settingKey, action.settingValue)
 
                 is AssistantAction.StartFocus -> {
-                    val current = focusRepo.sessionFlow.first()
+                    val savedPresets = app.dao.getFocusPresetsSync()
+                    val matchedPreset = when {
+                        action.presetId != null -> savedPresets.firstOrNull { it.id == action.presetId }
+                        !action.presetName.isNullOrBlank() -> {
+                            val needle = action.presetName.trim()
+                            savedPresets.firstOrNull { it.name.equals(needle, ignoreCase = true) }
+                                ?: savedPresets.firstOrNull {
+                                    it.name.contains(needle, ignoreCase = true) ||
+                                        needle.contains(it.name, ignoreCase = true)
+                                }
+                        }
+                        !action.label.isNullOrBlank() -> savedPresets.firstOrNull {
+                            it.name.equals(action.label.trim(), ignoreCase = true)
+                        }
+                        else -> null
+                    }
+                    val current = matchedPreset?.toSessionConfig() ?: focusRepo.sessionFlow.first()
                     val pickedRandom = action.randomChallenge ||
                         (action.challengeType == null && action.challengeDifficulty != null)
                     val resolvedType = when {
@@ -877,10 +903,15 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
 
+                    val resolvedDuration = action.durationMinutes ?: matchedPreset?.durationMinutes ?: 25
+                    val resolvedMode = action.focusMode ?: matchedPreset?.focusMode ?: com.example.data.local.FocusMode.BLOCK_SELECTED_APPS
+                    val resolvedLabel = action.label ?: matchedPreset?.name ?: "Deep Focus"
+
                     val config = current.copy(
-                        durationMinutes = action.durationMinutes,
-                        focusMode = action.focusMode,
-                        label = action.label,
+                        activePresetId = matchedPreset?.id,
+                        durationMinutes = resolvedDuration,
+                        focusMode = resolvedMode,
+                        label = resolvedLabel,
                         challengeType = resolvedType,
                         stepTarget = steps.coerceIn(100, 1500),
                         mathProblemCount = mathCount.coerceIn(5, 25),
@@ -900,9 +931,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         com.example.data.local.UnlockChallengeType.MATH_GAUNTLET -> "${session.mathProblemCount} ${session.mathDifficulty.label} math"
                         com.example.data.local.UnlockChallengeType.TYPING_PLEDGE -> "${session.pledgeSentenceCount}-sentence pledge"
                     }
-                    val prefix = if (pickedRandom) "Random: " else ""
+                    val prefix = when {
+                        matchedPreset != null -> "Preset: "
+                        pickedRandom -> "Random: "
+                        else -> ""
+                    }
                     AppliedActionBadge(
-                        label = "Started Focus (${action.durationMinutes}m · ${session.label} · $prefix$challengeLabel)",
+                        label = "Started $prefix${session.label} (${resolvedDuration}m · $challengeLabel)",
                         succeeded = true,
                     )
                 }

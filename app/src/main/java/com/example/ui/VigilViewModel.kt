@@ -8,6 +8,8 @@ import com.example.alarm.AlarmRingingService
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
+import com.example.data.local.FocusPresetEntity
+import com.example.data.local.FocusSessionRecordEntity
 import com.example.data.local.FocusSessionState
 import com.example.data.local.FocusStats
 import com.example.data.local.SmartList
@@ -63,6 +65,12 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
 
     val focusStats: StateFlow<FocusStats> = focusRepo.statsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FocusStats())
+
+    val focusPresets: StateFlow<List<FocusPresetEntity>> = app.dao.observeFocusPresets()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val focusHistory: StateFlow<List<FocusSessionRecordEntity>> = app.dao.observeAllFocusSessionRecords()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedTab = MutableStateFlow(AppTab.TASKS)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
@@ -337,6 +345,21 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resumeFocusSession() {
         app.startActivity(FocusLockActivity.createIntent(app))
+    }
+
+    fun saveFocusPreset(preset: FocusPresetEntity, onSaved: ((Long) -> Unit)? = null) {
+        viewModelScope.launch {
+            val savedId = app.dao.insertFocusPreset(preset.copy(updatedAt = System.currentTimeMillis()))
+            onSaved?.invoke(savedId)
+            _messages.emit(SnackbarMessage.Info("Preset \"${preset.name}\" saved"))
+        }
+    }
+
+    fun deleteFocusPreset(presetId: Long, name: String) {
+        viewModelScope.launch {
+            app.dao.deleteFocusPresetById(presetId)
+            _messages.emit(SnackbarMessage.Info("Deleted preset \"$name\""))
+        }
     }
 
     suspend fun exportBackup(): String = repository.exportBackupJson()

@@ -11,8 +11,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 @Database(
-    entities = [TaskListEntity::class, TaskEntity::class, SubtaskEntity::class],
-    version = 8,
+    entities = [
+        TaskListEntity::class,
+        TaskEntity::class,
+        SubtaskEntity::class,
+        FocusPresetEntity::class,
+        FocusSessionRecordEntity::class,
+    ],
+    version = 9,
     exportSchema = false,
 )
 abstract class VigilDatabase : RoomDatabase() {
@@ -140,6 +146,56 @@ abstract class VigilDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS focus_presets (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        colorHex INTEGER NOT NULL,
+                        durationMinutes INTEGER NOT NULL,
+                        focusModeName TEXT NOT NULL,
+                        blockedPackagesCsv TEXT NOT NULL,
+                        blockSettingsDuringFocus INTEGER NOT NULL,
+                        challengeTypeName TEXT NOT NULL,
+                        stepTarget INTEGER NOT NULL,
+                        mathProblemCount INTEGER NOT NULL,
+                        mathDifficultyName TEXT NOT NULL,
+                        photoCountTarget INTEGER NOT NULL,
+                        photoMinBrightnessPct INTEGER NOT NULL,
+                        photoMinDetailPct INTEGER NOT NULL,
+                        pledgeSentenceCount INTEGER NOT NULL,
+                        customPledgeText TEXT NOT NULL,
+                        strictPledgeResetOnTypo INTEGER NOT NULL,
+                        pinScreen INTEGER NOT NULL,
+                        strictGuard INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS focus_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        presetId INTEGER,
+                        label TEXT NOT NULL,
+                        durationMinutes INTEGER NOT NULL,
+                        plannedMinutes INTEGER NOT NULL,
+                        completedNaturally INTEGER NOT NULL,
+                        focusModeName TEXT NOT NULL,
+                        challengeTypeName TEXT NOT NULL,
+                        startedAtMillis INTEGER NOT NULL,
+                        endedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_focus_sessions_startedAtMillis ON focus_sessions(startedAtMillis)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_focus_sessions_presetId ON focus_sessions(presetId)")
+            }
+        }
+
         fun getInstance(context: Context): VigilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -155,6 +211,7 @@ abstract class VigilDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
+                        MIGRATION_8_9,
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {

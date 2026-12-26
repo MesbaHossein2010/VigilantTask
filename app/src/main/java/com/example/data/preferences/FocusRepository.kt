@@ -10,8 +10,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.VigilApplication
 import com.example.data.local.FocusLimits
 import com.example.data.local.FocusMode
+import com.example.data.local.FocusSessionRecordEntity
 import com.example.data.local.FocusSessionState
 import com.example.data.local.FocusStats
 import com.example.data.local.MathDifficulty
@@ -30,6 +32,7 @@ class FocusRepository(private val context: Context) {
 
     private object Keys {
         val IS_ACTIVE = booleanPreferencesKey("focus_active")
+        val ACTIVE_PRESET_ID = longPreferencesKey("focus_active_preset_id")
         val LABEL = stringPreferencesKey("focus_label")
         val START_MS = longPreferencesKey("focus_start_ms")
         val END_MS = longPreferencesKey("focus_end_ms")
@@ -62,6 +65,7 @@ class FocusRepository(private val context: Context) {
     val sessionFlow: Flow<FocusSessionState> = context.focusDataStore.data.map { p ->
         FocusSessionState(
             isActive = p[Keys.IS_ACTIVE] ?: false,
+            activePresetId = p[Keys.ACTIVE_PRESET_ID]?.takeIf { it > 0L },
             label = p[Keys.LABEL] ?: "Deep Focus",
             startTimeMillis = p[Keys.START_MS] ?: 0L,
             endTimeMillis = p[Keys.END_MS] ?: 0L,
@@ -126,6 +130,8 @@ class FocusRepository(private val context: Context) {
         )
         context.focusDataStore.edit { p ->
             p[Keys.IS_ACTIVE] = true
+            val pid = state.activePresetId
+            if (pid != null && pid > 0L) p[Keys.ACTIVE_PRESET_ID] = pid else p.remove(Keys.ACTIVE_PRESET_ID)
             p[Keys.LABEL] = state.label
             p[Keys.START_MS] = state.startTimeMillis
             p[Keys.END_MS] = state.endTimeMillis
@@ -160,8 +166,13 @@ class FocusRepository(private val context: Context) {
         val todayKey = dayFmt.format(Date())
         val yesterdayKey = dayFmt.format(Date(System.currentTimeMillis() - 86_400_000L))
 
+        val now = System.currentTimeMillis()
+        val elapsedMin = (((now - current.startTimeMillis) / 60_000L).toInt()).coerceAtLeast(0)
+        val recordedMinutes = if (completedNaturally) current.durationMinutes else elapsedMin
+
         context.focusDataStore.edit { p ->
             p[Keys.IS_ACTIVE] = false
+            p.remove(Keys.ACTIVE_PRESET_ID)
             if (completedNaturally) {
                 p[Keys.COMPLETED_SESSIONS] = (p[Keys.COMPLETED_SESSIONS] ?: 0) + 1
                 p[Keys.TOTAL_MINUTES] = (p[Keys.TOTAL_MINUTES] ?: 0) + current.durationMinutes
@@ -175,12 +186,29 @@ class FocusRepository(private val context: Context) {
                 p[Keys.STREAK_DAYS] = newStreak
                 p[Keys.LAST_DAY_KEY] = todayKey
             } else {
-                val elapsedMin = (((System.currentTimeMillis() - current.startTimeMillis) / 60_000L).toInt())
-                    .coerceAtLeast(0)
                 if (elapsedMin > 0) {
                     p[Keys.TOTAL_MINUTES] = (p[Keys.TOTAL_MINUTES] ?: 0) + elapsedMin
                 }
                 p[Keys.EARLY_EXITS] = (p[Keys.EARLY_EXITS] ?: 0) + 1
+            }
+        }
+
+        if (completedNaturally || recordedMinutes > 0) {
+            runCatching {
+                val app = context.applicationContext as? VigilApplication ?: return@runCatching
+                app.dao.insertFocusSessionRecord(
+                    FocusSessionRecordEntity(
+                        presetId = current.activePresetId,
+                        label = current.label.trim().ifBlank { "Deep Focus" },
+                        durationMinutes = recordedMinutes.coerceAtLeast(1),
+                        plannedMinutes = current.durationMinutes,
+                        completedNaturally = completedNaturally,
+                        focusModeName = current.focusMode.name,
+                        challengeTypeName = current.challengeType.name,
+                        startedAtMillis = current.startTimeMillis.takeIf { it > 0L } ?: now,
+                        endedAtMillis = now,
+                    )
+                )
             }
         }
     }
