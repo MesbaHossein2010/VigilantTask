@@ -100,6 +100,9 @@ class FocusLockActivity : ComponentActivity() {
     private var currentSession = FocusSessionState()
     private val blockedAppLabelState = mutableStateOf<String?>(null)
     private val openAllowedAppsSignal = mutableStateOf(false)
+    private val forcedCompleteState = mutableStateOf(false)
+    private val completeLabelState = mutableStateOf("")
+    private val completeMinutesState = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,7 +117,18 @@ class FocusLockActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
-                    completedShown || userUnlocked || !currentSession.isActive -> finish()
+                    completedShown || userUnlocked || !currentSession.isActive -> {
+                        val shouldClear = completedShown || forcedCompleteState.value
+                        forcedCompleteState.value = false
+                        if (shouldClear) {
+                            lifecycleScope.launch {
+                                app.focusRepository.clearLastNaturalComplete()
+                                finish()
+                            }
+                        } else {
+                            finish()
+                        }
+                    }
                     currentSession.focusMode == FocusMode.BLOCK_SELECTED_APPS -> {
                         val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                             addCategory(Intent.CATEGORY_HOME)
@@ -127,9 +141,7 @@ class FocusLockActivity : ComponentActivity() {
             }
         })
 
-        val showCompleteExtra = intent.getBooleanExtra(EXTRA_SHOW_COMPLETE, false)
-        val completeLabelExtra = intent.getStringExtra(EXTRA_COMPLETE_LABEL)
-        val completeMinutesExtra = intent.getIntExtra(EXTRA_COMPLETE_MINUTES, 0)
+        consumeCompletionExtras(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_ALLOWED_APPS, false)) {
             openAllowedAppsSignal.value = true
             intent.removeExtra(EXTRA_OPEN_ALLOWED_APPS)
@@ -145,13 +157,32 @@ class FocusLockActivity : ComponentActivity() {
             val focusStats by app.focusRepository.statsFlow.collectAsStateWithLifecycle(
                 initialValue = FocusStats()
             )
-            var activeForcedComplete by remember { mutableStateOf(showCompleteExtra) }
+            val lastNaturalComplete by app.focusRepository.lastNaturalCompleteFlow.collectAsStateWithLifecycle(
+                initialValue = null
+            )
+            val activeForcedComplete by forcedCompleteState
+            val completeLabelExtra by completeLabelState
+            val completeMinutesExtra by completeMinutesState
             val darkTheme = when (settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
             val blockedAppLabel by blockedAppLabelState
+
+            // If FocusEndReceiver finished this session in the background within the last hour,
+            // surface the celebration screen instead of a plain "No Active Focus Session" state.
+            LaunchedEffect(session.isActive, lastNaturalComplete, userUnlocked) {
+                val recent = lastNaturalComplete
+                if (!session.isActive && !userUnlocked && !activeForcedComplete && recent != null) {
+                    val ageMs = System.currentTimeMillis() - recent.completedAtMillis
+                    if (ageMs in 0L..3_600_000L) {
+                        completeLabelState.value = recent.label
+                        completeMinutesState.value = recent.durationMinutes
+                        forcedCompleteState.value = true
+                    }
+                }
+            }
 
             LaunchedEffect(session) {
                 currentSession = session
@@ -187,7 +218,7 @@ class FocusLockActivity : ComponentActivity() {
                     stats = focusStats,
                     blockedAppBanner = blockedAppLabel,
                     forcedComplete = activeForcedComplete,
-                    forcedCompleteLabel = completeLabelExtra ?: session.label,
+                    forcedCompleteLabel = completeLabelExtra.ifBlank { session.label },
                     forcedCompleteMinutes = completeMinutesExtra.takeIf { it > 0 } ?: session.durationMinutes,
                     accessibilityActive = VigilGuardBridge.isAccessibilityServiceEnabled(this@FocusLockActivity),
                     openAllowedAppsInitially = openAllowedAppsSignal.value,
@@ -195,6 +226,11 @@ class FocusLockActivity : ComponentActivity() {
                     onTimerFinishedNaturally = {
                         if (!completedShown) {
                             completedShown = true
+                            val doneLabel = session.label
+                            val doneMinutes = session.durationMinutes
+                            completeLabelState.value = doneLabel
+                            completeMinutesState.value = doneMinutes
+                            forcedCompleteState.value = true
                             releaseLockTaskSafely()
                             VigilGuardBridge.clearFocusSession(this@FocusLockActivity)
                             com.example.guard.VigilGuardAccessibilityService.onFocusSessionStopped()
@@ -205,19 +241,19 @@ class FocusLockActivity : ComponentActivity() {
                                 FocusNotificationHelper.cancelFocusNotifications(this@FocusLockActivity)
                                 FocusNotificationHelper.postFocusCompleteNotification(
                                     this@FocusLockActivity,
-                                    session.label,
-                                    session.durationMinutes,
+                                    doneLabel,
+                                    doneMinutes,
                                 )
                             }
                         }
                     },
                     onRestartFocus = { minutes ->
                         val safeMinutes = minutes.coerceIn(1, 480)
-                        val labelToKeep = completeLabelExtra?.takeIf { activeForcedComplete && it.isNotBlank() }
+                        val labelToKeep = completeLabelExtra.takeIf { activeForcedComplete && it.isNotBlank() }
                             ?: currentSession.label
                         completedShown = false
                         userUnlocked = false
-                        activeForcedComplete = false
+                        forcedCompleteState.value = false
                         lifecycleScope.launch {
                             FocusNotificationHelper.cancelAllFocusNotifications(this@FocusLockActivity)
                             val started = app.focusRepository.startSession(
@@ -265,9 +301,13 @@ class FocusLockActivity : ComponentActivity() {
                     },
                     onCloseAfterComplete = {
                         userUnlocked = true
+                        forcedCompleteState.value = false
                         releaseLockTaskSafely()
                         FocusNotificationHelper.cancelAllFocusNotifications(this@FocusLockActivity)
-                        finish()
+                        lifecycleScope.launch {
+                            app.focusRepository.clearLastNaturalComplete()
+                            finish()
+                        }
                     },
                     onLaunchAllowedApp = { pkg ->
                         if (currentSession.blockedPackages.contains(pkg)) return@FocusLockScreen
@@ -311,9 +351,20 @@ class FocusLockActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeBlockedAttemptExtra(intent)
+        consumeCompletionExtras(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_ALLOWED_APPS, false)) {
             openAllowedAppsSignal.value = true
             intent.removeExtra(EXTRA_OPEN_ALLOWED_APPS)
+        }
+    }
+
+    private fun consumeCompletionExtras(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_SHOW_COMPLETE, false) == true) {
+            completeLabelState.value = intent.getStringExtra(EXTRA_COMPLETE_LABEL).orEmpty()
+            completeMinutesState.value = intent.getIntExtra(EXTRA_COMPLETE_MINUTES, 0)
+            forcedCompleteState.value = true
+            completedShown = true
+            intent.removeExtra(EXTRA_SHOW_COMPLETE)
         }
     }
 
@@ -1026,7 +1077,16 @@ private fun FocusCompleteCelebrationView(
             }
         }
 
-        Spacer(modifier = Modifier.height(26.dp))
+        Spacer(modifier = Modifier.height(22.dp))
+
+        Text(
+            text = "Need more time?",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Primary quick extension action (keeps exact same settings)
         Button(

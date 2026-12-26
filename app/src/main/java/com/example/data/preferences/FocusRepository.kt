@@ -28,6 +28,12 @@ import java.util.Locale
 
 private val Context.focusDataStore: DataStore<Preferences> by preferencesDataStore(name = "vigil_focus")
 
+data class LastNaturalComplete(
+    val label: String,
+    val durationMinutes: Int,
+    val completedAtMillis: Long,
+)
+
 class FocusRepository(private val context: Context) {
 
     private object Keys {
@@ -60,6 +66,10 @@ class FocusRepository(private val context: Context) {
         val STREAK_DAYS = intPreferencesKey("stats_streak_days")
         val LAST_DAY_KEY = stringPreferencesKey("stats_last_day_key")
         val EARLY_EXITS = intPreferencesKey("stats_early_exits")
+
+        val LAST_COMPLETE_MS = longPreferencesKey("last_natural_complete_ms")
+        val LAST_COMPLETE_LABEL = stringPreferencesKey("last_natural_complete_label")
+        val LAST_COMPLETE_MINUTES = intPreferencesKey("last_natural_complete_minutes")
     }
 
     val sessionFlow: Flow<FocusSessionState> = context.focusDataStore.data.map { p ->
@@ -98,6 +108,24 @@ class FocusRepository(private val context: Context) {
         )
     }
 
+    val lastNaturalCompleteFlow: Flow<LastNaturalComplete?> = context.focusDataStore.data.map { p ->
+        val ts = p[Keys.LAST_COMPLETE_MS] ?: 0L
+        if (ts <= 0L) null
+        else LastNaturalComplete(
+            label = p[Keys.LAST_COMPLETE_LABEL] ?: "Deep Focus",
+            durationMinutes = (p[Keys.LAST_COMPLETE_MINUTES] ?: 1).coerceAtLeast(1),
+            completedAtMillis = ts,
+        )
+    }
+
+    suspend fun clearLastNaturalComplete() {
+        context.focusDataStore.edit { p ->
+            p.remove(Keys.LAST_COMPLETE_MS)
+            p.remove(Keys.LAST_COMPLETE_LABEL)
+            p.remove(Keys.LAST_COMPLETE_MINUTES)
+        }
+    }
+
     suspend fun getSession(): FocusSessionState = sessionFlow.first()
 
     suspend fun saveBlockedPackages(packages: Set<String>) {
@@ -130,6 +158,9 @@ class FocusRepository(private val context: Context) {
         )
         context.focusDataStore.edit { p ->
             p[Keys.IS_ACTIVE] = true
+            p.remove(Keys.LAST_COMPLETE_MS)
+            p.remove(Keys.LAST_COMPLETE_LABEL)
+            p.remove(Keys.LAST_COMPLETE_MINUTES)
             val pid = state.activePresetId
             if (pid != null && pid > 0L) p[Keys.ACTIVE_PRESET_ID] = pid else p.remove(Keys.ACTIVE_PRESET_ID)
             p[Keys.LABEL] = state.label
@@ -176,6 +207,9 @@ class FocusRepository(private val context: Context) {
             if (completedNaturally) {
                 p[Keys.COMPLETED_SESSIONS] = (p[Keys.COMPLETED_SESSIONS] ?: 0) + 1
                 p[Keys.TOTAL_MINUTES] = (p[Keys.TOTAL_MINUTES] ?: 0) + current.durationMinutes
+                p[Keys.LAST_COMPLETE_MS] = now
+                p[Keys.LAST_COMPLETE_LABEL] = current.label.trim().ifBlank { "Deep Focus" }
+                p[Keys.LAST_COMPLETE_MINUTES] = current.durationMinutes.coerceAtLeast(1)
                 val lastDay = p[Keys.LAST_DAY_KEY] ?: ""
                 val prevStreak = p[Keys.STREAK_DAYS] ?: 0
                 val newStreak = when (lastDay) {
@@ -186,6 +220,9 @@ class FocusRepository(private val context: Context) {
                 p[Keys.STREAK_DAYS] = newStreak
                 p[Keys.LAST_DAY_KEY] = todayKey
             } else {
+                p.remove(Keys.LAST_COMPLETE_MS)
+                p.remove(Keys.LAST_COMPLETE_LABEL)
+                p.remove(Keys.LAST_COMPLETE_MINUTES)
                 if (elapsedMin > 0) {
                     p[Keys.TOTAL_MINUTES] = (p[Keys.TOTAL_MINUTES] ?: 0) + elapsedMin
                 }

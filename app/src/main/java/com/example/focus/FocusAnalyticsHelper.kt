@@ -73,25 +73,23 @@ object FocusAnalyticsHelper {
         val filtered = records
             .filter { it.startedAtMillis >= since }
             .sortedByDescending { it.startedAtMillis }
-        val presetById = presets.associateBy { it.id }
+        val presetColorByName = presets.associate { it.name.trim().lowercase(Locale.US) to it.colorHex }
 
         val grouped = filtered.groupBy { rec ->
-            if (rec.presetId != null && presetById.containsKey(rec.presetId)) {
-                "preset_${rec.presetId}"
-            } else {
-                "label_${rec.label.trim().lowercase(Locale.US).ifBlank { "deep focus" }}"
-            }
+            rec.label.trim().lowercase(Locale.US).ifBlank { "deep focus" }
         }
 
-        val breakdown = grouped.entries.map { (key, list) ->
-            val first = list.first()
-            val preset = first.presetId?.let { presetById[it] }
-            val resolvedLabel = preset?.name ?: first.label.trim().ifBlank { "Deep Focus" }
-            val resolvedColor = preset?.colorHex ?: fallbackColorFor(resolvedLabel)
+        val breakdown = grouped.entries.map { (normalizedKey, list) ->
+            // Prefer the most recent session's display casing
+            val displayLabel = list.first().label.trim().ifBlank { "Deep Focus" }
+            val resolvedColor = presetColorByName[normalizedKey] ?: fallbackColorFor(displayLabel)
+            val matchingPresetId = presets.firstOrNull {
+                it.name.trim().equals(normalizedKey, ignoreCase = true)
+            }?.id
             FocusTopicBreakdown(
-                key = key,
-                label = resolvedLabel,
-                presetId = preset?.id ?: first.presetId,
+                key = normalizedKey,
+                label = displayLabel,
+                presetId = matchingPresetId,
                 colorHex = resolvedColor,
                 totalMinutes = list.sumOf { it.durationMinutes },
                 sessionCount = list.size,

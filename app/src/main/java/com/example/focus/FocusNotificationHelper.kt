@@ -20,6 +20,7 @@ object FocusNotificationHelper {
     const val NOTIF_ID_COMPLETE = 88402
     private const val REQUEST_CODE_FOCUS_END = 88410
     private const val REQUEST_CODE_OPEN_LOCK = 88411
+    private const val REQUEST_CODE_OPEN_COMPLETE = 88412
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -144,7 +145,7 @@ object FocusNotificationHelper {
         }
         val contentPi = PendingIntent.getActivity(
             context,
-            REQUEST_CODE_OPEN_LOCK,
+            REQUEST_CODE_OPEN_COMPLETE,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
