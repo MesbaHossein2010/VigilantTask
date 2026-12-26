@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [TaskListEntity::class, TaskEntity::class, SubtaskEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class VigilDatabase : RoomDatabase() {
@@ -134,6 +134,12 @@ abstract class VigilDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN customNagScheduleJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): VigilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -148,6 +154,7 @@ abstract class VigilDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
+                        MIGRATION_7_8,
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {

@@ -47,9 +47,16 @@ class AlarmReceiver : BroadcastReceiver() {
                         )
                         val nextStart = nextWindow?.startMillis ?: now
                         val nextExp = nextWindow?.expirationMillis
+                        val oldStart = task.nagWindowStartMillis ?: task.createdAt
+                        val shiftedCustom = if (task.customNagScheduleJson.isNotBlank()) {
+                            NagCurveHelper.shiftCustomSchedule(task.customNagScheduleJson, nextStart - oldStart)
+                        } else {
+                            ""
+                        }
                         val baseRolled = task.copy(
                             nagWindowStartMillis = nextStart,
                             expirationTimeMillis = nextExp,
+                            customNagScheduleJson = shiftedCustom,
                             nagNextIndex = 0,
                             nagMissed = false,
                             streakCount = 0, // Missed this cycle -> streak resets
@@ -114,9 +121,10 @@ class AlarmReceiver : BroadcastReceiver() {
                         }
                         DeliveryMode.PERSISTENT, DeliveryMode.STANDARD -> {
                             val stageSubtitle = if (task.isNagging) {
-                                val stepNum = (task.nagNextIndex + 1).coerceAtMost(task.nagTotalCount)
+                                val totalForTask = NagCurveHelper.totalCountForTask(task)
+                                val stepNum = (task.nagNextIndex + 1).coerceAtMost(totalForTask)
                                 val baseCopy = TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
-                                "#$stepNum/${task.nagTotalCount} · $baseCopy"
+                                "#$stepNum/$totalForTask · $baseCopy"
                             } else {
                                 null
                             }

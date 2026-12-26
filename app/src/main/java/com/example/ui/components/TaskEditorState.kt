@@ -21,6 +21,13 @@ import com.example.util.NagCurveHelper
 import com.example.util.TimeFormatters
 
 @Stable
+internal data class ManualNagReminder(
+    val id: Long,
+    val triggerAtMillis: Long,
+    val deliveryMode: DeliveryMode,
+)
+
+@Stable
 internal class TaskEditorState(
     val existing: TaskWithDetails?,
     val initialTask: TaskEntity?,
@@ -92,9 +99,87 @@ internal class TaskEditorState(
     var nagTotalCount by mutableIntStateOf(initialSplit.totalCount)
     var nagSimpleEnd by mutableIntStateOf(initialSplit.simpleEnd)
     var nagPinnedEnd by mutableIntStateOf(initialSplit.pinnedEnd)
-    var isSuperManualMode by mutableStateOf(false)
+    var isSuperManualMode by mutableStateOf(
+        initialTask?.isNagging == true && initialTask.customNagScheduleJson.isNotBlank()
+    )
+    private var nextManualId = 1L
+    val manualReminders = mutableStateListOf<ManualNagReminder>().apply {
+        if (initialTask?.isNagging == true && initialTask.customNagScheduleJson.isNotBlank()) {
+            NagCurveHelper.parseCustomSteps(initialTask.customNagScheduleJson).forEach { step ->
+                add(ManualNagReminder(id = nextManualId++, triggerAtMillis = step.triggerAtMillis, deliveryMode = step.deliveryMode))
+            }
+        }
+    }
+    var editingManualReminderId by mutableStateOf<Long?>(null)
+    var showManualDatePicker by mutableStateOf(false)
+    var showManualTimePicker by mutableStateOf(false)
 
-    val nagAlarmCount: Int get() = (nagTotalCount - nagPinnedEnd).coerceAtLeast(0)
+    fun seedManualFromCurve(settings: AlarmSettings) {
+        val now = System.currentTimeMillis()
+        val start = nagWindowStartMillis ?: now
+        val exp = expirationTimeMillis ?: (start + 12L * 3_600_000L)
+        val steps = NagCurveHelper.buildSchedule(
+            startMillis = start.coerceAtMost(exp - 10_000L),
+            expirationMillis = exp,
+            totalCount = nagTotalCount,
+            simpleEnd = nagSimpleEnd,
+            pinnedEnd = nagPinnedEnd,
+            mode = naggingMode,
+            quietHoursEnabled = settings.nagQuietHoursEnabled,
+            quietStartHour = settings.nagQuietStartHour,
+            quietEndHour = settings.nagQuietEndHour,
+        )
+        manualReminders.clear()
+        if (steps.isEmpty()) {
+            manualReminders.add(ManualNagReminder(nextManualId++, now + 30L * 60_000L, DeliveryMode.STANDARD))
+        } else {
+            steps.forEach { s ->
+                manualReminders.add(ManualNagReminder(nextManualId++, s.triggerAtMillis, s.deliveryMode))
+            }
+        }
+    }
+
+    fun addManualReminder() {
+        if (manualReminders.size >= NagCurveHelper.MAX_TOTAL_COUNT) return
+        val now = System.currentTimeMillis()
+        val base = manualReminders.maxOfOrNull { it.triggerAtMillis } ?: now
+        val proposed = base + 30L * 60_000L
+        val exp = expirationTimeMillis
+        val ts = if (exp != null && proposed >= exp && base < exp - 120_000L) {
+            base + ((exp - base) / 2L)
+        } else {
+            proposed
+        }
+        manualReminders.add(ManualNagReminder(nextManualId++, ts, DeliveryMode.STANDARD))
+        manualReminders.sortBy { it.triggerAtMillis }
+    }
+
+    fun updateManualReminderTime(id: Long, newMillis: Long) {
+        val idx = manualReminders.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            manualReminders[idx] = manualReminders[idx].copy(triggerAtMillis = newMillis)
+            manualReminders.sortBy { it.triggerAtMillis }
+        }
+    }
+
+    fun updateManualReminderMode(id: Long, mode: DeliveryMode) {
+        val idx = manualReminders.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            manualReminders[idx] = manualReminders[idx].copy(deliveryMode = mode)
+        }
+    }
+
+    fun removeManualReminder(id: Long) {
+        if (manualReminders.size <= 1) return
+        manualReminders.removeAll { it.id == id }
+    }
+
+    val nagAlarmCount: Int
+        get() = if (isSuperManualMode && manualReminders.isNotEmpty()) {
+            manualReminders.count { it.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM }
+        } else {
+            (nagTotalCount - nagPinnedEnd).coerceAtLeast(0)
+        }
 
     fun updateNagTotal(newTotal: Int) {
         val scaled = NagCurveHelper.rescaleSplit(nagTotalCount, nagSimpleEnd, nagPinnedEnd, newTotal)
@@ -175,10 +260,27 @@ internal class TaskEditorState(
             nagWindowStartMillis = resolvedStart,
             nextNagAtMillis = if (isNagging) initialTask?.nextNagAtMillis else null,
             nagMissed = false,
-            nagTotalCount = nagTotalCount.coerceIn(NagCurveHelper.MIN_TOTAL_COUNT, NagCurveHelper.MAX_TOTAL_COUNT),
-            nagSimpleEnd = nagSimpleEnd.coerceIn(0, nagTotalCount),
-            nagPinnedEnd = nagPinnedEnd.coerceIn(nagSimpleEnd, nagTotalCount),
+            nagTotalCount = if (isNagging && isSuperManualMode && manualReminders.isNotEmpty()) {
+                manualReminders.size.coerceIn(NagCurveHelper.MIN_TOTAL_COUNT, NagCurveHelper.MAX_TOTAL_COUNT)
+            } else {
+                nagTotalCount.coerceIn(NagCurveHelper.MIN_TOTAL_COUNT, NagCurveHelper.MAX_TOTAL_COUNT)
+            },
+            nagSimpleEnd = if (isNagging && isSuperManualMode && manualReminders.isNotEmpty()) {
+                manualReminders.count { it.deliveryMode == DeliveryMode.STANDARD }
+            } else {
+                nagSimpleEnd.coerceIn(0, nagTotalCount)
+            },
+            nagPinnedEnd = if (isNagging && isSuperManualMode && manualReminders.isNotEmpty()) {
+                manualReminders.count { it.deliveryMode != DeliveryMode.FULL_SCREEN_ALARM }
+            } else {
+                nagPinnedEnd.coerceIn(nagSimpleEnd, nagTotalCount)
+            },
             nagNextIndex = if (isNagging) (initialTask?.nagNextIndex ?: 0) else 0,
+            customNagScheduleJson = if (isNagging && isSuperManualMode && manualReminders.isNotEmpty()) {
+                NagCurveHelper.serializeCustomSteps(manualReminders.map { it.triggerAtMillis to it.deliveryMode })
+            } else {
+                ""
+            },
             isRenotifyOverdue = if (!isNagging && dueTimeMillis != null) isRenotifyOverdue else false,
             renotifyIntervalMinutes = renotifyIntervalMinutes.coerceIn(1, 1440),
             streakCount = initialTask?.streakCount ?: 0,

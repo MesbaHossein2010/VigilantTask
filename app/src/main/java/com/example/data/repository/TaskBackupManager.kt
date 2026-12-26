@@ -64,6 +64,7 @@ object TaskBackupManager {
                     put("nagSimpleEnd", task.nagSimpleEnd)
                     put("nagPinnedEnd", task.nagPinnedEnd)
                     put("nagNextIndex", task.nagNextIndex)
+                    put("customNagScheduleJson", task.customNagScheduleJson)
                     put("streakCount", task.streakCount)
                     put("lastStreakDateKey", task.lastStreakDateKey)
                     put("isRenotifyOverdue", task.isRenotifyOverdue)
@@ -162,6 +163,7 @@ object TaskBackupManager {
                     nagSimpleEnd = obj.optInt("nagSimpleEnd", 5).coerceIn(0, 30),
                     nagPinnedEnd = obj.optInt("nagPinnedEnd", 7).coerceIn(0, 30),
                     nagNextIndex = if (importedNagging) obj.optInt("nagNextIndex", 0).coerceAtLeast(0) else 0,
+                    customNagScheduleJson = if (importedNagging) obj.optString("customNagScheduleJson", "") else "",
                     streakCount = obj.optInt("streakCount", 0),
                     lastStreakDateKey = obj.optString("lastStreakDateKey", ""),
                     isRenotifyOverdue = if (importedNagging) false else obj.optBoolean("isRenotifyOverdue", false),

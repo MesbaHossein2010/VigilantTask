@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.alarm.AlarmScheduler
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.AlarmSettings
+import com.example.data.local.DeliveryMode
 import com.example.data.local.RecurrenceType
 import com.example.data.local.SubtaskEntity
 import com.example.data.local.TaskEntity
@@ -65,8 +66,26 @@ class TaskRepository(
                     null
                 }
                 ?: now
-            val exp = task.expirationTimeMillis ?: (rawStart + 24L * 3_600_000L)
-            val safeStart = if (rawStart >= exp) now.coerceAtMost(exp - 60_000L) else rawStart
+            val customSteps = NagCurveHelper.parseCustomSteps(task.customNagScheduleJson)
+            val hasCustom = customSteps.isNotEmpty()
+            val normalizedCustomJson = if (hasCustom) {
+                NagCurveHelper.serializeCustomSteps(customSteps.map { it.triggerAtMillis to it.deliveryMode })
+            } else {
+                ""
+            }
+            // Ensure window bounds encompass every manually scheduled reminder so none are clipped
+            val rawExp = task.expirationTimeMillis ?: (rawStart + 24L * 3_600_000L)
+            val exp = if (hasCustom && customSteps.last().triggerAtMillis >= rawExp) {
+                customSteps.last().triggerAtMillis + 60_000L
+            } else {
+                rawExp
+            }
+            val safeStart = when {
+                hasCustom && customSteps.first().triggerAtMillis < rawStart ->
+                    customSteps.first().triggerAtMillis.coerceAtMost(exp - 60_000L)
+                rawStart >= exp -> now.coerceAtMost(exp - 60_000L)
+                else -> rawStart
+            }
             val split = NagCurveHelper.sanitizeSplit(
                 totalCount = task.nagTotalCount,
                 simpleEnd = task.nagSimpleEnd,
@@ -79,7 +98,8 @@ class TaskRepository(
                 existingTask.nagTotalCount != split.totalCount ||
                 existingTask.nagSimpleEnd != split.simpleEnd ||
                 existingTask.nagPinnedEnd != split.pinnedEnd ||
-                existingTask.naggingMode != task.naggingMode
+                existingTask.naggingMode != task.naggingMode ||
+                existingTask.customNagScheduleJson != normalizedCustomJson
             val nextMissed = if (exp > now) false else task.nagMissed
             val candidate = task.copy(
                 dueTimeMillis = null,
@@ -88,9 +108,10 @@ class TaskRepository(
                 isRenotifyOverdue = false,
                 expirationTimeMillis = exp,
                 nagWindowStartMillis = safeStart,
-                nagTotalCount = split.totalCount,
-                nagSimpleEnd = split.simpleEnd,
-                nagPinnedEnd = split.pinnedEnd,
+                nagTotalCount = if (hasCustom) customSteps.size else split.totalCount,
+                nagSimpleEnd = if (hasCustom) customSteps.count { it.deliveryMode == DeliveryMode.STANDARD } else split.simpleEnd,
+                nagPinnedEnd = if (hasCustom) customSteps.count { it.deliveryMode != DeliveryMode.FULL_SCREEN_ALARM } else split.pinnedEnd,
+                customNagScheduleJson = normalizedCustomJson,
                 nagNextIndex = if (windowOrCurveChanged) 0 else task.nagNextIndex,
                 nagMissed = nextMissed,
                 updatedAt = now,
@@ -105,6 +126,7 @@ class TaskRepository(
                 expirationTimeMillis = null,
                 nagWindowStartMillis = null,
                 nextNagAtMillis = null,
+                customNagScheduleJson = "",
                 nagMissed = false,
                 nagNextIndex = 0,
                 updatedAt = now,
@@ -178,12 +200,19 @@ class TaskRepository(
                         nowMillis = now,
                     )
                     if (nextWindow != null) {
+                        val oldStart = task.nagWindowStartMillis ?: task.createdAt
+                        val shiftedCustom = if (task.customNagScheduleJson.isNotBlank()) {
+                            NagCurveHelper.shiftCustomSchedule(task.customNagScheduleJson, nextWindow.startMillis - oldStart)
+                        } else {
+                            ""
+                        }
                         val baseNext = task.copy(
                             id = 0L,
                             isCompleted = false,
                             completedAt = null,
                             nagWindowStartMillis = nextWindow.startMillis,
                             expirationTimeMillis = nextWindow.expirationMillis,
+                            customNagScheduleJson = shiftedCustom,
                             nagNextIndex = 0,
                             nagMissed = false,
                             streakCount = newStreak,

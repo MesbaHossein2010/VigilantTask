@@ -4,6 +4,8 @@ import com.example.data.local.AlarmSettings
 import com.example.data.local.DeliveryMode
 import com.example.data.local.NaggingMode
 import com.example.data.local.TaskEntity
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Calendar
 import kotlin.math.pow
 
@@ -80,7 +82,63 @@ object NagCurveHelper {
         else -> DeliveryMode.FULL_SCREEN_ALARM
     }
 
+    /** Parses custom per-reminder Super Manual Mode JSON sorted chronologically. */
+    fun parseCustomSteps(json: String): List<NagStep> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            val raw = mutableListOf<Pair<Long, DeliveryMode>>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val ts = obj.optLong("t", 0L)
+                if (ts <= 0L) continue
+                val mode = DeliveryMode.fromName(obj.optString("m", DeliveryMode.STANDARD.name))
+                raw.add(ts to mode)
+            }
+            raw.sortedBy { it.first }
+                .take(MAX_TOTAL_COUNT)
+                .mapIndexed { idx, (ts, mode) ->
+                    NagStep(index = idx, triggerAtMillis = ts, deliveryMode = mode)
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Serializes custom per-reminder Super Manual Mode steps sorted chronologically. */
+    fun serializeCustomSteps(steps: List<Pair<Long, DeliveryMode>>): String {
+        val sorted = steps.filter { it.first > 0L }.sortedBy { it.first }.take(MAX_TOTAL_COUNT)
+        if (sorted.isEmpty()) return ""
+        val arr = JSONArray()
+        sorted.forEach { (ts, mode) ->
+            arr.put(
+                JSONObject().apply {
+                    put("t", ts)
+                    put("m", mode.name)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    /** Shifts every custom reminder timestamp by deltaMillis when a repeating window rolls over. */
+    fun shiftCustomSchedule(json: String, deltaMillis: Long): String {
+        val steps = parseCustomSteps(json)
+        if (steps.isEmpty()) return ""
+        return serializeCustomSteps(steps.map { (it.triggerAtMillis + deltaMillis) to it.deliveryMode })
+    }
+
+    fun hasCustomSchedule(task: TaskEntity): Boolean =
+        task.customNagScheduleJson.isNotBlank() && parseCustomSteps(task.customNagScheduleJson).isNotEmpty()
+
+    fun totalCountForTask(task: TaskEntity): Int {
+        val custom = parseCustomSteps(task.customNagScheduleJson)
+        return if (custom.isNotEmpty()) custom.size else task.nagTotalCount
+    }
+
     fun deliveryModeForTask(task: TaskEntity, index: Int = task.nagNextIndex): DeliveryMode {
+        val custom = parseCustomSteps(task.customNagScheduleJson)
+        if (custom.isNotEmpty()) {
+            return custom.getOrNull(index.coerceIn(0, custom.lastIndex))?.deliveryMode ?: custom.last().deliveryMode
+        }
         val split = sanitizeSplit(task.nagTotalCount, task.nagSimpleEnd, task.nagPinnedEnd)
         return deliveryModeForIndex(index, split.simpleEnd, split.pinnedEnd)
     }
@@ -179,7 +237,16 @@ object NagCurveHelper {
         nowMillis: Long,
         settings: AlarmSettings,
     ): NagStep? {
-        val exp = task.expirationTimeMillis ?: return null
+        val exp = task.expirationTimeMillis
+        val customSteps = parseCustomSteps(task.customNagScheduleJson)
+        if (customSteps.isNotEmpty()) {
+            if (exp != null && nowMillis >= exp) return null
+            // Super Manual Mode: honor every exact user-picked timestamp & delivery mode verbatim (never drop for quiet hours)
+            return customSteps.firstOrNull { step ->
+                step.triggerAtMillis > nowMillis + 500L && (exp == null || step.triggerAtMillis < exp)
+            }
+        }
+        if (exp == null) return null
         if (nowMillis >= exp) return null
         val start = (task.nagWindowStartMillis ?: task.createdAt).coerceAtMost(exp - 10_000L)
         val steps = buildSchedule(

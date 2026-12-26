@@ -25,18 +25,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,10 +52,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,7 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alarm.AlarmAudioPlayer
@@ -72,11 +84,13 @@ import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import com.example.util.NagCurveHelper
 import com.example.util.TimeFormatters
+import java.util.Calendar
+import java.util.TimeZone
 
 /**
  * Dedicated editor sheet for Nagging Tasks (windowed escalating reminders:
- * Simple -> Pinned -> Alarm). Kept separate from the normal TaskEditorContent so
- * neither form feels crowded or overwhelming.
+ * Simple -> Pinned -> Alarm, or fully custom per-reminder timestamps in Super Manual Mode).
+ * Kept separate from the normal TaskEditorContent so neither form feels crowded.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -232,6 +246,7 @@ fun NaggingTaskEditorContent(
     }
 
     TaskEditorDialogs(state = state, onDelete = onDelete)
+    ManualReminderPickers(state = state)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -322,8 +337,8 @@ private fun NaggingBasicsSection(
 
 /**
  * Intentionally understated advanced section tucked at the very bottom of the nagging editor.
- * Allows exact per-stage reminder counts (Simple / Pinned / Alarm) and previews every
- * computed reminder time without relying on the drag curve.
+ * Completely bypasses the automatic curve: assign an exact date, time, and alert type
+ * (Simple, Pinned, or Alarm) to every single reminder in ANY order with arbitrary gaps.
  */
 @Composable
 private fun SuperManualModeFooter(
@@ -332,14 +347,8 @@ private fun SuperManualModeFooter(
 ) {
     val semantic = VigilThemeTokens.colors
     val warnColor = semantic.high
-    val now = remember(
-        state.nagWindowStartMillis,
-        state.expirationTimeMillis,
-        state.nagTotalCount,
-        state.nagSimpleEnd,
-        state.nagPinnedEnd,
-        state.naggingMode,
-    ) { System.currentTimeMillis() }
+    var panelExpanded by remember { mutableStateOf(state.isSuperManualMode) }
+    val now = remember(state.manualReminders.size) { System.currentTimeMillis() }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -352,7 +361,12 @@ private fun SuperManualModeFooter(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { state.isSuperManualMode = !state.isSuperManualMode }
+                .clickable {
+                    panelExpanded = !panelExpanded
+                    if (panelExpanded && state.manualReminders.isEmpty()) {
+                        state.seedManualFromCurve(settings)
+                    }
+                }
                 .padding(horizontal = 4.dp, vertical = 8.dp)
                 .testTag("nag_super_manual_mode_toggle"),
             verticalAlignment = Alignment.CenterVertically,
@@ -371,54 +385,23 @@ private fun SuperManualModeFooter(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = if (state.isSuperManualMode) "Hide" else "Advanced",
+                text = when {
+                    state.isSuperManualMode -> "${state.manualReminders.size} custom"
+                    panelExpanded -> "Hide"
+                    else -> "Advanced"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                color = if (state.isSuperManualMode) warnColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
             )
             Icon(
-                imageVector = if (state.isSuperManualMode) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = if (state.isSuperManualMode) "Collapse Super Manual Mode" else "Expand Super Manual Mode",
+                imageVector = if (panelExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (panelExpanded) "Collapse Super Manual Mode" else "Expand Super Manual Mode",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier.size(18.dp),
             )
         }
 
-        AnimatedVisibility(visible = state.isSuperManualMode) {
-            val simpleCount = state.nagSimpleEnd
-            val pinnedCount = (state.nagPinnedEnd - state.nagSimpleEnd).coerceAtLeast(0)
-            val alarmCount = state.nagAlarmCount
-            val totalCount = state.nagTotalCount
-            val expMillis = state.expirationTimeMillis
-            val startMillis = state.nagWindowStartMillis ?: now
-
-            val scheduleSteps = remember(
-                startMillis,
-                expMillis,
-                totalCount,
-                state.nagSimpleEnd,
-                state.nagPinnedEnd,
-                state.naggingMode,
-                settings.nagQuietHoursEnabled,
-                settings.nagQuietStartHour,
-                settings.nagQuietEndHour,
-            ) {
-                if (expMillis != null && expMillis > startMillis + 10_000L) {
-                    NagCurveHelper.buildSchedule(
-                        startMillis = startMillis,
-                        expirationMillis = expMillis,
-                        totalCount = totalCount,
-                        simpleEnd = state.nagSimpleEnd,
-                        pinnedEnd = state.nagPinnedEnd,
-                        mode = state.naggingMode,
-                        quietHoursEnabled = settings.nagQuietHoursEnabled,
-                        quietStartHour = settings.nagQuietStartHour,
-                        quietEndHour = settings.nagQuietEndHour,
-                    )
-                } else {
-                    emptyList()
-                }
-            }
-
+        AnimatedVisibility(visible = panelExpanded) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = warnColor.copy(alpha = 0.06f),
@@ -430,134 +413,109 @@ private fun SuperManualModeFooter(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Manual stage control overrides the balanced curve preset. Keep at least 1 reminder total (max ${NagCurveHelper.MAX_TOTAL_COUNT}).",
+                        text = "Bypasses the curve completely. Set an exact date, time, and alert type for each reminder in any order — even Alarm first, then Pinned, then Simple.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    ManualStageStepperRow(
-                        label = "Simple notifications",
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        count = simpleCount,
-                        canDecrement = simpleCount > 0 && totalCount > NagCurveHelper.MIN_TOTAL_COUNT,
-                        canIncrement = totalCount < NagCurveHelper.MAX_TOTAL_COUNT,
-                        onDecrement = {
-                            val newTotal = totalCount - 1
-                            val newSimple = simpleCount - 1
-                            val newPinnedEnd = newSimple + pinnedCount
-                            state.nagTotalCount = newTotal
-                            state.nagSimpleEnd = newSimple
-                            state.nagPinnedEnd = newPinnedEnd.coerceIn(newSimple, newTotal)
-                        },
-                        onIncrement = {
-                            val newTotal = totalCount + 1
-                            val newSimple = simpleCount + 1
-                            val newPinnedEnd = newSimple + pinnedCount
-                            state.nagTotalCount = newTotal
-                            state.nagSimpleEnd = newSimple
-                            state.nagPinnedEnd = newPinnedEnd.coerceIn(newSimple, newTotal)
-                        },
-                        testTagPrefix = "nag_manual_simple",
-                    )
-
-                    ManualStageStepperRow(
-                        label = "Pinned notifications",
-                        accentColor = semantic.medium,
-                        count = pinnedCount,
-                        canDecrement = pinnedCount > 0 && totalCount > NagCurveHelper.MIN_TOTAL_COUNT,
-                        canIncrement = totalCount < NagCurveHelper.MAX_TOTAL_COUNT,
-                        onDecrement = {
-                            val newTotal = totalCount - 1
-                            val newPinnedEnd = simpleCount + (pinnedCount - 1)
-                            state.nagTotalCount = newTotal
-                            state.nagPinnedEnd = newPinnedEnd.coerceIn(simpleCount, newTotal)
-                        },
-                        onIncrement = {
-                            val newTotal = totalCount + 1
-                            val newPinnedEnd = simpleCount + (pinnedCount + 1)
-                            state.nagTotalCount = newTotal
-                            state.nagPinnedEnd = newPinnedEnd.coerceIn(simpleCount, newTotal)
-                        },
-                        testTagPrefix = "nag_manual_pinned",
-                    )
-
-                    ManualStageStepperRow(
-                        label = "Full-screen alarms",
-                        accentColor = semantic.critical,
-                        count = alarmCount,
-                        canDecrement = alarmCount > 0 && totalCount > NagCurveHelper.MIN_TOTAL_COUNT,
-                        canIncrement = totalCount < NagCurveHelper.MAX_TOTAL_COUNT,
-                        onDecrement = {
-                            val newTotal = totalCount - 1
-                            state.nagTotalCount = newTotal
-                            state.nagPinnedEnd = state.nagPinnedEnd.coerceAtMost(newTotal)
-                        },
-                        onIncrement = {
-                            state.nagTotalCount = totalCount + 1
-                        },
-                        testTagPrefix = "nag_manual_alarm",
-                    )
-
-                    HorizontalDivider(color = warnColor.copy(alpha = 0.2f))
-
-                    Text(
-                        text = "Scheduled timestamps (${scheduleSteps.size} active)",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-
-                    if (scheduleSteps.isEmpty()) {
-                        Text(
-                            text = "Set an end time in the future to preview every reminder timestamp.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            scheduleSteps.forEachIndexed { idx, step ->
-                                val (stageLabel, stageColor) = when (step.deliveryMode) {
-                                    DeliveryMode.STANDARD -> "Simple" to MaterialTheme.colorScheme.primary
-                                    DeliveryMode.PERSISTENT -> "Pinned" to semantic.medium
-                                    DeliveryMode.FULL_SCREEN_ALARM -> "Alarm" to semantic.critical
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "#${idx + 1}",
-                                        style = MonoTimeStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.width(28.dp),
-                                    )
-                                    Text(
-                                        text = TimeFormatters.formatDateTimeCompact(step.triggerAtMillis, now),
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = stageColor.copy(alpha = 0.14f),
-                                    ) {
-                                        Text(
-                                            text = stageLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = stageColor,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!state.isSuperManualMode) {
+                            Button(
+                                onClick = {
+                                    if (state.manualReminders.isEmpty()) {
+                                        state.seedManualFromCurve(settings)
                                     }
-                                }
+                                    state.isSuperManualMode = true
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = warnColor,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("nag_super_manual_enable_button"),
+                            ) {
+                                Text("Enable Manual Schedule")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { state.seedManualFromCurve(settings) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("nag_super_manual_reset_button"),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Seed from Curve", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                onClick = { state.isSuperManualMode = false },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("nag_super_manual_disable_button"),
+                            ) {
+                                Text("Use Curve")
                             }
                         }
                     }
 
-                    if (settings.nagQuietHoursEnabled && scheduleSteps.size < totalCount) {
+                    if (state.isSuperManualMode) {
+                        val sorted = state.manualReminders.sortedBy { it.triggerAtMillis }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            sorted.forEachIndexed { idx, reminder ->
+                                val prevTs = if (idx > 0) sorted[idx - 1].triggerAtMillis else null
+                                val gapText = prevTs?.let {
+                                    val delta = (reminder.triggerAtMillis - it).coerceAtLeast(0L)
+                                    "+${TimeFormatters.formatIntervalFromMillis(delta.coerceAtLeast(60_000L))} gap"
+                                }
+                                ManualReminderItemCard(
+                                    index = idx,
+                                    reminder = reminder,
+                                    nowMillis = now,
+                                    gapLabel = gapText,
+                                    canRemove = sorted.size > 1,
+                                    onPickDate = {
+                                        state.editingManualReminderId = reminder.id
+                                        state.showManualDatePicker = true
+                                    },
+                                    onPickTime = {
+                                        state.editingManualReminderId = reminder.id
+                                        state.showManualTimePicker = true
+                                    },
+                                    onSelectMode = { mode ->
+                                        state.updateManualReminderMode(reminder.id, mode)
+                                    },
+                                    onRemove = { state.removeManualReminder(reminder.id) },
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { state.addManualReminder() },
+                            enabled = state.manualReminders.size < NagCurveHelper.MAX_TOTAL_COUNT,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("nag_manual_add_reminder_button"),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add Custom Reminder (${state.manualReminders.size}/${NagCurveHelper.MAX_TOTAL_COUNT})")
+                        }
+
                         Text(
-                            text = "${totalCount - scheduleSteps.size} Simple/Pinned alert(s) fall in quiet hours (${NagCurveHelper.formatHourLabel(settings.nagQuietStartHour)}–${NagCurveHelper.formatHourLabel(settings.nagQuietEndHour)}) and will be skipped.",
+                            text = "Note: Window bounds expand automatically if a custom reminder falls outside your start/end time. Quiet hours do not suppress manually placed reminders.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = warnColor,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         )
                     }
                 }
@@ -567,52 +525,237 @@ private fun SuperManualModeFooter(
 }
 
 @Composable
-private fun ManualStageStepperRow(
-    label: String,
-    accentColor: Color,
-    count: Int,
-    canDecrement: Boolean,
-    canIncrement: Boolean,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
-    testTagPrefix: String,
+private fun ManualReminderItemCard(
+    index: Int,
+    reminder: ManualNagReminder,
+    nowMillis: Long,
+    gapLabel: String?,
+    canRemove: Boolean,
+    onPickDate: () -> Unit,
+    onPickTime: () -> Unit,
+    onSelectMode: (DeliveryMode) -> Unit,
+    onRemove: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    val semantic = VigilThemeTokens.colors
+    val modeColor = when (reminder.deliveryMode) {
+        DeliveryMode.STANDARD -> MaterialTheme.colorScheme.primary
+        DeliveryMode.PERSISTENT -> semantic.medium
+        DeliveryMode.FULL_SCREEN_ALARM -> semantic.critical
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, modeColor.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("nag_manual_item_$index"),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .background(accentColor, CircleShape)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(
-            onClick = onDecrement,
-            enabled = canDecrement,
-            modifier = Modifier.testTag("${testTagPrefix}_dec"),
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = modeColor.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = "#${index + 1}",
+                        style = MonoTimeStyle,
+                        color = modeColor,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+                Text(
+                    text = gapLabel ?: "First reminder",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onRemove,
+                    enabled = canRemove,
+                    modifier = Modifier.testTag("nag_manual_delete_$index"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove reminder #${index + 1}",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onPickDate,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("nag_manual_date_$index"),
+                ) {
+                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = TimeFormatters.formatDateLabel(reminder.triggerAtMillis, nowMillis),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onPickTime,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("nag_manual_time_$index"),
+                ) {
+                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = TimeFormatters.formatClockTime(reminder.triggerAtMillis),
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val options = listOf(
+                    DeliveryMode.STANDARD to "Simple",
+                    DeliveryMode.PERSISTENT to "Pinned",
+                    DeliveryMode.FULL_SCREEN_ALARM to "Alarm",
+                )
+                options.forEach { (mode, label) ->
+                    val selected = reminder.deliveryMode == mode
+                    val c = when (mode) {
+                        DeliveryMode.STANDARD -> MaterialTheme.colorScheme.primary
+                        DeliveryMode.PERSISTENT -> semantic.medium
+                        DeliveryMode.FULL_SCREEN_ALARM -> semantic.critical
+                    }
+                    Surface(
+                        onClick = { onSelectMode(mode) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) c.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            if (selected) 1.5.dp else 1.dp,
+                            if (selected) c else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("nag_manual_mode_${index}_${mode.name.lowercase()}"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) c else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
-        Text(
-            text = count.toString(),
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = accentColor,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.width(24.dp),
-        )
-        IconButton(
-            onClick = onIncrement,
-            enabled = canIncrement,
-            modifier = Modifier.testTag("${testTagPrefix}_inc"),
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManualReminderPickers(state: TaskEditorState) {
+    val target = state.manualReminders.firstOrNull { it.id == state.editingManualReminderId } ?: return
+
+    if (state.showManualDatePicker) {
+        val localCal = remember(target.triggerAtMillis) {
+            Calendar.getInstance().apply { timeInMillis = target.triggerAtMillis }
+        }
+        val initialUtcMillis = remember(target.triggerAtMillis) {
+            Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(
+                    localCal.get(Calendar.YEAR),
+                    localCal.get(Calendar.MONTH),
+                    localCal.get(Calendar.DAY_OF_MONTH),
+                )
+            }.timeInMillis
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+        DatePickerDialog(
+            onDismissRequest = { state.showManualDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { pickedUtc ->
+                            val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                timeInMillis = pickedUtc
+                            }
+                            val updated = Calendar.getInstance().apply {
+                                timeInMillis = target.triggerAtMillis
+                                set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                                set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                                set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }.timeInMillis
+                            state.updateManualReminderTime(target.id, updated)
+                        }
+                        state.showManualDatePicker = false
+                    }
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { state.showManualDatePicker = false }) { Text("Cancel") }
+            },
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Increase $label")
+            DatePicker(state = datePickerState)
         }
+    }
+
+    if (state.showManualTimePicker) {
+        val localCal = remember(target.triggerAtMillis) {
+            Calendar.getInstance().apply { timeInMillis = target.triggerAtMillis }
+        }
+        val timePickerState = rememberTimePickerState(
+            initialHour = localCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = localCal.get(Calendar.MINUTE),
+        )
+        AlertDialog(
+            onDismissRequest = { state.showManualTimePicker = false },
+            title = { Text("Reminder Time") },
+            text = { TimePicker(state = timePickerState) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val updated = Calendar.getInstance().apply {
+                            timeInMillis = target.triggerAtMillis
+                            set(Calendar.HOUR_OF_DAY, timePickerState.hour)
+                            set(Calendar.MINUTE, timePickerState.minute)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        state.updateManualReminderTime(target.id, updated)
+                        state.showManualTimePicker = false
+                    }
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { state.showManualTimePicker = false }) { Text("Cancel") }
+            },
+        )
     }
 }

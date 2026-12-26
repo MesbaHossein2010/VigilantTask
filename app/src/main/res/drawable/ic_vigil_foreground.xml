@@ -3,11 +3,27 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Centered, smooth beacon shield icon for Vigil / BrightLantern -->
-    <path
-        android:fillColor="#D94E28"
-        android:pathData="M54,22 C66,26 84,34 84,49 C84,65 71,78 54,86 C37,78 24,65 24,49 C24,34 42,26 54,22 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M45.3,48.6 L50.82,54.11 L62.7,42.23 L67.22,46.76 L50.82,63.17 L40.78,53.12 Z" />
+    <!-- Sleek open timer ring + crisp checkmark + beacon dot for Android monochrome themed icons -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.88"
+        android:scaleY="0.88">
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M62,36 A22,22 0 1,0 74,49"
+            android:strokeWidth="5.2"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M45,54 L52,61 L71,41"
+            android:strokeWidth="5.5"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M78,34 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0" />
+    </group>
 </vector>

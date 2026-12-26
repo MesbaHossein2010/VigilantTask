@@ -319,11 +319,48 @@ internal fun TaskEditorNaggingSection(
         }
     }
 
-    NaggingCurveEditor(
-        state = state,
-        settings = settings,
-        nowMillis = nowMillis,
-    )
+    if (state.isSuperManualMode && state.manualReminders.isNotEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = semantic.high.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, semantic.high.copy(alpha = 0.30f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = semantic.high,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Automatic curve bypassed",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = semantic.high,
+                    )
+                    Text(
+                        text = "Using ${state.manualReminders.size} custom reminder(s) from Super Manual Mode below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = { state.isSuperManualMode = false }) {
+                    Text("Use Curve")
+                }
+            }
+        }
+    } else {
+        NaggingCurveEditor(
+            state = state,
+            settings = settings,
+            nowMillis = nowMillis,
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

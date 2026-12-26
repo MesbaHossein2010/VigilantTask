@@ -67,6 +67,8 @@ data class TaskEntity(
     val nagSimpleEnd: Int = 5,
     val nagPinnedEnd: Int = 7,
     val nagNextIndex: Int = 0,
+    // JSON array of custom per-reminder steps ([{"t":epochMs,"m":"FULL_SCREEN_ALARM"},...]) for Super Manual Mode
+    val customNagScheduleJson: String = "",
     val streakCount: Int = 0,
     val lastStreakDateKey: String = "",
     val isRenotifyOverdue: Boolean = false,
