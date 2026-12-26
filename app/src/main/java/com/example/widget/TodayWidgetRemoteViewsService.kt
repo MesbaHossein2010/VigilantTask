@@ -193,7 +193,36 @@ private class TodayWidgetViewsFactory(
                 views.setTextColor(R.id.widget_item_extra, p.success)
                 views.setTextColor(R.id.widget_item_badge, p.accent)
 
-                // Responsive data density by widget size tier
+                // Nagging task progress bar (matches in-app TaskCard progress bar)
+                val nowMs = System.currentTimeMillis()
+                val isNagResting = task.isNagging && !task.isCompleted && !task.nagMissed &&
+                    task.nagWindowStartMillis != null && task.nagWindowStartMillis > nowMs + 5_000L
+                val showNagProgressBar = task.isNagging && !task.isCompleted && !task.nagMissed &&
+                    !isNagResting && task.expirationTimeMillis != null
+                if (showNagProgressBar) {
+                    val nagProgress = TimeFormatters.nagWindowProgress(
+                        nowMs,
+                        task.nagWindowStartMillis,
+                        task.expirationTimeMillis,
+                    )
+                    val nagBarColor = when {
+                        nagProgress >= 0.85f -> p.critical
+                        nagProgress >= 0.50f -> 0xFFFFB547.toInt()
+                        else -> p.accent
+                    }
+                    val trackColor = if (p.isDark) 0x38FFFFFF else 0x26000000
+                    val barBmp = WidgetPaletteResolver.createProgressBarBitmap(
+                        progress = nagProgress,
+                        trackColor = trackColor,
+                        fillColor = nagBarColor,
+                    )
+                    views.setViewVisibility(R.id.widget_item_nag_progress, View.VISIBLE)
+                    views.setImageViewBitmap(R.id.widget_item_nag_progress, barBmp)
+                } else {
+                    views.setViewVisibility(R.id.widget_item_nag_progress, View.GONE)
+                }
+
+                // Responsive data density by widget size tier (priority is shown via color strip only)
                 when (sizeTier) {
                     WidgetSizeTier.COMPACT -> {
                         views.setViewVisibility(R.id.widget_item_list_tag, View.GONE)
@@ -201,8 +230,14 @@ private class TodayWidgetViewsFactory(
                         views.setViewVisibility(R.id.widget_item_extra, View.GONE)
                         views.setViewVisibility(R.id.widget_item_badge, View.GONE)
 
-                        val compactMeta = task.effectiveTriggerMillis?.let { TimeFormatters.formatClockTime(it) }
-                            ?: task.priority.label
+                        val compactMeta = when {
+                            task.isNagging && task.nagMissed -> "Expired"
+                            task.isNagging && isNagResting -> "Opens ${TimeFormatters.formatClockTime(task.nagWindowStartMillis!!)}"
+                            task.isNagging && task.expirationTimeMillis != null ->
+                                TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, nowMs)
+                            task.isNagging -> "Nagging"
+                            else -> task.effectiveTriggerMillis?.let { TimeFormatters.formatClockTime(it) } ?: "Scheduled"
+                        }
                         views.setTextViewText(R.id.widget_item_meta, compactMeta)
                     }
 
@@ -221,13 +256,25 @@ private class TodayWidgetViewsFactory(
                         if (task.id in activeNotifiedIds) {
                             parts.add(if (task.deliveryMode == DeliveryMode.PERSISTENT) "Pinned" else "Notified")
                         }
-                        if (task.effectiveTriggerMillis != null) {
+                        if (task.isNagging) {
+                            when {
+                                task.nagMissed -> parts.add("Expired")
+                                isNagResting -> parts.add("Opens ${TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, nowMs)}")
+                                task.expirationTimeMillis != null -> {
+                                    parts.add(TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, nowMs))
+                                    if (task.nextNagAtMillis != null && task.nextNagAtMillis > nowMs) {
+                                        parts.add("Next ${TimeFormatters.formatCountdown(task.nextNagAtMillis, nowMs)}")
+                                    }
+                                }
+                                else -> parts.add("Open-ended")
+                            }
+                        } else if (task.effectiveTriggerMillis != null) {
                             parts.add(TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis))
                         }
-                        if (config.showSubtaskCount && subs.isNotEmpty()) {
+                        if (!task.isNagging && config.showSubtaskCount && subs.isNotEmpty()) {
                             parts.add("${subs.count { it.isCompleted }}/${subs.size} steps")
                         }
-                        if (parts.isEmpty()) parts.add("Priority: ${task.priority.label}")
+                        if (parts.isEmpty()) parts.add("Scheduled")
                         views.setTextViewText(R.id.widget_item_meta, parts.joinToString(" · "))
 
                         val isAlarm = task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM
@@ -237,7 +284,7 @@ private class TodayWidgetViewsFactory(
                     WidgetSizeTier.EXPANDED -> {
                         if (config.showListTag && list != null) {
                             views.setViewVisibility(R.id.widget_item_list_tag, View.VISIBLE)
-                            views.setTextViewText(R.id.widget_item_list_tag, "${list.name.uppercase()} · ${task.priority.label.uppercase()}")
+                            views.setTextViewText(R.id.widget_item_list_tag, list.name.uppercase())
                         } else {
                             views.setViewVisibility(R.id.widget_item_list_tag, View.GONE)
                         }
@@ -253,18 +300,11 @@ private class TodayWidgetViewsFactory(
                         if (task.id in activeNotifiedIds) {
                             metaParts.add(if (task.deliveryMode == DeliveryMode.PERSISTENT) "Pinned in shade" else "In notifications")
                         }
-                        val nowMs = System.currentTimeMillis()
                         if (task.isNagging) {
-                            val isResting = !task.nagMissed && task.nagWindowStartMillis != null &&
-                                task.nagWindowStartMillis > nowMs + 5_000L
                             when {
                                 task.nagMissed -> metaParts.add("Expired")
-                                isResting -> metaParts.add("Opens ${TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, nowMs)}")
+                                isNagResting -> metaParts.add("Opens ${TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, nowMs)}")
                                 task.expirationTimeMillis != null -> {
-                                    val totalDuration = (task.expirationTimeMillis - (task.nagWindowStartMillis ?: task.createdAt)).coerceAtLeast(1L)
-                                    val elapsed = (nowMs - (task.nagWindowStartMillis ?: task.createdAt)).coerceIn(0L, totalDuration)
-                                    val pct = ((elapsed * 100) / totalDuration).toInt().coerceIn(0, 100)
-                                    metaParts.add("Progress: $pct%")
                                     metaParts.add(TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, nowMs))
                                     if (task.nextNagAtMillis != null && task.nextNagAtMillis > nowMs) {
                                         metaParts.add("Next ${TimeFormatters.formatCountdown(task.nextNagAtMillis, nowMs)}")
@@ -283,7 +323,7 @@ private class TodayWidgetViewsFactory(
                         } else {
                             metaParts.add("Scheduled")
                         }
-                        if (config.showSubtaskCount && subs.isNotEmpty()) {
+                        if (!task.isNagging && config.showSubtaskCount && subs.isNotEmpty()) {
                             metaParts.add("${subs.count { it.isCompleted }}/${subs.size} subtasks")
                         }
                         views.setTextViewText(R.id.widget_item_meta, metaParts.joinToString(" · "))

@@ -277,4 +277,35 @@ object WidgetPaletteResolver {
         canvas.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, paint)
         return bitmap
     }
+
+    /**
+     * Renders a sleek rounded horizontal progress bar bitmap for nagging tasks inside widgets,
+     * matching the in-app TaskCard progress bar across all widget themes and opacities.
+     */
+    fun createProgressBarBitmap(
+        progress: Float,
+        trackColor: Int,
+        fillColor: Int,
+        widthPx: Int = 280,
+        heightPx: Int = 10,
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val radius = heightPx / 2f
+
+        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = trackColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat()), radius, radius, trackPaint)
+
+        val clamped = progress.coerceIn(0.04f, 1f)
+        val fillWidth = (widthPx * clamped).coerceAtLeast(heightPx.toFloat())
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = fillColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, fillWidth, heightPx.toFloat()), radius, radius, fillPaint)
+        return bitmap
+    }
 }

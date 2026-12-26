@@ -117,11 +117,12 @@ class TaskRepository(
             task.id
         }
 
-        // Replace subtasks atomically
+        // Replace subtasks atomically (nagging tasks cannot have subtasks)
         dao.deleteSubtasksForTask(taskId)
-        if (subtasks.isNotEmpty()) {
+        val effectiveSubtasks = if (normalized.isNagging) emptyList() else subtasks
+        if (effectiveSubtasks.isNotEmpty()) {
             dao.insertSubtasks(
-                subtasks.mapIndexed { index, sub ->
+                effectiveSubtasks.mapIndexed { index, sub ->
                     sub.copy(id = 0L, taskId = taskId, sortOrder = index)
                 }
             )

@@ -206,13 +206,6 @@ fun TaskCard(
                             maxLines = 1,
                         )
                     }
-                    if (task.priority == TaskPriority.CRITICAL && !task.isCompleted) {
-                        Text(
-                            text = "CRITICAL",
-                            style = MonoTimeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit(9.5f, androidx.compose.ui.unit.TextUnitType.Sp)),
-                            color = semantic.critical,
-                        )
-                    }
                 }
 
                 Spacer(modifier = Modifier.height(2.dp))
@@ -240,7 +233,7 @@ fun TaskCard(
 
                 val hasMetadata = trigger != null ||
                     (!task.isNagging && task.preReminderMinutes.isNotEmpty()) ||
-                    item.subtasks.isNotEmpty() ||
+                    (!task.isNagging && item.subtasks.isNotEmpty()) ||
                     task.recurrence != RecurrenceType.NONE ||
                     task.deliveryMode != DeliveryMode.STANDARD ||
                     task.isNagging ||
@@ -336,7 +329,7 @@ fun TaskCard(
                             )
                         }
 
-                        if (item.subtasks.isNotEmpty()) {
+                        if (!task.isNagging && item.subtasks.isNotEmpty()) {
                             val doneCount = item.subtasks.count { it.isCompleted }
                             MetaBadge(
                                 icon = Icons.Rounded.Checklist,

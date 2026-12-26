@@ -9,8 +9,11 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -35,13 +38,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddAlarm
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,6 +64,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -68,6 +79,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.VigilApplication
 import com.example.data.local.FocusMode
 import com.example.data.local.FocusSessionState
+import com.example.data.local.FocusStats
 import com.example.data.local.ThemeMode
 import com.example.guard.InstalledAppsHelper
 import com.example.guard.VigilGuardBridge
@@ -77,6 +89,8 @@ import com.example.ui.theme.VigilTheme
 import com.example.ui.theme.VigilThemeTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.cos
+import kotlin.math.sin
 
 class FocusLockActivity : ComponentActivity() {
 
@@ -128,6 +142,10 @@ class FocusLockActivity : ComponentActivity() {
             val session by app.focusRepository.sessionFlow.collectAsStateWithLifecycle(
                 initialValue = FocusSessionState()
             )
+            val focusStats by app.focusRepository.statsFlow.collectAsStateWithLifecycle(
+                initialValue = FocusStats()
+            )
+            var activeForcedComplete by remember { mutableStateOf(showCompleteExtra) }
             val darkTheme = when (settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -166,8 +184,9 @@ class FocusLockActivity : ComponentActivity() {
             ) {
                 FocusLockScreen(
                     session = session,
+                    stats = focusStats,
                     blockedAppBanner = blockedAppLabel,
-                    forcedComplete = showCompleteExtra,
+                    forcedComplete = activeForcedComplete,
                     forcedCompleteLabel = completeLabelExtra ?: session.label,
                     forcedCompleteMinutes = completeMinutesExtra.takeIf { it > 0 } ?: session.durationMinutes,
                     accessibilityActive = VigilGuardBridge.isAccessibilityServiceEnabled(this@FocusLockActivity),
@@ -179,7 +198,7 @@ class FocusLockActivity : ComponentActivity() {
                             releaseLockTaskSafely()
                             VigilGuardBridge.clearFocusSession(this@FocusLockActivity)
                             com.example.guard.VigilGuardAccessibilityService.onFocusSessionStopped()
-                            com.example.alarm.AlarmAudioPlayer.playCompletionChime(this@FocusLockActivity, "tone_horizon_bell")
+                            com.example.alarm.AlarmAudioPlayer.playCompletionChime(this@FocusLockActivity, "done_triumph")
                             lifecycleScope.launch {
                                 app.focusRepository.finishSession(completedNaturally = true)
                                 FocusNotificationHelper.cancelFocusEnd(this@FocusLockActivity)
@@ -189,6 +208,28 @@ class FocusLockActivity : ComponentActivity() {
                                     session.label,
                                     session.durationMinutes,
                                 )
+                            }
+                        }
+                    },
+                    onRestartFocus = { minutes ->
+                        val safeMinutes = minutes.coerceIn(1, 480)
+                        val labelToKeep = completeLabelExtra?.takeIf { activeForcedComplete && it.isNotBlank() }
+                            ?: currentSession.label
+                        completedShown = false
+                        userUnlocked = false
+                        activeForcedComplete = false
+                        lifecycleScope.launch {
+                            FocusNotificationHelper.cancelAllFocusNotifications(this@FocusLockActivity)
+                            val started = app.focusRepository.startSession(
+                                currentSession.copy(
+                                    label = labelToKeep,
+                                    durationMinutes = safeMinutes,
+                                )
+                            )
+                            FocusNotificationHelper.scheduleFocusEnd(this@FocusLockActivity, started.endTimeMillis)
+                            FocusNotificationHelper.postOngoingFocusNotification(this@FocusLockActivity, started)
+                            if (started.focusMode == FocusMode.STRICT_LOCKDOWN && started.pinScreen) {
+                                runCatching { startLockTask() }
                             }
                         }
                     },
@@ -392,6 +433,7 @@ class FocusLockActivity : ComponentActivity() {
 @Composable
 private fun FocusLockScreen(
     session: FocusSessionState,
+    stats: FocusStats,
     blockedAppBanner: String?,
     forcedComplete: Boolean,
     forcedCompleteLabel: String,
@@ -400,6 +442,7 @@ private fun FocusLockScreen(
     openAllowedAppsInitially: Boolean,
     onConsumedOpenAllowedApps: () -> Unit,
     onTimerFinishedNaturally: () -> Unit,
+    onRestartFocus: (Int) -> Unit,
     onEarlyUnlockCompleted: () -> Unit,
     onBeforeLaunchExternal: () -> Unit,
     onAfterExternalReturn: () -> Unit,
@@ -423,6 +466,10 @@ private fun FocusLockScreen(
         if (forcedComplete) {
             naturalComplete = true
             return@LaunchedEffect
+        }
+        if (session.isActive && session.endTimeMillis > System.currentTimeMillis()) {
+            naturalComplete = false
+            showChallenge = false
         }
         while (session.isActive && !naturalComplete) {
             nowMillis = System.currentTimeMillis()
@@ -487,59 +534,68 @@ private fun FocusLockScreen(
             }
 
             if (naturalComplete || (!session.isActive && forcedComplete)) {
-                val successColor = VigilThemeTokens.colors.success
+                FocusCompleteCelebrationView(
+                    label = forcedCompleteLabel.ifBlank { session.label },
+                    completedMinutes = forcedCompleteMinutes.coerceAtLeast(1),
+                    focusMode = session.focusMode,
+                    stats = stats,
+                    onPlusTenMinutes = { onRestartFocus(10) },
+                    onRunAgain = { onRestartFocus(forcedCompleteMinutes.coerceAtLeast(1)) },
+                    onBackToVigil = onCloseAfterComplete,
+                )
+            } else if (!session.isActive) {
+                val accent = MaterialTheme.colorScheme.secondary
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(104.dp)
-                        .background(successColor.copy(alpha = 0.14f), CircleShape),
+                        .size(84.dp)
+                        .background(accent.copy(alpha = 0.12f), CircleShape),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Session completed",
-                        tint = successColor,
-                        modifier = Modifier.size(60.dp),
+                        imageVector = Icons.Rounded.TimerOff,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(40.dp),
                     )
                 }
-                Spacer(modifier = Modifier.height(22.dp))
+                Spacer(modifier = Modifier.height(18.dp))
                 Text(
-                    text = "FOCUS COMPLETE",
-                    style = MonoTimeStyle,
-                    color = successColor,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = forcedCompleteLabel,
-                    style = MaterialTheme.typography.displaySmall,
+                    text = "No Active Focus Session",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "You stayed locked in for $forcedCompleteMinutes minutes without unlocking early.",
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = "Start a new session from the Focus tab, or jump right back in with your last settings.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(24.dp))
                 Button(
-                    onClick = onCloseAfterComplete,
-                    shape = RoundedCornerShape(18.dp),
+                    onClick = { onRestartFocus(10) },
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("focus_complete_done_button"),
+                        .height(52.dp)
+                        .testTag("focus_idle_plus_10_button"),
                 ) {
-                    Text("Done", style = MaterialTheme.typography.titleMedium)
+                    Icon(Icons.Rounded.AddAlarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Start 10 Minutes")
                 }
-            } else if (!session.isActive) {
-                Text(
-                    text = "No active focus session.",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(onClick = onCloseAfterComplete) { Text("Back to Vigil") }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onCloseAfterComplete,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("focus_idle_back_button"),
+                ) {
+                    Text("Back to Vigil")
+                }
             } else if (showChallenge) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -762,6 +818,292 @@ private fun FocusLockScreen(
                 onLaunchAllowedApp(pkg)
             },
             onDismiss = { showAllowedAppsDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun FocusCompleteCelebrationView(
+    label: String,
+    completedMinutes: Int,
+    focusMode: FocusMode,
+    stats: FocusStats,
+    onPlusTenMinutes: () -> Unit,
+    onRunAgain: () -> Unit,
+    onBackToVigil: () -> Unit,
+) {
+    val successColor = VigilThemeTokens.colors.success
+    val accentColor = MaterialTheme.colorScheme.secondary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+
+    val badgeScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.65f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow,
+        ),
+        label = "complete_badge_scale",
+    )
+    val ringSweep by animateFloatAsState(
+        targetValue = if (entered) 360f else 0f,
+        animationSpec = tween(durationMillis = 750),
+        label = "complete_ring_sweep",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        // Radial glow + animated double ring + subtle sparkle dots
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(200.dp)
+                .background(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            successColor.copy(alpha = 0.24f),
+                            successColor.copy(alpha = 0.08f),
+                            Color.Transparent,
+                        ),
+                    ),
+                    shape = CircleShape,
+                ),
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .size(168.dp)
+                    .scale(badgeScale),
+            ) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val outerRadius = size.minDimension / 2f - 10.dp.toPx()
+                val innerRadius = outerRadius - 14.dp.toPx()
+
+                // Decorative sparkle dots around the badge
+                val dotAngles = listOf(18, 56, 112, 154, 205, 248, 296, 338)
+                dotAngles.forEachIndexed { idx, deg ->
+                    val rad = Math.toRadians(deg.toDouble())
+                    val dist = outerRadius + if (idx % 2 == 0) 9.dp.toPx() else 13.dp.toPx()
+                    val pos = Offset(
+                        x = center.x + (cos(rad) * dist).toFloat(),
+                        y = center.y + (sin(rad) * dist).toFloat(),
+                    )
+                    val dotColor = when (idx % 3) {
+                        0 -> successColor.copy(alpha = 0.85f)
+                        1 -> accentColor.copy(alpha = 0.65f)
+                        else -> tertiaryColor.copy(alpha = 0.55f)
+                    }
+                    drawCircle(
+                        color = dotColor,
+                        radius = if (idx % 2 == 0) 4.dp.toPx() else 2.5.dp.toPx(),
+                        center = pos,
+                    )
+                }
+
+                // Soft track ring
+                drawCircle(
+                    color = successColor.copy(alpha = 0.16f),
+                    radius = innerRadius,
+                    center = center,
+                    style = Stroke(width = 7.dp.toPx()),
+                )
+                // Animated progress ring
+                drawArc(
+                    color = successColor,
+                    startAngle = -90f,
+                    sweepAngle = ringSweep,
+                    useCenter = false,
+                    topLeft = Offset(center.x - innerRadius, center.y - innerRadius),
+                    size = androidx.compose.ui.geometry.Size(innerRadius * 2f, innerRadius * 2f),
+                    style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(92.dp)
+                    .scale(badgeScale)
+                    .background(successColor, CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Focus session completed",
+                    tint = Color.White,
+                    modifier = Modifier.size(50.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Surface(
+            shape = RoundedCornerShape(99.dp),
+            color = successColor.copy(alpha = 0.14f),
+        ) {
+            Text(
+                text = "SESSION COMPLETE",
+                style = MonoTimeStyle,
+                color = successColor,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = "Congratulations!",
+            style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = "You stayed locked in for $completedMinutes minutes with zero early unlocks.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Summary stats card
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp, horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompleteStatColumn(
+                    value = "${completedMinutes}m",
+                    label = "Duration",
+                    valueColor = successColor,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(32.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                )
+                CompleteStatColumn(
+                    value = if (focusMode == FocusMode.STRICT_LOCKDOWN) "Lockdown" else "App Block",
+                    label = "Mode",
+                    valueColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(32.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                )
+                CompleteStatColumn(
+                    value = if (stats.currentStreakDays > 0) "${stats.currentStreakDays}d" else "${stats.completedSessions.coerceAtLeast(1)}",
+                    label = if (stats.currentStreakDays > 0) "Streak" else "Completed",
+                    valueColor = accentColor,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(26.dp))
+
+        // Primary quick extension action (keeps exact same settings)
+        Button(
+            onClick = onPlusTenMinutes,
+            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = successColor,
+                contentColor = Color.White,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .testTag("focus_complete_plus_10_button"),
+        ) {
+            Icon(Icons.Rounded.AddAlarm, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "+10 Minutes",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedButton(
+                onClick = onRunAgain,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp)
+                    .testTag("focus_complete_run_again_button"),
+            ) {
+                Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Run Again", maxLines = 1)
+            }
+            FilledTonalButton(
+                onClick = onBackToVigil,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp)
+                    .testTag("focus_complete_done_button"),
+            ) {
+                Text("Back to Vigil", maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompleteStatColumn(
+    value: String,
+    label: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = valueColor,
+            maxLines = 1,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
         )
     }
 }

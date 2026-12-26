@@ -17,6 +17,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -28,12 +29,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,8 +55,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -62,7 +64,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -83,6 +84,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -90,6 +92,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -535,21 +538,56 @@ private fun VigilRootApp(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(top = 8.dp),
                         ) {
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.openNewNaggingTaskEditor() },
-                                containerColor = VigilThemeTokens.colors.critical.copy(alpha = 0.16f),
-                                contentColor = VigilThemeTokens.colors.critical,
-                                modifier = Modifier.testTag("fab_add_nagging_rail"),
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                shadowElevation = 6.dp,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.width(56.dp),
                             ) {
-                                Icon(Icons.Rounded.NotificationsActive, contentDescription = "New nagging task")
-                            }
-                            FloatingActionButton(
-                                onClick = { viewModel.openNewTaskEditor() },
-                                containerColor = MaterialTheme.colorScheme.secondary,
-                                contentColor = MaterialTheme.colorScheme.onSecondary,
-                                modifier = Modifier.testTag("fab_add_task_rail"),
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Add task")
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "Add task",
+                                                onClick = { viewModel.openNewTaskEditor() },
+                                            )
+                                            .testTag("fab_add_task_rail"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Add task",
+                                            tint = MaterialTheme.colorScheme.onSecondary,
+                                        )
+                                    }
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.28f),
+                                        thickness = 1.dp,
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .background(VigilThemeTokens.colors.critical)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "New nagging task",
+                                                onClick = { viewModel.openNewNaggingTaskEditor() },
+                                            )
+                                            .testTag("fab_add_nagging_rail"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.NotificationsActive,
+                                            contentDescription = "New nagging task",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    }
+                                }
                             }
                             if (!aiButtonDismissed) {
                                 VigilAiFab(
@@ -712,60 +750,87 @@ private fun VigilRootApp(
                 },
                 floatingActionButton = {
                     if (selectedTab == AppTab.TASKS) {
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                onClick = { viewModel.openNewNaggingTaskEditor(TaskPriority.MEDIUM) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = VigilThemeTokens.colors.critical.copy(alpha = 0.14f),
-                                shadowElevation = 4.dp,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp,
-                                    VigilThemeTokens.colors.critical.copy(alpha = 0.38f),
-                                ),
-                                modifier = Modifier.testTag("fab_add_nagging_task"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.NotificationsActive,
-                                        contentDescription = "New nagging task",
-                                        tint = VigilThemeTokens.colors.critical,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = "Nagging",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = VigilThemeTokens.colors.critical,
-                                    )
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (!aiButtonDismissed) {
-                                    VigilAiFab(
-                                        isRecording = isQuickRecording,
-                                        onTap = triggerQuickVoice,
-                                        onLongPress = openFullAssistantChat,
-                                        modifier = Modifier.testTag("fab_assistant"),
-                                    )
-                                }
-                                ExtendedFloatingActionButton(
-                                    onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                                    text = { Text("New Task") },
-                                    shape = RoundedCornerShape(18.dp),
-                                    modifier = Modifier.testTag("fab_add_task"),
+                            if (!aiButtonDismissed) {
+                                VigilAiFab(
+                                    isRecording = isQuickRecording,
+                                    onTap = triggerQuickVoice,
+                                    onLongPress = openFullAssistantChat,
+                                    modifier = Modifier.testTag("fab_assistant"),
                                 )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.secondary,
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.height(56.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .widthIn(min = 48.dp)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "New task",
+                                                onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
+                                            )
+                                            .padding(start = 16.dp, end = 14.dp)
+                                            .testTag("fab_add_task"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondary,
+                                        )
+                                        Text(
+                                            text = "Task",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSecondary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .fillMaxHeight()
+                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)),
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .widthIn(min = 52.dp)
+                                            .background(VigilThemeTokens.colors.critical)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "New nagging task",
+                                                onClick = { viewModel.openNewNaggingTaskEditor(TaskPriority.MEDIUM) },
+                                            )
+                                            .padding(start = 12.dp, end = 14.dp)
+                                            .semantics { contentDescription = "New nagging task" }
+                                            .testTag("fab_add_nagging_task"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                        Text(
+                                            text = "Nag",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

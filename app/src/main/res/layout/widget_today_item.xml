@@ -78,6 +78,16 @@
                 android:textSize="11sp"
                 android:visibility="gone" />
 
+            <ImageView
+                android:id="@+id/widget_item_nag_progress"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="5dp"
+                android:layout_marginBottom="2dp"
+                android:contentDescription="@null"
+                android:scaleType="fitXY"
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/widget_item_meta"
                 android:layout_width="match_parent"

@@ -590,8 +590,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         isRenotifyOverdue = effectiveRenotify,
                         renotifyIntervalMinutes = effectiveRenotifyMins,
                     )
-                    val subs = action.subtasks.mapIndexed { idx, title ->
-                        SubtaskEntity(taskId = 0L, title = title, sortOrder = idx)
+                    val subs = if (action.isNagging) {
+                        emptyList()
+                    } else {
+                        action.subtasks.mapIndexed { idx, title ->
+                            SubtaskEntity(taskId = 0L, title = title, sortOrder = idx)
+                        }
                     }
                     repository.saveTask(entity, subs)
                     val whenLabel = when {
