@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +58,7 @@ import com.example.ui.theme.ListColorPalette
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ListsScreen(
     lists: List<TaskListEntity>,
@@ -229,47 +231,81 @@ fun ListsScreen(
 
     listPendingDelete?.let { pending ->
         val totalTasksInList = allTasks.count { it.task.listId == pending.id }
-        val fallbackList = lists.firstOrNull { it.id != pending.id }
+        val otherLists = lists.filter { it.id != pending.id }
+        var selectedDestinationId by remember(pending.id) {
+            mutableLongStateOf(otherLists.firstOrNull()?.id ?: -1L)
+        }
+        val selectedTarget = otherLists.firstOrNull { it.id == selectedDestinationId } ?: otherLists.firstOrNull()
+
         AlertDialog(
             onDismissRequest = { listPendingDelete = null },
             title = { Text("Delete \"${pending.name}\"?") },
             text = {
                 val taskWord = if (totalTasksInList == 1) "task" else "tasks"
-                Text(
-                    text = if (fallbackList != null) {
-                        "This list contains $totalTasksInList $taskWord. Move them to \"${fallbackList.name}\" or delete them with the list?"
-                    } else {
-                        "This list contains $totalTasksInList $taskWord. Delete them with the list?"
-                    },
-                )
-            },
-            confirmButton = {
-                if (fallbackList != null) {
-                    Button(
-                        onClick = {
-                            onDeleteList(pending, fallbackList.id)
-                            listPendingDelete = null
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = if (selectedTarget != null) {
+                            "This list contains $totalTasksInList $taskWord. Move them to another list or delete them with it?"
+                        } else {
+                            "This list contains $totalTasksInList $taskWord. Delete them with the list?"
                         },
-                        modifier = Modifier.testTag("delete_list_move_tasks_button"),
+                    )
+                    if (otherLists.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Move tasks to:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                otherLists.forEach { target ->
+                                    FilterChip(
+                                        selected = target.id == selectedTarget?.id,
+                                        onClick = { selectedDestinationId = target.id },
+                                        label = { Text(target.name) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("Move & Delete")
+                        if (selectedTarget != null) {
+                            Button(
+                                onClick = {
+                                    onDeleteList(pending, selectedTarget.id)
+                                    listPendingDelete = null
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("delete_list_move_tasks_button"),
+                            ) {
+                                Text("Move to \"${selectedTarget.name}\" & Delete")
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                onDeleteList(pending, null)
+                                listPendingDelete = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("delete_list_all_button"),
+                        ) {
+                            Text("Delete List & All Tasks", color = semantic.critical)
+                        }
                     }
                 }
             },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            onDeleteList(pending, null)
-                            listPendingDelete = null
-                        },
-                        modifier = Modifier.testTag("delete_list_all_button"),
-                    ) {
-                        Text("Delete All", color = semantic.critical)
-                    }
-                    TextButton(onClick = { listPendingDelete = null }) {
-                        Text("Cancel")
-                    }
+            confirmButton = {
+                TextButton(onClick = { listPendingDelete = null }) {
+                    Text("Cancel")
                 }
             },
         )

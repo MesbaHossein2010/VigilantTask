@@ -146,12 +146,26 @@ data class AppliedActionBadge(
     val succeeded: Boolean,
 )
 
+data class ClarificationOption(
+    val label: String,
+    val value: String,
+)
+
+data class ClarificationRequest(
+    val id: String,
+    val question: String,
+    val fieldHint: String = "",
+    val options: List<ClarificationOption>,
+    val selectedValue: String? = null,
+)
+
 data class AssistantMessage(
     val id: String,
     val role: MessageRole,
     val text: String,
     val attachedImageUri: Uri? = null,
     val appliedActions: List<AppliedActionBadge> = emptyList(),
+    val clarification: ClarificationRequest? = null,
     val pendingCount: Int = 0,
     val timestampMillis: Long = System.currentTimeMillis(),
 )
@@ -159,6 +173,7 @@ data class AssistantMessage(
 data class AssistantTurnResult(
     val reply: String,
     val actions: List<AssistantAction>,
+    val clarification: ClarificationRequest? = null,
     val parseWarnings: List<String> = emptyList(),
 )
 

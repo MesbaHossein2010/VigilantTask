@@ -655,6 +655,14 @@ private fun VigilRootApp(
                             assistantViewModel.dismissPendingAction(id)
                             assistantViewModel.dismissQuickVoice()
                         },
+                        onAnswerClarification = { msgId, option ->
+                            assistantViewModel.answerClarification(msgId, option)
+                            showAssistantSheet = true
+                        },
+                        onSkipClarification = { msgId ->
+                            assistantViewModel.skipClarification(msgId)
+                            showAssistantSheet = true
+                        },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -878,6 +886,14 @@ private fun VigilRootApp(
                         onSkipPending = { id ->
                             assistantViewModel.dismissPendingAction(id)
                             assistantViewModel.dismissQuickVoice()
+                        },
+                        onAnswerClarification = { msgId, option ->
+                            assistantViewModel.answerClarification(msgId, option)
+                            showAssistantSheet = true
+                        },
+                        onSkipClarification = { msgId ->
+                            assistantViewModel.skipClarification(msgId)
+                            showAssistantSheet = true
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)

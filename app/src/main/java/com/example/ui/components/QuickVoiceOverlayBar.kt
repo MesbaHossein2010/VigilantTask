@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.ClarificationOption
 import com.example.ai.PendingConfirmation
 import com.example.ai.QuickVoiceState
 import java.util.Locale
@@ -71,6 +73,8 @@ fun QuickVoiceOverlayBar(
     onOpenChat: () -> Unit,
     onConfirmPending: (String) -> Unit,
     onSkipPending: (String) -> Unit,
+    onAnswerClarification: (String, ClarificationOption) -> Unit = { _, _ -> },
+    onSkipClarification: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val visible = isRecording || quickState !is QuickVoiceState.Idle
@@ -222,8 +226,11 @@ fun QuickVoiceOverlayBar(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = if (pendingConfirmation != null) Icons.Rounded.WarningAmber
-                                else Icons.Rounded.CheckCircle,
+                                imageVector = when {
+                                    pendingConfirmation != null -> Icons.Rounded.WarningAmber
+                                    quickState.clarification != null -> Icons.Rounded.HelpOutline
+                                    else -> Icons.Rounded.CheckCircle
+                                },
                                 contentDescription = null,
                                 tint = if (pendingConfirmation != null) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.primary,
@@ -309,6 +316,69 @@ fun QuickVoiceOverlayBar(
                                         .heightIn(min = 48.dp),
                                 ) {
                                     Text("Confirm")
+                                }
+                            }
+                        } else if (quickState.clarification != null && quickState.messageId != null) {
+                            val clarification = quickState.clarification
+                            val msgId = quickState.messageId
+                            Text(
+                                text = clarification.question,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 8.dp),
+                            ) {
+                                clarification.options.forEach { option ->
+                                    Surface(
+                                        onClick = { onAnswerClarification(msgId, option) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("quick_voice_clarification_option"),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        ) {
+                                            Text(
+                                                text = option.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(onClick = { onSkipClarification(msgId) }) {
+                                    Text("Let AI decide")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenChat()
+                                    },
+                                    modifier = Modifier.testTag("quick_voice_open_chat_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Open chat")
                                 }
                             }
                         } else {

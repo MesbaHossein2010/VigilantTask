@@ -54,6 +54,8 @@ sealed interface QuickVoiceState {
         val reply: String,
         val badges: List<AppliedActionBadge>,
         val pendingConfirmationId: String? = null,
+        val messageId: String? = null,
+        val clarification: ClarificationRequest? = null,
     ) : QuickVoiceState
     data class Error(val message: String) : QuickVoiceState
 }
@@ -280,6 +282,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         role = MessageRole.ASSISTANT,
                         text = turn.reply,
                         appliedActions = applied,
+                        clarification = turn.clarification,
                         pendingCount = queued.size,
                     )
                 }
@@ -287,6 +290,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     reply = turn.reply,
                     badges = applied,
                     pendingConfirmationId = queued.firstOrNull()?.id,
+                    messageId = messageId,
+                    clarification = turn.clarification,
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Quick voice command timed out", e)
@@ -443,6 +448,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         role = MessageRole.ASSISTANT,
                         text = turn.reply,
                         appliedActions = applied,
+                        clarification = turn.clarification,
                         pendingCount = queued.size,
                     )
                 }
@@ -462,6 +468,36 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 appendError(friendly)
             }
         }
+    }
+
+    fun answerClarification(messageId: String, option: ClarificationOption) {
+        if (_status.value is AssistantStatus.Thinking || _status.value is AssistantStatus.Applying) return
+        _messages.update { list ->
+            list.map { msg ->
+                if (msg.id == messageId && msg.clarification != null && msg.clarification.selectedValue == null) {
+                    msg.copy(clarification = msg.clarification.copy(selectedValue = option.value))
+                } else {
+                    msg
+                }
+            }
+        }
+        dismissQuickVoice()
+        sendPrompt(option.value)
+    }
+
+    fun skipClarification(messageId: String) {
+        if (_status.value is AssistantStatus.Thinking || _status.value is AssistantStatus.Applying) return
+        _messages.update { list ->
+            list.map { msg ->
+                if (msg.id == messageId && msg.clarification != null && msg.clarification.selectedValue == null) {
+                    msg.copy(clarification = msg.clarification.copy(selectedValue = "__skip__"))
+                } else {
+                    msg
+                }
+            }
+        }
+        dismissQuickVoice()
+        sendPrompt("Go ahead and use your best judgment.")
     }
 
     fun confirmPendingAction(confirmationId: String) {
@@ -1180,7 +1216,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             return existing.firstOrNull { it.isDefault }?.id
                 ?: existing.firstOrNull()?.id
                 ?: repository.saveList(
-                    TaskListEntity(name = "Inbox", colorHex = listPalette.first(), isDefault = true)
+                    TaskListEntity(name = "My Tasks", colorHex = listPalette.first(), isDefault = true)
                 )
         }
         val clean = listName.trim()

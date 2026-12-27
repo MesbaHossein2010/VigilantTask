@@ -79,7 +79,7 @@ class VigilAssistantEngine(private val context: Context) {
           "dueIso" (string: "yyyy-MM-dd'T'HH:mm" for EXACT_DATETIME, "yyyy-MM-dd" for DATE_ONLY, "" otherwise),
           "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"),
           "deliveryMode" ("STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"),
-          "listName" (string, "" for default Inbox),
+          "listName" (string: matching list name from LISTS guessed from task context, or "" for default list),
           "isStarred" (boolean),
           "recurrence" ("NONE" | "DAILY" | "WEEKDAYS" | "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "YEARLY" | "CUSTOM_DAYS"),
           "recurrenceIntervalDays" (integer, 1 if not CUSTOM_DAYS),
@@ -93,6 +93,7 @@ class VigilAssistantEngine(private val context: Context) {
           "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
           "subtasks" (array of strings).
         - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "isNagging", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
+        - "clarification": object with "question" (string: "" when NOT asking for clarification), "fieldHint" (string: "list" | "time" | "task" | "alert" | "details" | ""), and "options" (array of 2..5 objects each with short "label" and natural "value" reply; empty array [] when NOT asking). ONLY fill this when a high-impact detail is genuinely ambiguous after trying to guess from context.
     """.trimIndent()
 
     private val transcriptionSystemText =
@@ -115,7 +116,7 @@ class VigilAssistantEngine(private val context: Context) {
                 put("dueIso", stringSchema("Local date-time yyyy-MM-dd'T'HH:mm when EXACT_DATETIME, date yyyy-MM-dd when DATE_ONLY, or empty string otherwise."))
                 put("priority", enumSchema(listOf("LOW", "MEDIUM", "HIGH", "CRITICAL"), "Task priority requested by user or inferred from urgency (default MEDIUM)."))
                 put("deliveryMode", enumSchema(listOf("STANDARD", "PERSISTENT", "FULL_SCREEN_ALARM"), "PERSISTENT for pinned/sticky/pinning notifications; FULL_SCREEN_ALARM for alarms/urgent deadlines; STANDARD for normal or gentle reminders."))
-                put("listName", stringSchema("Custom list name if mentioned, or empty string for default Inbox."))
+                put("listName", stringSchema("Exact matching list name from LISTS (explicitly named or clearly guessed from task title/notes), or empty string for the default list."))
                 put("isStarred", boolSchema("True if starred/flagged important, else false."))
                 put("recurrence", enumSchema(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY", "CUSTOM_DAYS"), "Recurrence pattern. On nagging tasks, repeats the entire time window (start + duration -> expiration)."))
                 put("recurrenceIntervalDays", intSchema("Day interval for CUSTOM_DAYS, else 1."))
@@ -197,10 +198,34 @@ class VigilAssistantEngine(private val context: Context) {
             put("required", JSONArray(listOf("type", "summary")))
         }
 
+        val clarificationOptionSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().apply {
+                put("label", stringSchema("Short tappable chip label (1..4 words, e.g. a list name or 'Today 6:00 PM')."))
+                put("value", stringSchema("Clear reply sent back when tapped (e.g. 'Add it to Work' or 'Use Today 6:00 PM')."))
+            })
+            put("required", JSONArray(listOf("label", "value")))
+        }
+
+        val clarificationSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put("description", "Optional single clarifying question with 2..5 tappable choices. Leave question empty and options empty whenever you can act confidently.")
+            put("properties", JSONObject().apply {
+                put("question", stringSchema("Concise clarifying question, or empty string if NO clarification is needed."))
+                put("fieldHint", stringSchema("One of: list, time, task, alert, details, or empty string."))
+                put("options", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("description", "2 to 5 concise choices when asking, else empty array.")
+                    put("items", clarificationOptionSchema)
+                })
+            })
+            put("required", JSONArray(listOf("question", "fieldHint", "options")))
+        }
+
         JSONObject().apply {
             put("type", "OBJECT")
             put("properties", JSONObject().apply {
-                put("reply", stringSchema("Concise, helpful natural-language response matching the exact structured tasks/actions emitted."))
+                put("reply", stringSchema("Concise, helpful natural-language response matching the exact structured tasks/actions emitted (or introducing the clarification question)."))
                 put("createTasks", JSONObject().apply {
                     put("type", "ARRAY")
                     put("description", "Zero or more new tasks to add. Always put new tasks here (NOT in actions).")
@@ -211,8 +236,9 @@ class VigilAssistantEngine(private val context: Context) {
                     put("description", "Zero or more other actions (update, complete, reschedule, snooze, delete, list, setting, focus).")
                     put("items", actionItemSchema)
                 })
+                put("clarification", clarificationSchema)
             })
-            put("required", JSONArray(listOf("reply", "createTasks", "actions")))
+            put("required", JSONArray(listOf("reply", "createTasks", "actions", "clarification")))
         }
     }
 
@@ -469,7 +495,12 @@ class VigilAssistantEngine(private val context: Context) {
         if (rawJson.isBlank()) {
             throw IllegalStateException("The AI returned an empty response. Please try again.")
         }
-        return parseTurnJson(rawJson)
+        val parsed = parseTurnJson(rawJson)
+        return if (!settings.assistantClarifyEnabled) {
+            parsed.copy(clarification = null)
+        } else {
+            parsed
+        }
     }
 
     /**
@@ -970,6 +1001,19 @@ class VigilAssistantEngine(private val context: Context) {
               • Transparency: whenever you smartly fill in an inferred detail (like midnight expiration for Duolingo or pre-reminders for a flight), briefly mention it in one short phrase in your reply (e.g., `"Set as a daily nagging task expiring at 11:59 PM for Duolingo's midnight streak reset."`) so the user sees the reasoning and can tweak it anytime.
             - Keep adaptations genuinely thoughtful and restrained — be smart, never bossy or overly clever.
 
+            CONTEXT GUESSING & SELECTIVE CLARIFICATION (`clarification`):
+            - FIRST, try to infer every detail from the task title, notes, existing tasks in each list, `RECENT_CONVERSATION`, and `USER_CUSTOM_INSTRUCTIONS`.
+              • Example list guessing: "Buy milk" → Groceries/Shopping (if it exists); "Finish deck" → Work; "Dentist" → Health/Personal. When only 1 list exists OR one list is a clear match, assign it directly with `clarification.question=""` and `options=[]`.
+              • Always honor `USER_CUSTOM_INSTRUCTIONS` (tone, default list routing, preferred times, when to ask before acting) while still obeying JSON format and destructive-action confirmations.
+            - CHECK `CLARIFY_MODE`:
+              • If `CLARIFY_MODE=OFF`: NEVER ask a clarifying question. Always leave `clarification.question=""` and `options=[]`, pick the best default or context-based guess for any unspecified detail, and execute the action immediately!
+              • If `CLARIFY_MODE=ON`: Use strong restraint — clarifying questions should be RARE, not a regular habit. Most requests should execute immediately using smart defaults and guessing. ONLY ask when a REQUIRED detail is genuinely impossible to infer AND picking wrong would meaningfully break or misplace the task:
+                – 2+ custom lists exist and the task genuinely has no clue which list it belongs to (`fieldHint="list"`, offer actual list names from `LISTS`).
+                – An update/complete/move/delete request matches 2+ existing tasks in `TASKS` equally (`fieldHint="task"`, offer concise task titles with date/list disambiguator and include the exact task ID in `value` like `"Pay bill (id=14)"`).
+                – A truly required detail is completely missing with zero clue (e.g. "set an alarm" with no time at all → `fieldHint="time"`, offer 2–5 realistic quick options like `"Today 9:00 AM"`, `"Today 6:00 PM"`, `"Tomorrow 9:00 AM"`, `"No time"`).
+            - When asking, emit `createTasks: []` / `actions: []` for the unclear item, write ONE crisp question in `clarification.question` (plus a short matching `reply`), and provide 2–5 short tappable choices (`label` concise, `value` natural complete answer mentioning the chosen detail).
+            - If the user replies `"Go ahead and use your best judgment."` (or answers your previous question), NEVER ask again for that item — pick the most sensible default and perform the action immediately!
+
             APP SETTINGS KEYS & VALUES for `update_setting`:
             - themeMode: SYSTEM | LIGHT | DARK
             - appPalette: $palettes
@@ -1009,7 +1053,7 @@ class VigilAssistantEngine(private val context: Context) {
             - Custom Focus Presets live in a compact vertical list on the Session tab (with a slim tappable Stats summary bar above it): tap any preset row to load it, tap Play to launch immediately, tap Edit to rename/recolor/delete, or tap the inline "Update" button that appears whenever a loaded preset has unsaved changes. You can also ask Vigil AI to start any preset by name. Every session run is saved automatically to the Stats tab showing Today, This Week, and This Month totals grouped by session name (case-insensitive, using matching preset colors) plus a session log.
             - When a Focus session finishes, a celebratory completion screen plays a chime, shows a summary card, and offers one-tap "+10 Minutes" and "Run Again" buttons that keep all previous settings and preset links.
             - Completion chimes live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
-            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used.
+            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used. Users can also set personal Custom Instructions and toggle "Ask clarifying questions" there — when ON, Vigil AI guesses from context first and only rarely asks with quick tappable chips when a required detail truly can't be guessed; when OFF, it always decides or uses sensible defaults right away.
             - Updates check GitHub (MesbaHossein2010/VigilantTask) defaulting to the Stable channel under Settings → Updates & Diagnostics (with an optional Unstable toggle for testing; only Stable sends update notifications). Diagnostic Logs can also be copied or shared there for bug reports.
             - All tasks, lists, Focus presets, Focus history, and settings stay local in Room/DataStore; there is no cloud task sync or login.
         """.trimIndent()
@@ -1046,7 +1090,23 @@ class VigilAssistantEngine(private val context: Context) {
         return buildString {
             appendLine("CURRENT_LOCAL_TIME: ${isoFmt.format(now)} · TZ=$tz")
             appendLine("DATE_ANCHORS: TODAY_DATE=$todayStr | TOMORROW_DATE=$tomorrowStr | PLUS_15_MIN=$plus15Str | PLUS_1_HOUR=$plus60Str")
-            appendLine("LISTS: ${lists.joinToString(", ") { "${it.name}${if (it.isDefault) " (default)" else ""}" }.ifBlank { "Inbox (default)" }}")
+            val defaultListLabel = lists.firstOrNull { it.isDefault }?.name
+                ?: lists.firstOrNull()?.name
+                ?: "My Tasks"
+            appendLine(
+                "LISTS: ${
+                    lists.joinToString(", ") { "${it.name}${if (it.isDefault) " (default)" else ""}" }
+                        .ifBlank { "$defaultListLabel (default)" }
+                }"
+            )
+            appendLine(
+                "CLARIFY_MODE: ${if (settings.assistantClarifyEnabled) "ON (rarely ask — only when a required detail truly cannot be inferred)" else "OFF (never ask — always decide or use defaults immediately)"}"
+            )
+            val customInstructions = settings.assistantCustomInstructions.trim().take(2000)
+            if (customInstructions.isNotEmpty()) {
+                appendLine("USER_CUSTOM_INSTRUCTIONS (user preferences — follow closely):")
+                appendLine(customInstructions)
+            }
             appendLine(
                 "SETTINGS: theme=${settings.themeMode.name}, palette=${settings.appPalette.name}, dynamicColor=${settings.dynamicColor}, " +
                     "completionSound=${settings.taskCompletionSoundEnabled}/${settings.taskCompletionSoundKey}, " +
@@ -1086,7 +1146,7 @@ class VigilAssistantEngine(private val context: Context) {
                     } ?: if (t.isNagging) "nagging" else "unscheduled"
                     val status = if (t.isCompleted) "DONE" else "OPEN"
                     val star = if (t.isStarred) " ★" else ""
-                    val listName = listNames[t.listId] ?: "Inbox"
+                    val listName = listNames[t.listId] ?: lists.firstOrNull { it.isDefault }?.name ?: lists.firstOrNull()?.name ?: "My Tasks"
                     val notesSnippet = t.notes.trim().replace("\n", " ").take(80)
                     val subsCount = if (d.subtasks.isNotEmpty()) {
                         " subtasks=${d.subtasks.count { it.isCompleted }}/${d.subtasks.size}"
@@ -1126,7 +1186,11 @@ class VigilAssistantEngine(private val context: Context) {
                 appendLine("RECENT_CONVERSATION:")
                 recent.forEach { m ->
                     val who = if (m.role == MessageRole.USER) "User" else "Assistant"
-                    appendLine("  $who: ${m.text.replace("\n", " ").take(260)}")
+                    val clarNote = m.clarification?.let { c ->
+                        if (c.selectedValue != null) " [asked: ${c.question} -> user picked: ${c.selectedValue}]"
+                        else " [asked: ${c.question}]"
+                    }.orEmpty()
+                    appendLine("  $who: ${m.text.replace("\n", " ").take(260)}$clarNote")
                 }
             }
         }
@@ -1166,10 +1230,36 @@ class VigilAssistantEngine(private val context: Context) {
                 }
             }
         }
+        val clarification = parseClarification(root.optJSONObject("clarification"))
         return AssistantTurnResult(
             reply = reply,
             actions = actions,
+            clarification = clarification,
             parseWarnings = parseWarnings,
+        )
+    }
+
+    private fun parseClarification(obj: JSONObject?): ClarificationRequest? {
+        if (obj == null) return null
+        val question = obj.optNonNullString("question") ?: return null
+        val fieldHint = obj.optString("fieldHint").trim()
+        val arr = obj.optJSONArray("options") ?: return null
+        val options = mutableListOf<ClarificationOption>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val label = item.optNonNullString("label") ?: continue
+            val value = item.optNonNullString("value") ?: label
+            if (options.none { it.label.equals(label, ignoreCase = true) }) {
+                options.add(ClarificationOption(label = label.take(36), value = value.take(140)))
+            }
+            if (options.size >= 5) break
+        }
+        if (options.size < 2) return null
+        return ClarificationRequest(
+            id = java.util.UUID.randomUUID().toString(),
+            question = question.take(180),
+            fieldHint = fieldHint,
+            options = options,
         )
     }
 

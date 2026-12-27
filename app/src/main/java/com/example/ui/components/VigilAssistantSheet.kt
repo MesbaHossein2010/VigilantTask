@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -96,6 +97,8 @@ import com.example.ai.AppliedActionBadge
 import com.example.ai.AssistantMessage
 import com.example.ai.AssistantStatus
 import com.example.ai.AssistantViewModel
+import com.example.ai.ClarificationOption
+import com.example.ai.ClarificationRequest
 import com.example.ai.MessageRole
 import com.example.ai.PendingConfirmation
 import com.example.ai.VoiceRecorderHelper
@@ -447,7 +450,16 @@ fun VigilAssistantSheet(
                         items(messages, key = { it.id }) { msg ->
                             when (msg.role) {
                                 MessageRole.USER -> UserMessageBubble(msg)
-                                MessageRole.ASSISTANT -> AssistantMessageBubble(msg)
+                                MessageRole.ASSISTANT -> AssistantMessageBubble(
+                                    msg = msg,
+                                    isBusy = isBusy,
+                                    onSelectClarification = { option ->
+                                        viewModel.answerClarification(msg.id, option)
+                                    },
+                                    onSkipClarification = {
+                                        viewModel.skipClarification(msg.id)
+                                    },
+                                )
                                 MessageRole.ERROR -> ErrorMessageBubble(
                                     message = msg,
                                     onRetry = { viewModel.retryLast() },
@@ -719,7 +731,12 @@ private fun UserMessageBubble(msg: AssistantMessage) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AssistantMessageBubble(msg: AssistantMessage) {
+private fun AssistantMessageBubble(
+    msg: AssistantMessage,
+    isBusy: Boolean,
+    onSelectClarification: (ClarificationOption) -> Unit,
+    onSkipClarification: () -> Unit,
+) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start,
@@ -727,7 +744,7 @@ private fun AssistantMessageBubble(msg: AssistantMessage) {
         Surface(
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier.widthIn(max = 328.dp),
         ) {
             Column(
                 modifier = Modifier.padding(12.dp),
@@ -748,6 +765,148 @@ private fun AssistantMessageBubble(msg: AssistantMessage) {
                         }
                     }
                 }
+                msg.clarification?.let { clarification ->
+                    ClarificationWidget(
+                        request = clarification,
+                        enabled = !isBusy && clarification.selectedValue == null,
+                        onSelect = onSelectClarification,
+                        onSkip = onSkipClarification,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClarificationWidget(
+    request: ClarificationRequest,
+    enabled: Boolean,
+    onSelect: (ClarificationOption) -> Unit,
+    onSkip: () -> Unit,
+) {
+    val answered = request.selectedValue != null
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (answered) {
+                MaterialTheme.colorScheme.outlineVariant
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            },
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("assistant_clarification_widget"),
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.HelpOutline,
+                    contentDescription = null,
+                    tint = if (answered) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = request.question,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                request.options.forEach { option ->
+                    val isSelected = request.selectedValue == option.value
+                    Surface(
+                        onClick = { onSelect(option) },
+                        enabled = enabled,
+                        shape = RoundedCornerShape(12.dp),
+                        color = when {
+                            isSelected -> MaterialTheme.colorScheme.primaryContainer
+                            answered -> MaterialTheme.colorScheme.surfaceContainerLow
+                            else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = when {
+                                isSelected -> MaterialTheme.colorScheme.primary
+                                answered -> MaterialTheme.colorScheme.outlineVariant
+                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                            },
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("assistant_clarification_option"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = when {
+                                    isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    answered -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!answered) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Or type your own answer",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    androidx.compose.material3.TextButton(
+                        onClick = onSkip,
+                        enabled = enabled,
+                        modifier = Modifier.testTag("assistant_clarification_skip"),
+                    ) {
+                        Text("Let AI decide")
+                    }
+                }
+            } else if (request.selectedValue == "__skip__") {
+                Text(
+                    text = "Asked AI to choose",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

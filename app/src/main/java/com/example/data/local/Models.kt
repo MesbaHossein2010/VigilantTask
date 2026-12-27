@@ -345,4 +345,6 @@ data class AlarmSettings(
     val updateRemindAfterMillis: Long = 0L,
     val updateLastCheckMillis: Long = 0L,
     val updateLastNotifiedVersionKey: String = "",
+    val assistantCustomInstructions: String = "",
+    val assistantClarifyEnabled: Boolean = true,
 )

@@ -47,16 +47,20 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -263,7 +267,9 @@ fun SettingsScreen(
         hasNotifPerm,
         canExact,
         canFsi,
+        if (showOemLockScreenRow) oemLockConfirmed else null,
         batteryReady,
+        if (showAutoStartRow) autoStartConfirmed else null,
         accessibilityEnabled,
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activityGranted else null,
     )
@@ -801,6 +807,18 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    item {
+                        AiCustomInstructionsCard(
+                            savedInstructions = settings.assistantCustomInstructions,
+                            clarifyEnabled = settings.assistantClarifyEnabled,
+                            onToggleClarify = { enabled ->
+                                onUpdateSettings { it.copy(assistantClarifyEnabled = enabled) }
+                            },
+                            onSave = { updated ->
+                                onUpdateSettings { it.copy(assistantCustomInstructions = updated.trim().take(2000)) }
+                            },
+                        )
+                    }
                 }
 
                 SettingsCategory.DATA -> {
@@ -951,6 +969,162 @@ fun SettingsScreen(
             onConfirmImport = onImportGoogleTasks,
             onDismiss = { showGoogleTasksImport = false },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiCustomInstructionsCard(
+    savedInstructions: String,
+    clarifyEnabled: Boolean,
+    onToggleClarify: (Boolean) -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var draft by remember(savedInstructions) { mutableStateOf(savedInstructions) }
+    var showSavedBanner by remember { mutableStateOf(false) }
+    val hasChanges = draft.trim() != savedInstructions.trim()
+    val semantic = VigilThemeTokens.colors
+
+    val quickSnippets = remember {
+        listOf(
+            "Ask if list is unclear",
+            "Prefer 8:30 AM defaults",
+            "Keep replies super brief",
+            "Ask before alarms",
+        )
+    }
+
+    LaunchedEffect(showSavedBanner) {
+        if (showSavedBanner) {
+            kotlinx.coroutines.delay(2500L)
+            showSavedBanner = false
+        }
+    }
+
+    SettingsCard(
+        title = "Behavior & Custom Instructions",
+        icon = Icons.Rounded.Tune,
+        accent = MaterialTheme.colorScheme.secondary,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Ask clarifying questions",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = if (clarifyEnabled) {
+                        "Rarely asks with quick chips when a required detail truly can't be guessed."
+                    } else {
+                        "Off — AI always guesses or uses sensible defaults right away."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = clarifyEnabled,
+                onCheckedChange = onToggleClarify,
+                modifier = Modifier.testTag("settings_ai_clarify_switch"),
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Text(
+            text = "Guide how Vigil AI creates, organizes, and talks about your tasks. Applies to both chat and voice commands.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { if (it.length <= 2000) draft = it },
+            label = { Text("Instructions for Vigil AI") },
+            placeholder = {
+                Text("e.g., Put errands in Shopping. Use short replies. Ask before creating full-screen alarms.")
+            },
+            minLines = 3,
+            maxLines = 6,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_ai_custom_instructions_input"),
+            supportingText = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (showSavedBanner) "Saved" else "Local only · sent with AI requests",
+                        color = if (showSavedBanner) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("${draft.length} / 2000")
+                }
+            },
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            quickSnippets.forEach { snippet ->
+                FilterChip(
+                    selected = draft.contains(snippet, ignoreCase = true),
+                    onClick = {
+                        if (!draft.contains(snippet, ignoreCase = true)) {
+                            val next = if (draft.isBlank()) {
+                                "- $snippet."
+                            } else {
+                                "${draft.trimEnd()}\n- $snippet."
+                            }
+                            if (next.length <= 2000) draft = next
+                        }
+                    },
+                    label = { Text(snippet) },
+                    modifier = Modifier.testTag("settings_ai_instruction_chip"),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (draft.isNotEmpty() || savedInstructions.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        draft = ""
+                        onSave("")
+                        showSavedBanner = true
+                    },
+                    modifier = Modifier.testTag("settings_ai_custom_instructions_clear"),
+                ) {
+                    Text("Clear")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Button(
+                onClick = {
+                    onSave(draft)
+                    showSavedBanner = true
+                },
+                enabled = hasChanges,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.testTag("settings_ai_custom_instructions_save"),
+            ) {
+                Text("Save")
+            }
+        }
     }
 }
 
