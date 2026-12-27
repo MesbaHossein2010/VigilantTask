@@ -175,6 +175,9 @@ fun SettingsScreen(
     var showCompletionSoundPicker by remember { mutableStateOf(false) }
     var showGoogleTasksImport by remember { mutableStateOf(false) }
     var autoStartHint by remember { mutableStateOf<String?>(null) }
+    var oemLockConfirmed by remember { mutableStateOf(OemAutoStartHelper.isLockScreenConfirmed(context)) }
+    var autoStartConfirmed by remember { mutableStateOf(OemAutoStartHelper.isAutoStartConfirmed(context)) }
+    var batteryConfirmed by remember { mutableStateOf(OemAutoStartHelper.isBatteryConfirmed(context)) }
 
     BackHandler(enabled = selectedCategory != null) {
         selectedCategory = null
@@ -208,6 +211,9 @@ fun SettingsScreen(
                         context,
                         Manifest.permission.ACTIVITY_RECOGNITION,
                     ) == PackageManager.PERMISSION_GRANTED
+                oemLockConfirmed = OemAutoStartHelper.isLockScreenConfirmed(context)
+                autoStartConfirmed = OemAutoStartHelper.isAutoStartConfirmed(context)
+                batteryConfirmed = OemAutoStartHelper.isBatteryConfirmed(context)
                 refreshTick++
             }
         }
@@ -247,12 +253,15 @@ fun SettingsScreen(
     val canExact = remember(refreshTick) { VigilNotificationHelper.canScheduleExactAlarms(context) }
     val canFsi = remember(refreshTick) { VigilNotificationHelper.canUseFullScreenIntent(context) }
     val isBatteryUnrestricted = remember(refreshTick) { VigilNotificationHelper.isIgnoringBatteryOptimizations(context) }
+    val batteryReady = isBatteryUnrestricted || batteryConfirmed
+    val showOemLockScreenRow = remember { OemAutoStartHelper.needsOemLockScreenPopupPermission() }
+    val showAutoStartRow = remember { OemAutoStartHelper.needsOemAutoStartPermission() }
 
     val coreChecks = listOfNotNull(
         hasNotifPerm,
         canExact,
         canFsi,
-        isBatteryUnrestricted,
+        batteryReady,
         accessibilityEnabled,
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activityGranted else null,
     )
@@ -317,7 +326,12 @@ fun SettingsScreen(
 
     val batteryGuide = PermissionGuideSpec(
         title = "Unrestricted Battery",
-        isGranted = isBatteryUnrestricted,
+        isGranted = batteryReady,
+        statusBadgeText = when {
+            isBatteryUnrestricted -> "Enabled"
+            batteryConfirmed -> "Confirmed"
+            else -> "Action Needed"
+        },
         icon = Icons.Rounded.BatteryChargingFull,
         shortSummary = "Stops Android from putting Vigil to sleep",
         whyWeNeedIt = "Battery Saver can kill background timers, pre-reminders, and home screen widget refreshes when your screen is off.",
@@ -326,6 +340,18 @@ fun SettingsScreen(
             "Find Vigil (or select \"All apps\" at the top).",
             "Choose \"Don't optimize\" or \"Unrestricted\".",
         ),
+        note = if (!isBatteryUnrestricted && OemAutoStartHelper.needsOemAutoStartPermission()) {
+            "On ${OemAutoStartHelper.deviceBrandLabel()} phones, setting Battery Saver to \"No restrictions\" may not update Android's check automatically — tap below once you've set it."
+        } else null,
+        isManuallyConfirmed = batteryConfirmed && !isBatteryUnrestricted,
+        manualConfirmLabel = "I set it to Unrestricted / No restrictions",
+        onToggleManualConfirm = if (isBatteryUnrestricted) null else {
+            {
+                val next = !batteryConfirmed
+                OemAutoStartHelper.setBatteryConfirmed(context, next)
+                batteryConfirmed = next
+            }
+        },
         onOpenAction = {
             runCatching { context.startActivity(VigilNotificationHelper.batteryOptimizationSettingsIntent()) }
         },
@@ -333,20 +359,29 @@ fun SettingsScreen(
 
     val oemLockScreenGuide = PermissionGuideSpec(
         title = "Lock Screen & Pop-up (${OemAutoStartHelper.deviceBrandLabel()})",
-        isGranted = false,
+        isGranted = oemLockConfirmed,
+        statusBadgeText = if (oemLockConfirmed) "Confirmed" else "Action Needed",
         icon = Icons.Rounded.Fullscreen,
         shortSummary = OemAutoStartHelper.oemLockScreenPopupSummary(),
         whyWeNeedIt = "Certain phone brands (${OemAutoStartHelper.deviceBrandLabel()} and similar ROMs) add private lock-screen and background pop-up switches on top of Android. Without them, alarms can stay hidden behind your lock screen until you unlock manually. Android does not let apps detect these switches automatically.",
         howToEnableSteps = OemAutoStartHelper.oemLockScreenPopupSteps(),
-        note = "Once enabled, you can tap \"Don't show again\" on the home screen reminder anytime.",
+        note = "Android hides this private switch from apps — tap \"I turned this on\" after enabling it so this item shows a green check.",
+        isManuallyConfirmed = oemLockConfirmed,
+        manualConfirmLabel = "I turned this on",
+        onToggleManualConfirm = {
+            val next = !oemLockConfirmed
+            OemAutoStartHelper.setLockScreenConfirmed(context, next)
+            if (next) OemAutoStartHelper.setLockScreenBannerDismissed(context, true)
+            oemLockConfirmed = next
+        },
         onOpenAction = {
             val result = OemAutoStartHelper.openOemLockScreenPopupSettings(context)
-            oemLockHint = "Opened ${result.destinationLabel}. Enable Show on Lock screen & background pop-ups for Vigil."
+            oemLockHint = "Opened ${result.destinationLabel}. After enabling it, tap here and choose \"I turned this on\"."
         },
     )
 
     LaunchedEffect(openOemGuideToken) {
-        if (openOemGuideToken > 0) {
+        if (openOemGuideToken > 0 && showOemLockScreenRow) {
             selectedCategory = SettingsCategory.PERMISSIONS
             activeGuide = oemLockScreenGuide
         }
@@ -354,7 +389,8 @@ fun SettingsScreen(
 
     val autoStartGuide = PermissionGuideSpec(
         title = "Background Auto-Start",
-        isGranted = false,
+        isGranted = autoStartConfirmed,
+        statusBadgeText = if (autoStartConfirmed) "Confirmed" else "Action Needed",
         icon = Icons.Rounded.PowerSettingsNew,
         shortSummary = "Keeps alarms alive on ${OemAutoStartHelper.deviceBrandLabel()} phones",
         whyWeNeedIt = "Many phone brands add an extra background blocker on top of Android. Without Auto-Start, alarms and reminders can stop firing after clearing recent apps or rebooting.",
@@ -363,10 +399,17 @@ fun SettingsScreen(
             "Find Vigil in the list and turn \"Auto-start\" / \"Auto-launch\" ON.",
             "If shown, also allow \"Run in background\" or add Vigil to \"Never sleeping apps\".",
         ),
-        note = OemAutoStartHelper.manufacturerTip(),
+        note = "${OemAutoStartHelper.manufacturerTip()} Android hides this private switch from apps — tap \"I turned this on\" after enabling it.",
+        isManuallyConfirmed = autoStartConfirmed,
+        manualConfirmLabel = "I turned this on",
+        onToggleManualConfirm = {
+            val next = !autoStartConfirmed
+            OemAutoStartHelper.setAutoStartConfirmed(context, next)
+            autoStartConfirmed = next
+        },
         onOpenAction = {
             val result = OemAutoStartHelper.openAutoStartSettings(context)
-            autoStartHint = "Opened ${result.destinationLabel}. Enable Auto-Start / Unrestricted background activity for Vigil."
+            autoStartHint = "Opened ${result.destinationLabel}. After enabling it, tap here and choose \"I turned this on\"."
         },
     )
 
@@ -568,31 +611,48 @@ fun SettingsScreen(
                                 description = fullScreenGuide.shortSummary,
                                 onShowGuide = { activeGuide = fullScreenGuide },
                             )
-                            if (OemAutoStartHelper.needsOemLockScreenPopupPermission()) {
+                            if (showOemLockScreenRow) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 GuidedPermissionRow(
                                     label = oemLockScreenGuide.title,
-                                    isGranted = false,
-                                    description = oemLockHint ?: oemLockScreenGuide.shortSummary,
-                                    buttonLabel = "Guide",
+                                    isGranted = oemLockConfirmed,
+                                    statusText = "Done",
+                                    description = if (oemLockConfirmed) {
+                                        "Confirmed by you · tap to review"
+                                    } else {
+                                        oemLockHint ?: oemLockScreenGuide.shortSummary
+                                    },
+                                    buttonLabel = if (oemLockConfirmed) "Done" else "Guide",
                                     onShowGuide = { activeGuide = oemLockScreenGuide },
                                 )
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             GuidedPermissionRow(
                                 label = batteryGuide.title,
-                                isGranted = isBatteryUnrestricted,
-                                description = batteryGuide.shortSummary,
+                                isGranted = batteryReady,
+                                statusText = if (isBatteryUnrestricted) "OK" else "Done",
+                                description = if (batteryConfirmed && !isBatteryUnrestricted) {
+                                    "Confirmed by you · tap to review"
+                                } else {
+                                    batteryGuide.shortSummary
+                                },
                                 onShowGuide = { activeGuide = batteryGuide },
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            GuidedPermissionRow(
-                                label = "Background Auto-Start (${OemAutoStartHelper.deviceBrandLabel()})",
-                                isGranted = false,
-                                description = autoStartHint ?: autoStartGuide.shortSummary,
-                                buttonLabel = "Guide",
-                                onShowGuide = { activeGuide = autoStartGuide },
-                            )
+                            if (showAutoStartRow) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                GuidedPermissionRow(
+                                    label = "Background Auto-Start (${OemAutoStartHelper.deviceBrandLabel()})",
+                                    isGranted = autoStartConfirmed,
+                                    statusText = "Done",
+                                    description = if (autoStartConfirmed) {
+                                        "Confirmed by you · tap to review"
+                                    } else {
+                                        autoStartHint ?: autoStartGuide.shortSummary
+                                    },
+                                    buttonLabel = if (autoStartConfirmed) "Done" else "Guide",
+                                    onShowGuide = { activeGuide = autoStartGuide },
+                                )
+                            }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             GuidedPermissionRow(
                                 label = accessibilityGuide.title,

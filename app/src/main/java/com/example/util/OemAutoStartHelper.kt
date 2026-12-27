@@ -392,4 +392,47 @@ object OemAutoStartHelper {
             .putBoolean(KEY_OEM_LOCKSCREEN_BANNER_DISMISSED, dismissed)
             .apply()
     }
+
+    /**
+     * Returns true only on phone brands known to ship an extra Background Auto-Start /
+     * Never-Sleeping-Apps killer on top of standard Android.
+     */
+    fun needsOemAutoStartPermission(): Boolean = normalizedManufacturer() != "generic"
+
+    private const val KEY_OEM_LOCKSCREEN_CONFIRMED = "oem_lockscreen_popup_confirmed"
+    private const val KEY_OEM_AUTOSTART_CONFIRMED = "oem_autostart_confirmed"
+    private const val KEY_OEM_BATTERY_CONFIRMED = "oem_battery_no_restrictions_confirmed"
+
+    fun isLockScreenConfirmed(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OEM_LOCKSCREEN_CONFIRMED, false)
+
+    fun setLockScreenConfirmed(context: Context, confirmed: Boolean) {
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_OEM_LOCKSCREEN_CONFIRMED, confirmed)
+            .apply()
+    }
+
+    fun isAutoStartConfirmed(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OEM_AUTOSTART_CONFIRMED, false)
+
+    fun setAutoStartConfirmed(context: Context, confirmed: Boolean) {
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_OEM_AUTOSTART_CONFIRMED, confirmed)
+            .apply()
+    }
+
+    fun isBatteryConfirmed(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OEM_BATTERY_CONFIRMED, false)
+
+    fun setBatteryConfirmed(context: Context, confirmed: Boolean) {
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_OEM_BATTERY_CONFIRMED, confirmed)
+            .apply()
+    }
 }

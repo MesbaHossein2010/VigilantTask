@@ -21,6 +21,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +48,10 @@ data class PermissionGuideSpec(
     val howToEnableSteps: List<String>,
     val actionLabel: String = "Open Settings",
     val note: String? = null,
+    val statusBadgeText: String? = null,
+    val isManuallyConfirmed: Boolean = false,
+    val manualConfirmLabel: String? = null,
+    val onToggleManualConfirm: (() -> Unit)? = null,
     val onOpenAction: () -> Unit,
 )
 
@@ -101,7 +106,7 @@ fun PermissionGuideDialog(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (spec.isGranted) "Enabled" else "Action Needed",
+                            text = spec.statusBadgeText ?: if (spec.isGranted) "Enabled" else "Action Needed",
                             style = MonoTimeStyle,
                             color = statusColor,
                         )
@@ -188,6 +193,33 @@ fun PermissionGuideDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                if (spec.onToggleManualConfirm != null) {
+                    OutlinedButton(
+                        onClick = {
+                            spec.onToggleManualConfirm.invoke()
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = if (spec.isManuallyConfirmed) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = if (spec.isManuallyConfirmed) MaterialTheme.colorScheme.onSurfaceVariant else semantic.success,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (spec.isManuallyConfirmed) {
+                                "Reset to Action Needed"
+                            } else {
+                                spec.manualConfirmLabel ?: "I turned this on"
+                            },
+                            color = if (spec.isManuallyConfirmed) MaterialTheme.colorScheme.onSurfaceVariant else semantic.success,
+                        )
+                    }
                 }
             }
         },

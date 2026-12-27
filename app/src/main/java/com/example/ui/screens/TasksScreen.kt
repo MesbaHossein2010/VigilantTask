@@ -188,11 +188,15 @@ fun TasksScreen(
     val hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context)
     val canExact = VigilNotificationHelper.canScheduleExactAlarms(context)
     val canFsi = VigilNotificationHelper.canUseFullScreenIntent(context)
-    val batteryOk = VigilNotificationHelper.isIgnoringBatteryOptimizations(context)
+    val batteryOk = VigilNotificationHelper.isIgnoringBatteryOptimizations(context) ||
+        com.example.util.OemAutoStartHelper.isBatteryConfirmed(context)
     val needsPermissionAttention = !hasNotifPerm || !canExact || !canFsi || !batteryOk
     val oemPopupRelevant = remember { com.example.util.OemAutoStartHelper.needsOemLockScreenPopupPermission() }
-    var oemPopupBannerDismissed by remember {
-        mutableStateOf(com.example.util.OemAutoStartHelper.isLockScreenBannerDismissed(context))
+    var oemPopupBannerDismissed by remember(now) {
+        mutableStateOf(
+            com.example.util.OemAutoStartHelper.isLockScreenBannerDismissed(context) ||
+                com.example.util.OemAutoStartHelper.isLockScreenConfirmed(context),
+        )
     }
 
     // Minimal top-level quick filter bar (unified Tasks model — no separate Alarms concept)
