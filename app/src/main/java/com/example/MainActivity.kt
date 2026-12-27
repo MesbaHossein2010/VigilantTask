@@ -663,6 +663,7 @@ private fun VigilRootApp(
                             assistantViewModel.skipClarification(msgId)
                             showAssistantSheet = true
                         },
+                        onRetry = assistantViewModel::retryQuickVoice,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -895,6 +896,7 @@ private fun VigilRootApp(
                             assistantViewModel.skipClarification(msgId)
                             showAssistantSheet = true
                         },
+                        onRetry = assistantViewModel::retryQuickVoice,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(start = 16.dp, end = 16.dp, bottom = 88.dp),

@@ -57,7 +57,10 @@ sealed interface QuickVoiceState {
         val messageId: String? = null,
         val clarification: ClarificationRequest? = null,
     ) : QuickVoiceState
-    data class Error(val message: String) : QuickVoiceState
+    data class Error(
+        val message: String,
+        val canRetry: Boolean = false,
+    ) : QuickVoiceState
 }
 
 class AssistantViewModel(application: Application) : AndroidViewModel(application) {
@@ -90,6 +93,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _voiceError = MutableStateFlow<String?>(null)
     val voiceError: StateFlow<String?> = _voiceError.asStateFlow()
+
+    private val _canRetryVoiceTranscribe = MutableStateFlow(false)
+    val canRetryVoiceTranscribe: StateFlow<Boolean> = _canRetryVoiceTranscribe.asStateFlow()
 
     private val _quickVoiceState = MutableStateFlow<QuickVoiceState>(QuickVoiceState.Idle)
     val quickVoiceState: StateFlow<QuickVoiceState> = _quickVoiceState.asStateFlow()
@@ -128,6 +134,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var lastFailedPrompt: String? = null
     private var lastFailedImageUri: Uri? = null
+    private var lastFailedVoiceBytes: ByteArray? = null
+    private var lastFailedQuickVoiceBytes: ByteArray? = null
+    private var lastFailedQuickVoiceTranscript: String? = null
 
     private val listPalette = listOf(
         0xFF3B82F6L,
@@ -188,14 +197,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearVoiceError() {
         _voiceError.value = null
+        lastFailedVoiceBytes = null
+        _canRetryVoiceTranscribe.value = false
     }
 
     fun dismissQuickVoice() {
         _quickVoiceState.value = QuickVoiceState.Idle
+        lastFailedQuickVoiceBytes = null
+        lastFailedQuickVoiceTranscript = null
     }
 
     fun showQuickVoiceError(message: String) {
-        _quickVoiceState.value = QuickVoiceState.Error(message)
+        _quickVoiceState.value = QuickVoiceState.Error(message, canRetry = false)
     }
 
     fun runQuickVoiceCommand(file: File) {
@@ -204,31 +217,85 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         ) return
         ensureApiKeyReadyError()?.let { err ->
             runCatching { file.delete() }
-            _quickVoiceState.value = QuickVoiceState.Error(err)
+            _quickVoiceState.value = QuickVoiceState.Error(err, canRetry = false)
             return
         }
+        lastFailedQuickVoiceBytes = null
+        lastFailedQuickVoiceTranscript = null
         _quickVoiceState.value = QuickVoiceState.Transcribing
         viewModelScope.launch {
-            try {
-                val bytes = withContext(Dispatchers.IO) {
-                    try {
-                        if (file.exists()) file.readBytes() else ByteArray(0)
-                    } finally {
-                        runCatching { file.delete() }
-                    }
+            val bytes = withContext(Dispatchers.IO) {
+                try {
+                    if (file.exists()) file.readBytes() else ByteArray(0)
+                } finally {
+                    runCatching { file.delete() }
                 }
-                if (bytes.isEmpty()) {
-                    _quickVoiceState.value = QuickVoiceState.Error("Recording was empty. Try speaking closer to the mic.")
-                    return@launch
-                }
-                val transcript = engine.transcribeAudio(bytes, mimeType = "audio/mp4")
-                if (transcript.isBlank()) {
-                    _quickVoiceState.value = QuickVoiceState.Error("No clear speech detected. Try again.")
-                    return@launch
-                }
+            }
+            if (bytes.isEmpty()) {
+                _quickVoiceState.value = QuickVoiceState.Error(
+                    "Recording was empty. Try speaking closer to the mic.",
+                    canRetry = false,
+                )
+                return@launch
+            }
+            executeQuickVoice(audioBytes = bytes, preTranscribed = null, appendUserMessage = true)
+        }
+    }
 
-                _quickVoiceState.value = QuickVoiceState.Applying(transcript)
-                val historySnapshot = _messages.value
+    fun retryQuickVoice() {
+        if (_quickVoiceState.value is QuickVoiceState.Transcribing ||
+            _quickVoiceState.value is QuickVoiceState.Applying
+        ) return
+        ensureApiKeyReadyError()?.let { err ->
+            _quickVoiceState.value = QuickVoiceState.Error(err, canRetry = hasQuickVoiceRetryData())
+            return
+        }
+        val savedTranscript = lastFailedQuickVoiceTranscript
+        val savedBytes = lastFailedQuickVoiceBytes
+        if (savedTranscript == null && savedBytes == null) return
+        viewModelScope.launch {
+            if (savedTranscript != null) {
+                executeQuickVoice(audioBytes = null, preTranscribed = savedTranscript, appendUserMessage = false)
+            } else if (savedBytes != null) {
+                executeQuickVoice(audioBytes = savedBytes, preTranscribed = null, appendUserMessage = true)
+            }
+        }
+    }
+
+    private fun hasQuickVoiceRetryData(): Boolean =
+        lastFailedQuickVoiceTranscript != null || lastFailedQuickVoiceBytes != null
+
+    private suspend fun executeQuickVoice(
+        audioBytes: ByteArray?,
+        preTranscribed: String?,
+        appendUserMessage: Boolean,
+    ) {
+        try {
+            val transcript = if (preTranscribed != null) {
+                preTranscribed
+            } else {
+                val bytes = audioBytes ?: return
+                lastFailedQuickVoiceBytes = bytes
+                _quickVoiceState.value = QuickVoiceState.Transcribing
+                val result = engine.transcribeAudio(bytes, mimeType = "audio/mp4")
+                if (result.isBlank()) {
+                    lastFailedQuickVoiceBytes = null
+                    _quickVoiceState.value = QuickVoiceState.Error(
+                        "No clear speech detected. Try again.",
+                        canRetry = false,
+                    )
+                    return
+                }
+                lastFailedQuickVoiceBytes = null
+                result
+            }
+
+            lastFailedQuickVoiceTranscript = transcript
+            lastFailedPrompt = transcript
+            lastFailedImageUri = null
+            _quickVoiceState.value = QuickVoiceState.Applying(transcript)
+            val historySnapshot = _messages.value
+            if (appendUserMessage) {
                 _messages.update {
                     it + AssistantMessage(
                         id = UUID.randomUUID().toString(),
@@ -236,75 +303,82 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         text = transcript,
                     )
                 }
+            }
 
-                val tasks = repository.allTasksWithDetails.first()
-                val lists = repository.allLists.first()
-                val settings = settingsRepo.getSettings()
-                val focusPresets = app.dao.getFocusPresetsSync()
-                val since60d = System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L
-                val focusHistory = app.dao.getFocusSessionRecordsSince(since60d)
-                val turn = engine.runTurn(
-                    userPrompt = transcript,
-                    imageUri = null,
-                    recentMessages = historySnapshot,
-                    tasks = tasks,
-                    lists = lists,
-                    settings = settings,
-                    focusPresets = focusPresets,
-                    focusHistory = focusHistory,
-                )
+            val tasks = repository.allTasksWithDetails.first()
+            val lists = repository.allLists.first()
+            val settings = settingsRepo.getSettings()
+            val focusPresets = app.dao.getFocusPresetsSync()
+            val since60d = System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L
+            val focusHistory = app.dao.getFocusSessionRecordsSince(since60d)
+            val turn = engine.runTurn(
+                userPrompt = transcript,
+                imageUri = null,
+                recentMessages = historySnapshot,
+                tasks = tasks,
+                lists = lists,
+                settings = settings,
+                focusPresets = focusPresets,
+                focusHistory = focusHistory,
+            )
 
-                val applied = mutableListOf<AppliedActionBadge>()
-                val queued = mutableListOf<PendingConfirmation>()
-                val messageId = UUID.randomUUID().toString()
-                for (warning in turn.parseWarnings) {
-                    applied.add(AppliedActionBadge(label = warning, succeeded = false))
-                }
-                for (action in turn.actions) {
-                    if (action.isDestructive) {
-                        queued.add(
-                            PendingConfirmation(
-                                id = UUID.randomUUID().toString(),
-                                messageId = messageId,
-                                action = action,
-                            )
+            val applied = mutableListOf<AppliedActionBadge>()
+            val queued = mutableListOf<PendingConfirmation>()
+            val messageId = UUID.randomUUID().toString()
+            for (warning in turn.parseWarnings) {
+                applied.add(AppliedActionBadge(label = warning, succeeded = false))
+            }
+            for (action in turn.actions) {
+                if (action.isDestructive) {
+                    queued.add(
+                        PendingConfirmation(
+                            id = UUID.randomUUID().toString(),
+                            messageId = messageId,
+                            action = action,
                         )
-                    } else {
-                        applied.add(executeAction(action, settings))
-                    }
-                }
-                if (queued.isNotEmpty()) {
-                    _pendingConfirmations.update { it + queued }
-                }
-                _messages.update {
-                    it + AssistantMessage(
-                        id = messageId,
-                        role = MessageRole.ASSISTANT,
-                        text = turn.reply,
-                        appliedActions = applied,
-                        clarification = turn.clarification,
-                        pendingCount = queued.size,
                     )
+                } else {
+                    applied.add(executeAction(action, settings))
                 }
-                _quickVoiceState.value = QuickVoiceState.Done(
-                    reply = turn.reply,
-                    badges = applied,
-                    pendingConfirmationId = queued.firstOrNull()?.id,
-                    messageId = messageId,
+            }
+            if (queued.isNotEmpty()) {
+                _pendingConfirmations.update { it + queued }
+            }
+            _messages.update {
+                it + AssistantMessage(
+                    id = messageId,
+                    role = MessageRole.ASSISTANT,
+                    text = turn.reply,
+                    appliedActions = applied,
                     clarification = turn.clarification,
-                )
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Quick voice command timed out", e)
-                _quickVoiceState.value = QuickVoiceState.Error("Request timed out. Please try again.")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Quick voice command failed", e)
-                com.example.util.VigilDiagnostics.error(TAG, "Quick voice failed", e)
-                _quickVoiceState.value = QuickVoiceState.Error(
-                    formatAssistantError(e, "Couldn't process voice command."),
+                    pendingCount = queued.size,
                 )
             }
+            lastFailedQuickVoiceBytes = null
+            lastFailedQuickVoiceTranscript = null
+            lastFailedPrompt = null
+            _quickVoiceState.value = QuickVoiceState.Done(
+                reply = turn.reply,
+                badges = applied,
+                pendingConfirmationId = queued.firstOrNull()?.id,
+                messageId = messageId,
+                clarification = turn.clarification,
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Quick voice command timed out", e)
+            _quickVoiceState.value = QuickVoiceState.Error(
+                "Request timed out. Tap Retry to send it again.",
+                canRetry = hasQuickVoiceRetryData(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Quick voice command failed", e)
+            com.example.util.VigilDiagnostics.error(TAG, "Quick voice failed", e)
+            _quickVoiceState.value = QuickVoiceState.Error(
+                message = formatAssistantError(e, "Couldn't process voice command."),
+                canRetry = hasQuickVoiceRetryData(),
+            )
         }
     }
 
@@ -313,41 +387,70 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         ensureApiKeyReadyError()?.let { err ->
             runCatching { file.delete() }
             _voiceError.value = err
+            _canRetryVoiceTranscribe.value = false
+            return
+        }
+        _voiceError.value = null
+        lastFailedVoiceBytes = null
+        _canRetryVoiceTranscribe.value = false
+        _isTranscribing.value = true
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                try {
+                    if (file.exists()) file.readBytes() else ByteArray(0)
+                } finally {
+                    runCatching { file.delete() }
+                }
+            }
+            if (bytes.isEmpty()) {
+                _voiceError.value = "Recording was empty. Try speaking closer to the mic."
+                _isTranscribing.value = false
+                return@launch
+            }
+            runVoiceTranscription(bytes)
+        }
+    }
+
+    fun retryVoiceTranscription() {
+        if (_isTranscribing.value) return
+        val bytes = lastFailedVoiceBytes ?: return
+        ensureApiKeyReadyError()?.let { err ->
+            _voiceError.value = err
             return
         }
         _voiceError.value = null
         _isTranscribing.value = true
         viewModelScope.launch {
-            try {
-                val bytes = withContext(Dispatchers.IO) {
-                    try {
-                        if (file.exists()) file.readBytes() else ByteArray(0)
-                    } finally {
-                        runCatching { file.delete() }
-                    }
-                }
-                if (bytes.isEmpty()) {
-                    _voiceError.value = "Recording was empty. Try speaking closer to the mic."
-                    return@launch
-                }
-                val transcript = engine.transcribeAudio(bytes, mimeType = "audio/mp4")
-                if (transcript.isBlank()) {
-                    _voiceError.value = "No clear speech detected. Please try again."
-                } else {
-                    _transcribedDraft.value = transcript
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Voice transcription timed out", e)
-                _voiceError.value = "Transcription timed out. Please try again."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Voice transcription failed", e)
-                com.example.util.VigilDiagnostics.error(TAG, "Voice transcribe failed", e)
-                _voiceError.value = formatAssistantError(e, "Couldn't transcribe audio right now.")
-            } finally {
-                _isTranscribing.value = false
+            runVoiceTranscription(bytes)
+        }
+    }
+
+    private suspend fun runVoiceTranscription(bytes: ByteArray) {
+        try {
+            lastFailedVoiceBytes = bytes
+            val transcript = engine.transcribeAudio(bytes, mimeType = "audio/mp4")
+            if (transcript.isBlank()) {
+                lastFailedVoiceBytes = null
+                _canRetryVoiceTranscribe.value = false
+                _voiceError.value = "No clear speech detected. Please try again."
+            } else {
+                lastFailedVoiceBytes = null
+                _canRetryVoiceTranscribe.value = false
+                _transcribedDraft.value = transcript
             }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Voice transcription timed out", e)
+            _canRetryVoiceTranscribe.value = true
+            _voiceError.value = "Transcription timed out. Tap Retry to try again."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Voice transcription failed", e)
+            com.example.util.VigilDiagnostics.error(TAG, "Voice transcribe failed", e)
+            _canRetryVoiceTranscribe.value = true
+            _voiceError.value = formatAssistantError(e, "Couldn't transcribe audio right now.")
+        } finally {
+            _isTranscribing.value = false
         }
     }
 
@@ -358,6 +461,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         _attachedImageUri.value = null
         lastFailedPrompt = null
         lastFailedImageUri = null
+        lastFailedVoiceBytes = null
+        _canRetryVoiceTranscribe.value = false
     }
 
     fun retryLast() {

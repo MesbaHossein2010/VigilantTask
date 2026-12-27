@@ -122,6 +122,7 @@ fun VigilAssistantSheet(
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
     val transcribedDraft by viewModel.transcribedDraft.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
+    val canRetryVoiceTranscribe by viewModel.canRetryVoiceTranscribe.collectAsStateWithLifecycle()
     val hasApiKey by viewModel.hasApiKey.collectAsStateWithLifecycle()
     val activeProvider by viewModel.activeProvider.collectAsStateWithLifecycle()
 
@@ -554,6 +555,24 @@ fun VigilAssistantSheet(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f),
                     )
+                    if (canRetryVoiceTranscribe) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { viewModel.retryVoiceTranscription() },
+                            modifier = Modifier.testTag("assistant_voice_retry_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Retry",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
                     IconButton(onClick = { viewModel.clearVoiceError() }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -1048,14 +1067,22 @@ private fun ErrorMessageBubble(
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(
+            androidx.compose.material3.TextButton(
                 onClick = onRetry,
-                modifier = Modifier.testTag("assistant_retry_button"),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("assistant_retry_button"),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Retry request",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Retry",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
                 )
             }
         }
