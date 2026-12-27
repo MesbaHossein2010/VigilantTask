@@ -266,13 +266,24 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteList(list: TaskListEntity) {
+    fun deleteList(list: TaskListEntity, moveTasksToListId: Long? = null) {
         viewModelScope.launch {
-            repository.deleteList(list)
+            val currentLists = lists.value
+            if (currentLists.size <= 1) {
+                _messages.emit(SnackbarMessage.Info("At least one list is required"))
+                return@launch
+            }
+            val targetName = moveTasksToListId?.let { id -> currentLists.firstOrNull { it.id == id }?.name }
+            repository.deleteList(list, moveTasksToListId)
             if (_selectedCustomListId.value == list.id) {
                 _selectedCustomListId.value = null
             }
-            _messages.emit(SnackbarMessage.Info("Deleted \"${list.name}\""))
+            val msg = if (targetName != null) {
+                "Deleted \"${list.name}\" · tasks moved to \"$targetName\""
+            } else {
+                "Deleted \"${list.name}\""
+            }
+            _messages.emit(SnackbarMessage.Info(msg))
         }
     }
 

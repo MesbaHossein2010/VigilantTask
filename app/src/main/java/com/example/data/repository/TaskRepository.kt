@@ -40,12 +40,30 @@ class TaskRepository(
         WidgetUpdater.updateAllWidgets(context)
     }
 
-    suspend fun deleteList(list: TaskListEntity) {
-        if (list.isDefault) return
-        val tasksInList = dao.getAllTasksSync().filter { it.listId == list.id }
-        tasksInList.forEach {
-            AlarmScheduler.cancelTask(context, it.id, it.preReminderMinutes)
-            VigilNotificationHelper.cancelTaskNotifications(context, it.id, it.preReminderMinutes)
+    suspend fun deleteList(list: TaskListEntity, moveTasksToListId: Long? = null) {
+        val allLists = dao.getAllListsSync()
+        if (allLists.size <= 1) return
+
+        val fallbackTarget = allLists.firstOrNull { it.id == moveTasksToListId && it.id != list.id }
+            ?: allLists.firstOrNull { it.id != list.id }
+            ?: return
+
+        if (moveTasksToListId != null) {
+            dao.moveTasksToList(
+                sourceListId = list.id,
+                targetListId = fallbackTarget.id,
+                now = System.currentTimeMillis(),
+            )
+        } else {
+            val tasksInList = dao.getAllTasksSync().filter { it.listId == list.id }
+            tasksInList.forEach {
+                AlarmScheduler.cancelTask(context, it.id, it.preReminderMinutes)
+                VigilNotificationHelper.cancelTaskNotifications(context, it.id, it.preReminderMinutes)
+            }
+        }
+
+        if (list.isDefault) {
+            dao.updateList(fallbackTarget.copy(isDefault = true))
         }
         dao.deleteList(list)
         WidgetUpdater.updateAllWidgets(context)

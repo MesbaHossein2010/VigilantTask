@@ -63,11 +63,12 @@ fun ListsScreen(
     allTasks: List<TaskWithDetails>,
     onOpenList: (Long) -> Unit,
     onSaveList: (name: String, colorHex: Long, existing: TaskListEntity?) -> Unit,
-    onDeleteList: (TaskListEntity) -> Unit,
+    onDeleteList: (TaskListEntity, Long?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = VigilThemeTokens.colors
     var editingList by remember { mutableStateOf<TaskListEntity?>(null) }
+    var listPendingDelete by remember { mutableStateOf<TaskListEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -190,8 +191,18 @@ fun ListsScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (!list.isDefault) {
-                            IconButton(onClick = { onDeleteList(list) }) {
+                        if (lists.size > 1) {
+                            IconButton(
+                                onClick = {
+                                    val taskCount = allTasks.count { it.task.listId == list.id }
+                                    if (taskCount == 0) {
+                                        onDeleteList(list, null)
+                                    } else {
+                                        listPendingDelete = list
+                                    }
+                                },
+                                modifier = Modifier.testTag("delete_list_button_${list.id}"),
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
                                     contentDescription = "Delete list",
@@ -213,6 +224,54 @@ fun ListsScreen(
                 showCreateDialog = false
             },
             onDismiss = { showCreateDialog = false },
+        )
+    }
+
+    listPendingDelete?.let { pending ->
+        val totalTasksInList = allTasks.count { it.task.listId == pending.id }
+        val fallbackList = lists.firstOrNull { it.id != pending.id }
+        AlertDialog(
+            onDismissRequest = { listPendingDelete = null },
+            title = { Text("Delete \"${pending.name}\"?") },
+            text = {
+                val taskWord = if (totalTasksInList == 1) "task" else "tasks"
+                Text(
+                    text = if (fallbackList != null) {
+                        "This list contains $totalTasksInList $taskWord. Move them to \"${fallbackList.name}\" or delete them with the list?"
+                    } else {
+                        "This list contains $totalTasksInList $taskWord. Delete them with the list?"
+                    },
+                )
+            },
+            confirmButton = {
+                if (fallbackList != null) {
+                    Button(
+                        onClick = {
+                            onDeleteList(pending, fallbackList.id)
+                            listPendingDelete = null
+                        },
+                        modifier = Modifier.testTag("delete_list_move_tasks_button"),
+                    ) {
+                        Text("Move & Delete")
+                    }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            onDeleteList(pending, null)
+                            listPendingDelete = null
+                        },
+                        modifier = Modifier.testTag("delete_list_all_button"),
+                    ) {
+                        Text("Delete All", color = semantic.critical)
+                    }
+                    TextButton(onClick = { listPendingDelete = null }) {
+                        Text("Cancel")
+                    }
+                }
+            },
         )
     }
 }

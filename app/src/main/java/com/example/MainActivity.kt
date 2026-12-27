@@ -763,7 +763,7 @@ private fun VigilRootApp(
                 floatingActionButton = {
                     if (selectedTab == AppTab.TASKS) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (!aiButtonDismissed) {
@@ -775,15 +775,15 @@ private fun VigilRootApp(
                                 )
                             }
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.secondary,
-                                shadowElevation = 6.dp,
-                                modifier = Modifier.height(56.dp),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.height(48.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier
                                             .fillMaxHeight()
                                             .widthIn(min = 48.dp)
@@ -792,19 +792,21 @@ private fun VigilRootApp(
                                                 onClickLabel = "New task",
                                                 onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
                                             )
-                                            .padding(start = 16.dp, end = 14.dp)
+                                            .padding(start = 11.dp, end = 10.dp)
                                             .testTag("fab_add_task"),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Add,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onSecondary,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                         Text(
                                             text = "Task",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSecondary,
                                             maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                     Box(
@@ -815,17 +817,17 @@ private fun VigilRootApp(
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier
                                             .fillMaxHeight()
-                                            .widthIn(min = 52.dp)
+                                            .widthIn(min = 48.dp)
                                             .background(VigilThemeTokens.colors.critical)
                                             .clickable(
                                                 role = Role.Button,
                                                 onClickLabel = "New nagging task",
                                                 onClick = { viewModel.openNewNaggingTaskEditor(TaskPriority.MEDIUM) },
                                             )
-                                            .padding(start = 12.dp, end = 14.dp)
+                                            .padding(start = 10.dp, end = 12.dp)
                                             .semantics { contentDescription = "New nagging task" }
                                             .testTag("fab_add_nagging_task"),
                                     ) {
@@ -833,13 +835,14 @@ private fun VigilRootApp(
                                             imageVector = Icons.Rounded.NotificationsActive,
                                             contentDescription = null,
                                             tint = Color.White,
-                                            modifier = Modifier.size(19.dp),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                         Text(
                                             text = "Nag",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = Color.White,
                                             maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                 }
@@ -950,13 +953,13 @@ private fun VigilAiFab(
     val bg = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primaryContainer
     val fg = if (isRecording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimaryContainer
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = bg,
-        shadowElevation = 6.dp,
+        shadowElevation = 4.dp,
         tonalElevation = 3.dp,
         modifier = modifier
-            .size(56.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .size(48.dp)
+            .clip(RoundedCornerShape(16.dp))
             .semantics {
                 contentDescription = if (isRecording) {
                     "Stop recording and send voice command"
@@ -977,7 +980,7 @@ private fun VigilAiFab(
                 imageVector = if (isRecording) Icons.Rounded.Mic else Icons.Rounded.AutoAwesome,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(21.dp),
             )
             if (!isRecording) {
                 Icon(
@@ -986,8 +989,8 @@ private fun VigilAiFab(
                     tint = fg.copy(alpha = 0.85f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(7.dp)
-                        .size(12.dp),
+                        .padding(6.dp)
+                        .size(11.dp),
                 )
             }
         }

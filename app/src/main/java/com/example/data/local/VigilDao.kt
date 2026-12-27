@@ -90,6 +90,9 @@ interface VigilDao {
     @Query("UPDATE tasks SET snoozedUntilMillis = NULL, updatedAt = :now WHERE id = :taskId")
     suspend fun clearSnooze(taskId: Long, now: Long)
 
+    @Query("UPDATE tasks SET listId = :targetListId, updatedAt = :now WHERE listId = :sourceListId")
+    suspend fun moveTasksToList(sourceListId: Long, targetListId: Long, now: Long)
+
     // Subtasks
     @Query("SELECT * FROM subtasks WHERE taskId = :taskId ORDER BY sortOrder ASC, id ASC")
     suspend fun getSubtasksForTask(taskId: Long): List<SubtaskEntity>
