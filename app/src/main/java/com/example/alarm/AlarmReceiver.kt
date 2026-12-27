@@ -117,6 +117,9 @@ class AlarmReceiver : BroadcastReceiver() {
                                 taskId = task.id,
                                 isTest = false,
                                 nagStepNumber = if (task.isNagging) task.nagNextIndex + 1 else 0,
+                                initialTitle = task.title,
+                                initialIsNagging = task.isNagging,
+                                initialSnoozeMinutes = settings.defaultSnoozeMinutes,
                             )
                         }
                         DeliveryMode.PERSISTENT, DeliveryMode.STANDARD -> {

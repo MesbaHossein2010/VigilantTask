@@ -1,7 +1,6 @@
 package com.example.alarm
 
-import android.app.KeyguardManager
-import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -209,22 +208,29 @@ class AlarmActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        configureLockScreenFlags()
+    }
+
     private fun releaseLockTaskSafely() {
         runCatching { stopLockTask() }
     }
 
     private fun configureLockScreenFlags() {
+        // Keep display awake immediately so the screen does not dim back off before Compose renders.
+        // Do NOT call requestDismissKeyguard() here — that asks Android to prompt for unlock instead
+        // of displaying the alarm directly over the lock screen.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            km.requestDismissKeyguard(this, null)
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             )
         }
     }

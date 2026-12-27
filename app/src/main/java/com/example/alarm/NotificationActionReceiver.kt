@@ -26,6 +26,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     VigilNotificationHelper.ACTION_DISMISS -> {
                         if (notifId != 0) nm.cancel(notifId)
                         val isPreDismiss = intent.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_PRE_REMINDER, false)
+                        AlarmAudioPlayer.stopReminderSounds()
                         if (!isPreDismiss) {
                             AlarmRingingService.stop(context)
                         }
@@ -37,6 +38,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                     }
                     VigilNotificationHelper.ACTION_DONE -> {
+                        AlarmAudioPlayer.stopReminderSounds()
                         AlarmRingingService.stop(context)
                         if (notifId != 0) nm.cancel(notifId)
                         if (!isTest && taskId > 0L) {
@@ -83,6 +85,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 isPreReminder = false,
                                 preMinutes = preMin,
                                 effectiveDeliveryMode = modeOverride,
+                                playSound = false,
                             )
                         }
                     }

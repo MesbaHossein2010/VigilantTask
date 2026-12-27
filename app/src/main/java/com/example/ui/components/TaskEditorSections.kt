@@ -616,12 +616,12 @@ internal fun TaskEditorAlertOptionsSection(
         }
     }
 
-    val showAlarmAudioControls = if (state.isNagging) {
+    val usesAlarmStream = if (state.isNagging) {
         state.nagAlarmCount > 0
     } else {
         state.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM
     }
-    if (showAlarmAudioControls) {
+    run {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(16.dp),
@@ -653,12 +653,16 @@ internal fun TaskEditorAlertOptionsSection(
                         )
                         Column {
                             Text(
-                                text = "Alarm Volume",
+                                text = "Alert Volume",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Played on your phone's alarm volume stream",
+                                text = when {
+                                    state.isNagging -> "Applies to all nagging notifications & alarms"
+                                    state.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> "Applies to this task's alarm & pre-reminders"
+                                    else -> "Applies to this task's notifications & pre-reminders"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -719,8 +723,8 @@ internal fun TaskEditorAlertOptionsSection(
                             key = previewKey,
                             uri = uri,
                             volumePercent = state.alarmVolumePercent,
-                            usage = AudioAttributes.USAGE_ALARM,
-                            loop = true,
+                            usage = if (usesAlarmStream) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_EVENT,
+                            loop = usesAlarmStream,
                         )
                     },
                     shape = RoundedCornerShape(12.dp),
@@ -1086,7 +1090,7 @@ internal fun TaskEditorDialogs(
             previewUsage = if ((state.isNagging && state.nagAlarmCount > 0) || (!state.isNagging && state.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM)) {
                 AudioAttributes.USAGE_ALARM
             } else {
-                AudioAttributes.USAGE_MEDIA
+                AudioAttributes.USAGE_NOTIFICATION_EVENT
             },
             onSelectBundled = { key ->
                 state.soundKey = key

@@ -61,6 +61,7 @@ class AlarmRingingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaPlayer: MediaPlayer? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
     private var vibrator: Vibrator? = null
     private var fadeJob: Job? = null
     private var tickerJob: Job? = null
@@ -84,27 +85,60 @@ class AlarmRingingService : Service() {
                 val taskId = intent?.getLongExtra(VigilNotificationHelper.EXTRA_TASK_ID, -1L) ?: -1L
                 val isTest = intent?.getBooleanExtra(VigilNotificationHelper.EXTRA_IS_TEST, false) ?: false
                 val nagStepNumber = intent?.getIntExtra(EXTRA_NAG_STEP, 0) ?: 0
-                startAlarm(taskId, isTest, nagStepNumber)
+                val initialTitle = intent?.getStringExtra(EXTRA_INITIAL_TITLE)
+                val initialIsNagging = intent?.getBooleanExtra(EXTRA_INITIAL_IS_NAGGING, false) ?: false
+                val initialSnoozeMinutes = intent?.getIntExtra(EXTRA_INITIAL_SNOOZE_MINUTES, 10) ?: 10
+                startAlarm(
+                    taskId = taskId,
+                    isTest = isTest,
+                    nagStepNumber = nagStepNumber,
+                    initialTitle = initialTitle,
+                    initialIsNagging = initialIsNagging,
+                    initialSnoozeMinutes = initialSnoozeMinutes,
+                )
             }
         }
         return START_STICKY
     }
 
-    private fun startAlarm(taskId: Long, isTest: Boolean, nagStepNumber: Int = 0) {
+    private fun startAlarm(
+        taskId: Long,
+        isTest: Boolean,
+        nagStepNumber: Int = 0,
+        initialTitle: String? = null,
+        initialIsNagging: Boolean = false,
+        initialSnoozeMinutes: Int = 10,
+    ) {
         activeTaskId = taskId
         activeIsTest = isTest
         AlarmAudioPlayer.stop()
+        AlarmAudioPlayer.stopReminderSounds()
 
         val app = application as VigilApplication
+        val canFsi = VigilNotificationHelper.canUseFullScreenIntent(this)
+        if (!canFsi) {
+            com.example.util.VigilDiagnostics.warn(
+                "AlarmRingingService",
+                "Full-screen intent permission denied on Android 14+; alarm may stay in shade until unlocked (taskId=$taskId, isTest=$isTest).",
+            )
+        }
 
-        // Immediately enter foreground with placeholder so Android never throws ForegroundServiceDidNotStartInTimeException
+        // Immediately enter foreground with real title (when provided by AlarmReceiver) so Android's
+        // full-screen intent launches cleanly on the first call without getting clobbered by a placeholder update.
+        val hasInitialMetadata = !initialTitle.isNullOrBlank()
         val initialNotif = VigilNotificationHelper.buildRingingAlarmNotification(
             context = this,
             taskId = taskId,
-            title = if (isTest) "Test Priority Alarm" else "Priority Task Alarm",
-            subtitle = "Waking screen · Manual dismissal required",
+            title = initialTitle?.takeIf { it.isNotBlank() }
+                ?: if (isTest) "Test Priority Alarm" else "Priority Task Alarm",
+            subtitle = if (initialIsNagging) {
+                "Tap Okay or Done"
+            } else {
+                "Waking screen · Manual dismissal required"
+            },
             isTest = isTest,
-            defaultSnoozeMinutes = 10,
+            defaultSnoozeMinutes = initialSnoozeMinutes,
+            isNagging = initialIsNagging,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -183,22 +217,27 @@ class AlarmRingingService : Service() {
                 strict = effectiveStrictGuard,
             )
 
-            // Update foreground notification with real title and default snooze duration
-            val realNotif = VigilNotificationHelper.buildRingingAlarmNotification(
-                context = this@AlarmRingingService,
-                taskId = taskId,
-                title = title,
-                subtitle = "$listName · $soundLabel · Tap to open",
-                isTest = isTest,
-                defaultSnoozeMinutes = settings.defaultSnoozeMinutes,
-                isNagging = task?.isNagging == true,
-            )
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-            nm.notify(NOTIFICATION_ID, realNotif)
+            // Only re-notify if we launched with placeholder metadata so we don't clobber an in-flight full-screen launch.
+            if (!hasInitialMetadata || initialTitle != title || initialSnoozeMinutes != settings.defaultSnoozeMinutes || initialIsNagging != (task?.isNagging == true)) {
+                val realNotif = VigilNotificationHelper.buildRingingAlarmNotification(
+                    context = this@AlarmRingingService,
+                    taskId = taskId,
+                    title = title,
+                    subtitle = "$listName · $soundLabel · Tap to open",
+                    isTest = isTest,
+                    defaultSnoozeMinutes = settings.defaultSnoozeMinutes,
+                    isNagging = task?.isNagging == true,
+                )
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                nm.notify(NOTIFICATION_ID, realNotif)
+            }
 
-            // Launch full-screen AlarmActivity
+            // Direct launch fallback for unlocked/active screens or OEM ROMs that honor alarm-clock BAL exemptions.
             val activityIntent = Intent(this@AlarmRingingService, AlarmActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_USER_ACTION
                 putExtra(VigilNotificationHelper.EXTRA_TASK_ID, taskId)
                 putExtra(VigilNotificationHelper.EXTRA_TITLE, title)
                 putExtra(VigilNotificationHelper.EXTRA_IS_TEST, isTest)
@@ -341,6 +380,7 @@ class AlarmRingingService : Service() {
                 isPreReminder = false,
                 customSubtitle = "Alarm silenced · Tap Okay (wait for next) or Done",
                 effectiveDeliveryMode = com.example.data.local.DeliveryMode.PERSISTENT,
+                playSound = false,
             )
             stopAlarmAndService()
             return
@@ -357,6 +397,7 @@ class AlarmRingingService : Service() {
                         settings = settings,
                         isPreReminder = false,
                         customSubtitle = "Auto-snoozed until ${TimeFormatters.formatClockTime(until)} (${task.snoozeCount + 1}/${settings.maxAutoSnoozes})",
+                        playSound = false,
                     )
                 } else {
                     VigilNotificationHelper.postReminderNotification(
@@ -365,6 +406,7 @@ class AlarmRingingService : Service() {
                         settings = settings,
                         isPreReminder = false,
                         customSubtitle = "Missed alarm · Tap Done or Reschedule",
+                        playSound = false,
                     )
                 }
             }
@@ -375,6 +417,7 @@ class AlarmRingingService : Service() {
                     settings = settings,
                     isPreReminder = false,
                     customSubtitle = "Alarm silenced · Still awaiting your action",
+                    playSound = false,
                 )
             }
             TimeoutAction.REPEAT_SOON -> {
@@ -386,21 +429,40 @@ class AlarmRingingService : Service() {
                     settings = settings,
                     isPreReminder = false,
                     customSubtitle = "Will re-alert at ${TimeFormatters.formatClockTime(until)}",
+                    playSound = false,
                 )
             }
         }
         stopAlarmAndService()
     }
 
+    @Suppress("DEPRECATION")
     private fun acquireWakeLock() {
         releaseWakeLock()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vigil:alarm_wake_lock").apply {
             acquire(15 * 60 * 1000L) // Safe 15-minute ceiling
         }
+        // Briefly wake a sleeping display so stubborn OEM lock screens actually light up for the alarm.
+        if (!pm.isInteractive) {
+            runCatching {
+                screenWakeLock = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "vigil:alarm_screen_wake",
+                ).apply {
+                    acquire(15_000L)
+                }
+            }
+        }
     }
 
     private fun releaseWakeLock() {
+        runCatching {
+            if (screenWakeLock?.isHeld == true) screenWakeLock?.release()
+        }
+        screenWakeLock = null
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
@@ -476,16 +538,30 @@ class AlarmRingingService : Service() {
         const val ACTION_RESURFACE = "com.example.alarm.ACTION_RESURFACE"
         const val ACTION_STOP = "com.example.alarm.ACTION_STOP"
         const val EXTRA_NAG_STEP = "extra_nag_step"
+        const val EXTRA_INITIAL_TITLE = "extra_initial_title"
+        const val EXTRA_INITIAL_IS_NAGGING = "extra_initial_is_nagging"
+        const val EXTRA_INITIAL_SNOOZE_MINUTES = "extra_initial_snooze_minutes"
 
         private val _ringingState = MutableStateFlow<RingingAlarmState?>(null)
         val ringingState: StateFlow<RingingAlarmState?> = _ringingState.asStateFlow()
 
-        fun start(context: Context, taskId: Long, isTest: Boolean = false, nagStepNumber: Int = 0) {
+        fun start(
+            context: Context,
+            taskId: Long,
+            isTest: Boolean = false,
+            nagStepNumber: Int = 0,
+            initialTitle: String? = null,
+            initialIsNagging: Boolean = false,
+            initialSnoozeMinutes: Int = 10,
+        ) {
             val intent = Intent(context, AlarmRingingService::class.java).apply {
                 action = ACTION_START_ALARM
                 putExtra(VigilNotificationHelper.EXTRA_TASK_ID, taskId)
                 putExtra(VigilNotificationHelper.EXTRA_IS_TEST, isTest)
                 if (nagStepNumber > 0) putExtra(EXTRA_NAG_STEP, nagStepNumber)
+                if (!initialTitle.isNullOrBlank()) putExtra(EXTRA_INITIAL_TITLE, initialTitle)
+                putExtra(EXTRA_INITIAL_IS_NAGGING, initialIsNagging)
+                putExtra(EXTRA_INITIAL_SNOOZE_MINUTES, initialSnoozeMinutes)
             }
             ContextCompat.startForegroundService(context, intent)
         }

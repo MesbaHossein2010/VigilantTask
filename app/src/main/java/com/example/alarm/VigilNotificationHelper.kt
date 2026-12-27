@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 object VigilNotificationHelper {
     const val CHANNEL_ALARM_ID = "vigil_full_screen_alarms_v1"
     const val CHANNEL_GENERAL_ID = "vigil_general_reminders_v1"
+    const val CHANNEL_SILENT_REMINDERS_ID = "vigil_custom_volume_reminders_v1"
     const val CHANNEL_PRE_PREFIX = "vigil_sound_channel_"
 
     const val EXTRA_TASK_ID = "extra_task_id"
@@ -113,6 +114,20 @@ object VigilNotificationHelper {
         }
         nm.createNotificationChannel(defaultReminder)
 
+        // High-importance reminder channel with NO channel audio so Vigil can play each task's
+        // chosen sound at its exact customized volume percentage instead of full system volume.
+        val silentReminders = NotificationChannel(
+            CHANNEL_SILENT_REMINDERS_ID,
+            context.getString(R.string.notif_channel_reminders_name),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(R.string.notif_channel_reminders_desc)
+            setSound(null, null)
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannel(silentReminders)
+
         com.example.util.UpdateNotifier.ensureChannel(context)
     }
 
@@ -163,14 +178,18 @@ object VigilNotificationHelper {
     ): Notification {
         ensureBaseChannels(context)
         val fullScreenIntent = Intent(context, AlarmActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_NO_USER_ACTION
             putExtra(EXTRA_TASK_ID, taskId)
             putExtra(EXTRA_TITLE, title)
             putExtra(EXTRA_IS_TEST, isTest)
         }
+        val reqBase = (taskId.hashCode() and 0x00FFFFFF)
         val fullScreenPendingIntent = PendingIntent.getActivity(
             context,
-            (taskId.toInt() * 7 + 1),
+            reqBase * 7 + 1,
             fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -224,7 +243,10 @@ object VigilNotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setSilent(true)
+            // Do NOT call setSilent(true) here — Android/OEM SystemUI treats silent notifications as
+            // non-alerting and suppresses the full-screen alarm pop-up. CHANNEL_ALARM_ID already has
+            // setSound(null, null) and enableVibration(false) so AlarmRingingService owns the audio.
+            .setDefaults(0)
             .addExtras(
                 Bundle().apply {
                     putLong(EXTRA_TASK_ID, taskId)
@@ -280,6 +302,7 @@ object VigilNotificationHelper {
         customSubtitle: String? = null,
         isTest: Boolean = false,
         effectiveDeliveryMode: DeliveryMode? = null,
+        playSound: Boolean = true,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureBaseChannels(context)
@@ -292,7 +315,11 @@ object VigilNotificationHelper {
             task.isNagging -> resolvedMode == DeliveryMode.PERSISTENT
             else -> resolvedMode != DeliveryMode.STANDARD || settings.stickyNotifications
         }
-        val channelId = ensureSoundChannel(context, task.soundKey, task.customSoundUri)
+        val channelId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            CHANNEL_SILENT_REMINDERS_ID
+        } else {
+            CHANNEL_GENERAL_ID
+        }
         val notifId = notificationIdForTask(task.id, isPreReminder, preMinutes)
 
         val now = System.currentTimeMillis()
@@ -455,12 +482,22 @@ object VigilNotificationHelper {
             builder.setDeleteIntent(deletePending)
         }
 
-        val notification = builder.build().apply {
-            if (isPersistent) {
-                flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+        val notification = builder
+            .setDefaults(0)
+            .build().apply {
+                if (isPersistent) {
+                    flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+                }
             }
-        }
         nm.notify(notifId, notification)
+        if (playSound) {
+            AlarmAudioPlayer.playReminderSound(
+                context = context,
+                soundKey = task.soundKey,
+                customUri = task.customSoundUri,
+                volumePercent = task.alarmVolumePercent,
+            )
+        }
         if (!isPreReminder && !isTest) {
             refreshActiveNotifications(context)
         }

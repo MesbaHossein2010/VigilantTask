@@ -302,7 +302,7 @@ fun SettingsScreen(
         isGranted = canFsi,
         icon = Icons.Rounded.Fullscreen,
         shortSummary = "Wakes your lock screen for urgent alarms",
-        whyWeNeedIt = "Allows Full-Screen Alarm tasks to turn on your display and show the Snooze / Dismiss alarm screen right over your lock screen instead of a small quiet banner.",
+        whyWeNeedIt = "Allows Full-Screen Alarm tasks to turn on your display and pop up right over your lock screen without unlocking first. Android 14+ may turn this off by default for direct APK installs.",
         howToEnableSteps = listOf(
             "Tap \"Open Settings\" below.",
             "Turn ON \"Allow full-screen notifications\" for Vigil.",
