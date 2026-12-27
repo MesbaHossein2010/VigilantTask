@@ -38,6 +38,7 @@ sealed class AssistantAction {
 
     data class UpdateTask(
         val taskId: Long,
+        val fallbackTitle: String? = null,
         val title: String? = null,
         val notes: String? = null,
         val dueIso: String? = null,
@@ -63,26 +64,33 @@ sealed class AssistantAction {
 
     data class CompleteTask(
         val taskId: Long,
+        val fallbackTitle: String? = null,
         val completed: Boolean,
         override val summary: String,
     ) : AssistantAction()
 
     data class RescheduleTask(
         val taskId: Long,
+        val fallbackTitle: String? = null,
         val dueIso: String? = null,
         val dueInMinutes: Int? = null,
         val hasExactTime: Boolean = true,
+        val windowStartIso: String? = null,
+        val windowDurationMinutes: Int? = null,
+        val expirationIso: String? = null,
         override val summary: String,
     ) : AssistantAction()
 
     data class SnoozeTask(
         val taskId: Long,
+        val fallbackTitle: String? = null,
         val snoozeMinutes: Int,
         override val summary: String,
     ) : AssistantAction()
 
     data class DeleteTask(
         val taskId: Long,
+        val fallbackTitle: String? = null,
         override val summary: String,
     ) : AssistantAction() {
         override val isDestructive: Boolean = true
@@ -151,6 +159,7 @@ data class AssistantMessage(
 data class AssistantTurnResult(
     val reply: String,
     val actions: List<AssistantAction>,
+    val parseWarnings: List<String> = emptyList(),
 )
 
 sealed interface AssistantStatus {

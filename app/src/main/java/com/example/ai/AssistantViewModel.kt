@@ -23,6 +23,7 @@ import com.example.data.local.VigilSoundCatalog
 import com.example.focus.FocusLockActivity
 import com.example.focus.FocusNotificationHelper
 import com.example.guard.VigilGuardBridge
+import com.example.util.NagCurveHelper
 import com.example.util.TimeFormatters
 import com.example.util.VigilDiagnostics
 import com.example.widget.WidgetConfigStore
@@ -254,6 +255,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 val applied = mutableListOf<AppliedActionBadge>()
                 val queued = mutableListOf<PendingConfirmation>()
                 val messageId = UUID.randomUUID().toString()
+                for (warning in turn.parseWarnings) {
+                    applied.add(AppliedActionBadge(label = warning, succeeded = false))
+                }
                 for (action in turn.actions) {
                     if (action.isDestructive) {
                         queued.add(
@@ -412,6 +416,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 val queued = mutableListOf<PendingConfirmation>()
                 val messageId = UUID.randomUUID().toString()
 
+                for (warning in turn.parseWarnings) {
+                    applied.add(AppliedActionBadge(label = warning, succeeded = false))
+                }
                 for (action in turn.actions) {
                     if (action.isDestructive) {
                         queued.add(
@@ -636,19 +643,31 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 is AssistantAction.UpdateTask -> {
-                    val existing = repository.getTaskWithDetails(action.taskId)
-                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
+                    val existing = resolveTaskDetails(action.taskId, action.fallbackTitle)
+                        ?: return AppliedActionBadge(
+                            "Couldn't find task ${action.fallbackTitle?.let { "\"$it\"" } ?: "#${action.taskId}"}",
+                            false,
+                        )
                     val old = existing.task
                     val newListId = if (!action.listName.isNullOrBlank()) {
                         resolveOrCreateListId(action.listName)
                     } else old.listId
-                    val (newDueMillis, newExact) = when {
-                        action.clearDueDate -> null to false
-                        action.dueInMinutes != null || action.dueIso != null -> resolveSchedule(
+                    val hasDueInput = action.dueInMinutes != null || action.dueIso != null
+                    val parsedDuePair: Pair<Long?, Boolean>? = if (hasDueInput) {
+                        val res = resolveSchedule(
                             dueInMinutes = action.dueInMinutes,
                             dueIso = action.dueIso,
                             hasExactTime = action.hasExactTime ?: (action.dueInMinutes != null || action.dueIso?.contains("T") == true || action.dueIso?.contains(":") == true),
                         )
+                        if (res.first == null) {
+                            VigilDiagnostics.warn(TAG, "UpdateTask unparsed due: id=${old.id} dueIso=${action.dueIso} dueInMin=${action.dueInMinutes}")
+                            return AppliedActionBadge("Couldn't read new date/time for \"${old.title}\"", false)
+                        }
+                        res
+                    } else null
+                    val (newDueMillis, newExact) = when {
+                        action.clearDueDate -> null to false
+                        parsedDuePair != null -> parsedDuePair
                         else -> old.dueTimeMillis to old.hasExactTime
                     }
                     val nowMillis = System.currentTimeMillis()
@@ -664,28 +683,113 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             dueInMinutes = null,
                             dueIso = action.windowStartIso,
                             hasExactTime = action.windowStartIso.contains("T") || action.windowStartIso.contains(":"),
-                        ).first
-                    } else null
-                    val nextWindowStart = when {
-                        !nextNagging -> null
-                        action.clearWindowStart -> nowMillis
-                        parsedWindowStart != null -> parsedWindowStart
-                        old.isNagging && old.nagWindowStartMillis != null -> old.nagWindowStartMillis
-                        else -> nowMillis
-                    }
-                    val nextExpMillis = if (nextNagging) {
-                        when {
-                            action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
-                                (nextWindowStart ?: nowMillis) + action.windowDurationMinutes.toLong() * 60_000L
-                            action.expirationIso != null ->
-                                resolveSchedule(
-                                    dueInMinutes = null,
-                                    dueIso = action.expirationIso,
-                                    hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":"),
-                                ).first ?: old.expirationTimeMillis
-                            else -> old.expirationTimeMillis
+                        ).first ?: run {
+                            VigilDiagnostics.warn(TAG, "UpdateTask unparsed windowStartIso=${action.windowStartIso}")
+                            return AppliedActionBadge("Couldn't read window start for \"${old.title}\"", false)
                         }
                     } else null
+                    val parsedExp = if (nextNagging && action.expirationIso != null) {
+                        resolveSchedule(
+                            dueInMinutes = null,
+                            dueIso = action.expirationIso,
+                            hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":"),
+                        ).first ?: run {
+                            VigilDiagnostics.warn(TAG, "UpdateTask unparsed expirationIso=${action.expirationIso}")
+                            return AppliedActionBadge("Couldn't read expiration for \"${old.title}\"", false)
+                        }
+                    } else null
+
+                    val oldStart = old.nagWindowStartMillis
+                    val oldExp = old.expirationTimeMillis
+                    val oldDurationMs = if (old.isNagging && oldStart != null && oldExp != null && oldExp > oldStart) {
+                        (oldExp - oldStart).coerceAtLeast(60_000L)
+                    } else null
+
+                    val dueBasedTargetMillis = if (nextNagging && parsedDuePair != null) parsedDuePair.first else null
+                    val nextWindowStart: Long?
+                    val nextExpMillis: Long?
+                    val windowShiftDeltaMs: Long?
+                    when {
+                        !nextNagging -> {
+                            nextWindowStart = null
+                            nextExpMillis = null
+                            windowShiftDeltaMs = null
+                        }
+                        action.clearWindowStart -> {
+                            nextWindowStart = nowMillis
+                            nextExpMillis = when {
+                                action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                    nowMillis + action.windowDurationMinutes.toLong() * 60_000L
+                                parsedExp != null -> parsedExp
+                                else -> oldExp
+                            }
+                            windowShiftDeltaMs = if (oldStart != null) nowMillis - oldStart else null
+                        }
+                        parsedWindowStart != null && parsedExp != null -> {
+                            nextWindowStart = parsedWindowStart
+                            nextExpMillis = parsedExp
+                            windowShiftDeltaMs = if (oldStart != null) parsedWindowStart - oldStart else null
+                        }
+                        parsedWindowStart != null -> {
+                            nextWindowStart = parsedWindowStart
+                            nextExpMillis = when {
+                                action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                    parsedWindowStart + action.windowDurationMinutes.toLong() * 60_000L
+                                oldDurationMs != null -> parsedWindowStart + oldDurationMs
+                                else -> oldExp
+                            }
+                            windowShiftDeltaMs = if (oldStart != null) parsedWindowStart - oldStart else null
+                        }
+                        parsedExp != null -> {
+                            val delta = if (oldExp != null) parsedExp - oldExp else null
+                            nextExpMillis = parsedExp
+                            nextWindowStart = when {
+                                action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                    parsedExp - action.windowDurationMinutes.toLong() * 60_000L
+                                oldStart != null && delta != null -> oldStart + delta
+                                oldStart != null -> oldStart
+                                else -> nowMillis
+                            }
+                            windowShiftDeltaMs = delta
+                        }
+                        dueBasedTargetMillis != null -> {
+                            // AI used dueIso/dueInMinutes on a nagging task — shift the entire window to the new deadline
+                            val delta = when {
+                                oldExp != null -> dueBasedTargetMillis - oldExp
+                                oldStart != null -> dueBasedTargetMillis - oldStart
+                                else -> null
+                            }
+                            nextExpMillis = dueBasedTargetMillis
+                            nextWindowStart = when {
+                                action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                    dueBasedTargetMillis - action.windowDurationMinutes.toLong() * 60_000L
+                                oldStart != null && delta != null -> oldStart + delta
+                                oldStart != null && oldStart < dueBasedTargetMillis -> oldStart
+                                else -> (dueBasedTargetMillis - (oldDurationMs ?: 24L * 3_600_000L)).coerceAtLeast(nowMillis)
+                            }
+                            windowShiftDeltaMs = delta
+                        }
+                        action.windowDurationMinutes != null && action.windowDurationMinutes > 0 -> {
+                            val baseStart = oldStart ?: nowMillis
+                            nextWindowStart = baseStart
+                            nextExpMillis = baseStart + action.windowDurationMinutes.toLong() * 60_000L
+                            windowShiftDeltaMs = null
+                        }
+                        else -> {
+                            nextWindowStart = if (old.isNagging && oldStart != null) oldStart else nowMillis
+                            nextExpMillis = oldExp
+                            windowShiftDeltaMs = null
+                        }
+                    }
+
+                    val nextCustomJson = if (nextNagging && old.customNagScheduleJson.isNotBlank() && windowShiftDeltaMs != null && windowShiftDeltaMs != 0L) {
+                        shiftCustomNagScheduleJson(old.customNagScheduleJson, windowShiftDeltaMs)
+                    } else if (nextNagging) {
+                        old.customNagScheduleJson
+                    } else {
+                        ""
+                    }
+
                     val nextRecurrence = action.recurrence ?: old.recurrence
                     val nextNagMissed = if (nextNagging && (nextExpMillis == null || nextExpMillis > nowMillis)) false else old.nagMissed
                     val nextNagAt = if (nextNagging && !nextNagMissed) {
@@ -705,7 +809,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         notes = action.notes ?: old.notes,
                         dueTimeMillis = if (nextNagging) null else newDueMillis,
                         hasExactTime = if (nextNagging || newDueMillis == null) false else newExact,
-                        snoozedUntilMillis = if (nextNagging || action.clearDueDate || action.dueIso != null || action.dueInMinutes != null) null else old.snoozedUntilMillis,
+                        snoozedUntilMillis = if (nextNagging || action.clearDueDate || hasDueInput) null else old.snoozedUntilMillis,
+                        snoozeCount = if (nextNagging || action.clearDueDate || hasDueInput) 0 else old.snoozeCount,
                         priorityLevel = action.priority?.level ?: old.priorityLevel,
                         deliveryModeName = nextDelivery,
                         preRemindersCsv = if (nextNagging) "" else (action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv),
@@ -716,12 +821,38 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         nagWindowStartMillis = nextWindowStart,
                         expirationTimeMillis = nextExpMillis,
                         nextNagAtMillis = nextNagAt,
+                        customNagScheduleJson = nextCustomJson,
                         nagMissed = nextNagMissed,
                         isRenotifyOverdue = nextRenotify,
                         renotifyIntervalMinutes = nextRenotifyMins,
                     )
+                    if (updated == old) {
+                        VigilDiagnostics.warn(TAG, "UpdateTask no-op: id=${old.id} title=${old.title}")
+                        return AppliedActionBadge(label = "No changes applied to \"${old.title}\"", succeeded = false)
+                    }
                     repository.saveTask(updated, existing.subtasks)
+                    VigilDiagnostics.log(
+                        TAG,
+                        "UpdateTask saved id=${updated.id} due=${updated.dueTimeMillis} winStart=${updated.nagWindowStartMillis} exp=${updated.expirationTimeMillis} customShifted=${nextCustomJson != old.customNagScheduleJson}",
+                    )
                     val extras = buildList {
+                        if (!updated.isNagging && (updated.dueTimeMillis != old.dueTimeMillis || updated.hasExactTime != old.hasExactTime)) {
+                            add(
+                                updated.dueTimeMillis?.let {
+                                    TimeFormatters.formatDueSummary(it, updated.hasExactTime)
+                                } ?: "Unscheduled"
+                            )
+                        }
+                        if (updated.isNagging && (updated.expirationTimeMillis != old.expirationTimeMillis || updated.nagWindowStartMillis != old.nagWindowStartMillis)) {
+                            val expText = updated.expirationTimeMillis?.let { TimeFormatters.formatDateTimeCompact(it, nowMillis) }
+                            val startText = updated.nagWindowStartMillis?.takeIf { it > nowMillis + 60_000L }
+                                ?.let { TimeFormatters.formatDateTimeCompact(it, nowMillis) }
+                            when {
+                                startText != null && expText != null -> add("$startText → $expText")
+                                expText != null -> add("Until $expText")
+                                startText != null -> add("Opens $startText")
+                            }
+                        }
                         if (action.alarmVolumePercent != null) add("${updated.alarmVolumePercent}% vol")
                         if (action.isNagging != null) add(if (updated.isNagging) "Nagging" else "Regular")
                         if (updated.isNagging && action.recurrence != null) add(updated.recurrence.label)
@@ -736,9 +867,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 is AssistantAction.CompleteTask -> {
-                    val existing = repository.getTaskWithDetails(action.taskId)
-                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
-                    repository.completeTask(action.taskId, action.completed)
+                    val existing = resolveTaskDetails(action.taskId, action.fallbackTitle)
+                        ?: return AppliedActionBadge(
+                            "Couldn't find task ${action.fallbackTitle?.let { "\"$it\"" } ?: "#${action.taskId}"}",
+                            false,
+                        )
+                    repository.completeTask(existing.task.id, action.completed)
                     if (action.completed && settings.taskCompletionSoundEnabled) {
                         AlarmAudioPlayer.playCompletionChime(app, settings.taskCompletionSoundKey)
                     }
@@ -747,38 +881,124 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 is AssistantAction.RescheduleTask -> {
-                    val existing = repository.getTaskWithDetails(action.taskId)
-                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
+                    val existing = resolveTaskDetails(action.taskId, action.fallbackTitle)
+                        ?: return AppliedActionBadge(
+                            "Couldn't find task ${action.fallbackTitle?.let { "\"$it\"" } ?: "#${action.taskId}"}",
+                            false,
+                        )
+                    val old = existing.task
+                    val nowMillis = System.currentTimeMillis()
+                    if (old.isNagging) {
+                        val parsedStart = action.windowStartIso?.let { iso ->
+                            resolveSchedule(null, iso, iso.contains("T") || iso.contains(":")).first
+                        }
+                        val parsedExp = action.expirationIso?.let { iso ->
+                            resolveSchedule(null, iso, iso.contains("T") || iso.contains(":")).first
+                        }
+                        val parsedDue = if (action.dueInMinutes != null || action.dueIso != null) {
+                            resolveSchedule(action.dueInMinutes, action.dueIso, action.hasExactTime).first
+                        } else null
+                        val oldStart = old.nagWindowStartMillis
+                        val oldExp = old.expirationTimeMillis
+                        val oldDur = if (oldStart != null && oldExp != null && oldExp > oldStart) {
+                            (oldExp - oldStart).coerceAtLeast(60_000L)
+                        } else 24L * 3_600_000L
+
+                        val nextStart: Long?
+                        val nextExp: Long?
+                        val deltaMs: Long?
+                        when {
+                            parsedStart != null && parsedExp != null -> {
+                                nextStart = parsedStart
+                                nextExp = parsedExp
+                                deltaMs = if (oldStart != null) parsedStart - oldStart else null
+                            }
+                            parsedExp != null -> {
+                                deltaMs = if (oldExp != null) parsedExp - oldExp else null
+                                nextExp = parsedExp
+                                nextStart = when {
+                                    action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                        parsedExp - action.windowDurationMinutes.toLong() * 60_000L
+                                    oldStart != null && deltaMs != null -> oldStart + deltaMs
+                                    else -> (parsedExp - oldDur).coerceAtLeast(nowMillis)
+                                }
+                            }
+                            parsedStart != null -> {
+                                deltaMs = if (oldStart != null) parsedStart - oldStart else null
+                                nextStart = parsedStart
+                                nextExp = if (action.windowDurationMinutes != null && action.windowDurationMinutes > 0) {
+                                    parsedStart + action.windowDurationMinutes.toLong() * 60_000L
+                                } else {
+                                    parsedStart + oldDur
+                                }
+                            }
+                            parsedDue != null -> {
+                                deltaMs = when {
+                                    oldExp != null -> parsedDue - oldExp
+                                    oldStart != null -> parsedDue - oldStart
+                                    else -> null
+                                }
+                                nextExp = parsedDue
+                                nextStart = when {
+                                    oldStart != null && deltaMs != null -> oldStart + deltaMs
+                                    else -> (parsedDue - oldDur).coerceAtLeast(nowMillis)
+                                }
+                            }
+                            else -> {
+                                VigilDiagnostics.warn(TAG, "RescheduleTask nagging unparsed: id=${old.id} dueIso=${action.dueIso} exp=${action.expirationIso}")
+                                return AppliedActionBadge("Couldn't read new date/time for \"${old.title}\"", false)
+                            }
+                        }
+                        val nextCustomJson = if (old.customNagScheduleJson.isNotBlank() && deltaMs != null && deltaMs != 0L) {
+                            shiftCustomNagScheduleJson(old.customNagScheduleJson, deltaMs)
+                        } else old.customNagScheduleJson
+                        val updated = old.copy(
+                            nagWindowStartMillis = nextStart,
+                            expirationTimeMillis = nextExp,
+                            customNagScheduleJson = nextCustomJson,
+                            nagMissed = nextExp != null && nextExp <= nowMillis,
+                        )
+                        repository.saveTask(updated, existing.subtasks)
+                        VigilDiagnostics.log(TAG, "RescheduleTask nagging id=${old.id} start=$nextStart exp=$nextExp")
+                        val expLabel = nextExp?.let { TimeFormatters.formatDateTimeCompact(it, nowMillis) } ?: "Updated"
+                        return AppliedActionBadge(
+                            label = "Rescheduled: ${old.title} · Until $expLabel",
+                            succeeded = true,
+                        )
+                    }
+
                     val (newMillis, resolvedExact) = resolveSchedule(
                         dueInMinutes = action.dueInMinutes,
-                        dueIso = action.dueIso,
+                        dueIso = action.dueIso ?: action.expirationIso ?: action.windowStartIso,
                         hasExactTime = action.hasExactTime,
                     )
                     if (newMillis == null) {
-                        VigilDiagnostics.warn(TAG, "RescheduleTask unparsed: dueInMin=${action.dueInMinutes} dueIso=${action.dueIso}")
-                        return AppliedActionBadge("Couldn't read new date/time", false)
+                        VigilDiagnostics.warn(TAG, "RescheduleTask unparsed: id=${old.id} dueInMin=${action.dueInMinutes} dueIso=${action.dueIso}")
+                        return AppliedActionBadge("Couldn't read new date/time for \"${old.title}\"", false)
                     }
-                    repository.rescheduleTaskTo(action.taskId, newMillis)
-                    if (existing.task.hasExactTime != resolvedExact) {
-                        repository.saveTask(
-                            existing.task.copy(
-                                dueTimeMillis = newMillis,
-                                hasExactTime = resolvedExact,
-                                snoozedUntilMillis = null,
-                            ),
-                            existing.subtasks,
-                        )
-                    }
+                    repository.saveTask(
+                        old.copy(
+                            dueTimeMillis = newMillis,
+                            hasExactTime = resolvedExact,
+                            snoozedUntilMillis = null,
+                            snoozeCount = 0,
+                        ),
+                        existing.subtasks,
+                    )
+                    VigilDiagnostics.log(TAG, "RescheduleTask id=${old.id} oldDue=${old.dueTimeMillis} newDue=$newMillis exact=$resolvedExact")
                     AppliedActionBadge(
-                        label = "Rescheduled: ${existing.task.title} · ${TimeFormatters.formatDueSummary(newMillis, resolvedExact)}",
+                        label = "Rescheduled: ${old.title} · ${TimeFormatters.formatDueSummary(newMillis, resolvedExact)}",
                         succeeded = true,
                     )
                 }
 
                 is AssistantAction.SnoozeTask -> {
-                    val existing = repository.getTaskWithDetails(action.taskId)
-                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
-                    repository.snoozeTaskByMinutes(action.taskId, action.snoozeMinutes)
+                    val existing = resolveTaskDetails(action.taskId, action.fallbackTitle)
+                        ?: return AppliedActionBadge(
+                            "Couldn't find task ${action.fallbackTitle?.let { "\"$it\"" } ?: "#${action.taskId}"}",
+                            false,
+                        )
+                    repository.snoozeTaskByMinutes(existing.task.id, action.snoozeMinutes)
                     AppliedActionBadge(
                         label = "Snoozed ${existing.task.title} (${action.snoozeMinutes}m)",
                         succeeded = true,
@@ -786,10 +1006,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 is AssistantAction.DeleteTask -> {
-                    val title = repository.getTaskWithDetails(action.taskId)?.task?.title
-                        ?: return AppliedActionBadge("Task #${action.taskId} not found", false)
-                    repository.deleteTask(action.taskId)
-                    AppliedActionBadge(label = "Deleted: $title", succeeded = true)
+                    val existing = resolveTaskDetails(action.taskId, action.fallbackTitle)
+                        ?: return AppliedActionBadge(
+                            "Couldn't find task ${action.fallbackTitle?.let { "\"$it\"" } ?: "#${action.taskId}"}",
+                            false,
+                        )
+                    repository.deleteTask(existing.task.id)
+                    AppliedActionBadge(label = "Deleted: ${existing.task.title}", succeeded = true)
                 }
 
                 is AssistantAction.ClearCompleted -> {
@@ -1180,8 +1403,60 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 // Try next format
             }
         }
+        val friendlyFormats = listOf(
+            "MMM d, yyyy",
+            "MMMM d, yyyy",
+            "MMM d",
+            "MMMM d",
+            "EEE, MMM d",
+        )
+        for (pattern in friendlyFormats) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val date = fmt.parse(clean) ?: continue
+                val cal = Calendar.getInstance().apply {
+                    time = date
+                    if (!pattern.contains("yyyy")) {
+                        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+                        set(Calendar.YEAR, currentYear)
+                    }
+                    set(Calendar.HOUR_OF_DAY, 23)
+                    set(Calendar.MINUTE, 59)
+                    set(Calendar.SECOND, 59)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return cal.timeInMillis to false
+            } catch (_: Exception) {
+                // Try next format
+            }
+        }
         VigilDiagnostics.warn(TAG, "Failed to parse dueIso='$clean'")
         return null to false
+    }
+
+    private suspend fun resolveTaskDetails(
+        taskId: Long,
+        fallbackTitle: String?,
+    ): com.example.data.local.TaskWithDetails? {
+        if (taskId > 0L) {
+            repository.getTaskWithDetails(taskId)?.let { return it }
+        }
+        val needle = fallbackTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val all = repository.allTasksWithDetails.first()
+        val exact = all.filter { it.task.title.equals(needle, ignoreCase = true) }
+        if (exact.size == 1) return exact.first()
+        val activeExact = exact.filter { !it.task.isCompleted }
+        if (activeExact.size == 1) return activeExact.first()
+        val partial = all.filter { !it.task.isCompleted && it.task.title.contains(needle, ignoreCase = true) }
+        return if (partial.size == 1) partial.first() else null
+    }
+
+    private fun shiftCustomNagScheduleJson(rawJson: String, deltaMillis: Long): String {
+        val steps = NagCurveHelper.parseCustomSteps(rawJson)
+        if (steps.isEmpty()) return rawJson
+        return NagCurveHelper.serializeCustomSteps(
+            steps.map { (it.triggerAtMillis + deltaMillis) to it.deliveryMode }
+        )
     }
 
     private fun endOfDayMillis(offsetDays: Int): Long = Calendar.getInstance().apply {

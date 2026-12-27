@@ -947,8 +947,12 @@ class VigilAssistantEngine(private val context: Context) {
                - "Start my Study Math preset" → `actions`: `[{type:"start_focus", presetId:3, presetName:"Study Math", summary:"Start preset Study Math"}]` (omit `durationMinutes`, `focusMode`, and challenge fields so the preset's saved settings are used verbatim unless the user explicitly overrides one!).
                - "Start a 15 min focus with a random not so hard challenge" → `actions`: `[{type:"start_focus", durationMinutes:15, randomChallenge:true, challengeDifficulty:"EASY", summary:"Start 15m focus · Random easy challenge"}]`.
                - "How much did I study math this week?" → read exact totals from `FOCUS_STATS` and answer directly with `actions: []`.
-            5. Put non-create actions (`update_task`, `complete_task`, `reschedule_task`, `snooze_task`, `delete_task`, `clear_completed`, `create_list`, `update_setting`, `start_focus`) inside `actions`. Never invent task IDs or preset IDs.
-            6. On `update_task`, you can adjust `alarmVolumePercent` (5..100), toggle/convert `isNagging` (converting to nagging automatically clears pre-reminders and due time and switches alarms to persistent unless you pass `deliveryMode`), update `windowStartIso`, `windowDurationMinutes`, `clearWindowStart`, `expirationIso`, `recurrence` (repeats the whole nagging window), or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
+            5. Put non-create actions (`update_task`, `complete_task`, `reschedule_task`, `snooze_task`, `delete_task`, `clear_completed`, `create_list`, `update_setting`, `start_focus`) inside `actions`. ALWAYS copy the exact integer `taskId` from `TASKS` (the number inside `[id=...]`). Never invent task IDs or preset IDs.
+            6. Moving / modifying existing tasks:
+               - Moving a REGULAR task (e.g. "move it 2 days later"): emit `reschedule_task` (or `update_task`) with the exact `taskId` and compute `dueIso="yyyy-MM-dd'T'HH:mm"` keeping the original clock time if it had one (or `"yyyy-MM-dd"` if date-only).
+               - Moving a NAGGING task (e.g. "move it 2 days later"): emit `update_task` with the exact `taskId` and shift BOTH `windowStartIso` and `expirationIso` forward by the requested delta (keeping the exact window duration and clock times!). You may also pass `dueIso` as the new deadline and Vigil will shift the window automatically.
+               - On `update_task`, you can also adjust `alarmVolumePercent` (5..100), toggle/convert `isNagging` (converting to nagging clears pre-reminders and due time and switches alarms to persistent unless you pass `deliveryMode`), update `windowStartIso`, `windowDurationMinutes`, `clearWindowStart`, `expirationIso`, `recurrence`, or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
+               - CRITICAL: NEVER say "Updated", "Moved", "Rescheduled", "Completed", or "Done" in `reply` unless you actually emitted the corresponding action object in `actions` (or `createTasks` for new tasks)!
             7. On `start_focus`, if the user names a saved preset from `FOCUS_PRESETS`, pass its `presetId` and `presetName` (only pass `durationMinutes`/`focusMode`/challenge fields if the user explicitly wants to override them). If the user asks for a random/surprise challenge set `randomChallenge=true` and `challengeDifficulty` (`EASY`, `MEDIUM`, or `HARD`).
             8. For destructive actions (`delete_task`, `clear_completed`), emit them in `actions` — the app asks the user to confirm before running.
             9. Attached images/screenshots: extract titles, dates, times, notes, and subtasks into `createTasks`.
@@ -1101,6 +1105,7 @@ class VigilAssistantEngine(private val context: Context) {
                         if (!t.nagMissed && t.nextNagAtMillis != null && t.nextNagAtMillis > nowMillis) {
                             append(" nextNag=${taskDateFmt.format(Date(t.nextNagAtMillis))}")
                         }
+                        if (t.customNagScheduleJson.isNotBlank()) append(" customSchedule=true")
                         if (t.recurrence != RecurrenceType.NONE && t.streakCount > 0) append(" streak=${t.streakCount}")
                     } else if (t.isRenotifyOverdue) {
                         append(" | renotify=${t.renotifyIntervalMinutes}m")
@@ -1148,13 +1153,21 @@ class VigilAssistantEngine(private val context: Context) {
         }
 
         val actionsJson = root.optJSONArray("actions")
+        val parseWarnings = mutableListOf<String>()
         if (actionsJson != null) {
             for (i in 0 until actionsJson.length()) {
                 val obj = actionsJson.optJSONObject(i) ?: continue
-                parseAction(obj)?.let(actions::add)
+                val parsed = parseAction(obj, parseWarnings)
+                if (parsed != null) {
+                    actions.add(parsed)
+                }
             }
         }
-        return AssistantTurnResult(reply = reply, actions = actions)
+        return AssistantTurnResult(
+            reply = reply,
+            actions = actions,
+            parseWarnings = parseWarnings,
+        )
     }
 
     private fun parseCreateTask(obj: JSONObject): AssistantAction.CreateTask? {
@@ -1266,12 +1279,34 @@ class VigilAssistantEngine(private val context: Context) {
 
     private fun JSONObject.optPositiveLong(key: String): Long? {
         if (!has(key) || isNull(key)) return null
-        val v = optLong(key, -1L)
-        return v.takeIf { it > 0L }
+        val raw = opt(key)
+        val parsed = when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().removePrefix("#").removePrefix("id=").trim().toLongOrNull()
+            else -> null
+        } ?: return null
+        return parsed.takeIf { it > 0L }
     }
 
-    private fun parseAction(obj: JSONObject): AssistantAction? {
-        val type = obj.optNonNullString("type") ?: return null
+    private fun JSONObject.optTaskId(): Long {
+        return optPositiveLong("taskId")
+            ?: optPositiveLong("task_id")
+            ?: optPositiveLong("id")
+            ?: -1L
+    }
+
+    private fun JSONObject.optDueIso(): String? {
+        return optNonNullString("dueIso")
+            ?: optNonNullString("due_iso")
+            ?: optNonNullString("newDueIso")
+            ?: optNonNullString("newDueDate")
+            ?: optNonNullString("dueDate")
+            ?: optNonNullString("date")
+    }
+
+    private fun parseAction(obj: JSONObject, warnings: MutableList<String>): AssistantAction? {
+        val rawType = obj.optNonNullString("type") ?: return null
+        val type = rawType.lowercase(Locale.US).replace("-", "_")
         val summary = obj.optNonNullString("summary") ?: type.replace("_", " ")
         return when (type) {
             "create_task" -> {
@@ -1335,9 +1370,14 @@ class VigilAssistantEngine(private val context: Context) {
                     summary = summary.ifBlank { "Add \"$title\"" },
                 )
             }
-            "update_task" -> {
-                val id = obj.optLong("taskId", -1L)
-                if (id <= 0L) return null
+            "update_task", "edit_task", "modify_task" -> {
+                val id = obj.optTaskId()
+                val fallbackTitle = obj.optNonNullString("title") ?: obj.optNonNullString("taskTitle")
+                if (id <= 0L && fallbackTitle == null) {
+                    VigilDiagnostics.warn(TAG, "Dropped update_task: missing taskId and title ($summary)")
+                    warnings.add("Couldn't apply update (missing task ID)")
+                    return null
+                }
                 val preList = obj.optNonNullString("preRemindersCsv")?.let { csv ->
                     csv.split(",")
                         .mapNotNull { it.trim().toIntOrNull() }
@@ -1345,11 +1385,16 @@ class VigilAssistantEngine(private val context: Context) {
                         .distinct()
                         .sortedDescending()
                 }
-                val dueIso = obj.optNonNullString("dueIso")
+                val dueIso = obj.optDueIso()
                 val dueInMinutes = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
+                VigilDiagnostics.log(
+                    TAG,
+                    "Parsed update_task id=$id title=${fallbackTitle ?: "-"} dueIso=${dueIso ?: "-"} dueInMin=$dueInMinutes winStart=${obj.optNonNullString("windowStartIso") ?: "-"} exp=${obj.optNonNullString("expirationIso") ?: "-"}",
+                )
                 AssistantAction.UpdateTask(
                     taskId = id,
-                    title = obj.optNonNullString("title"),
+                    fallbackTitle = fallbackTitle,
+                    title = if (id > 0L) obj.optNonNullString("title") else null,
                     notes = if (obj.has("notes") && !obj.isNull("notes")) obj.optString("notes").trim() else null,
                     dueIso = dueIso,
                     dueInMinutes = dueInMinutes,
@@ -1383,22 +1428,42 @@ class VigilAssistantEngine(private val context: Context) {
                 )
             }
             "complete_task" -> {
-                val id = obj.optLong("taskId", -1L)
-                if (id <= 0L) return null
+                val id = obj.optTaskId()
+                val fallbackTitle = obj.optNonNullString("title") ?: obj.optNonNullString("taskTitle")
+                if (id <= 0L && fallbackTitle == null) {
+                    VigilDiagnostics.warn(TAG, "Dropped complete_task: missing taskId ($summary)")
+                    warnings.add("Couldn't complete task (missing task ID)")
+                    return null
+                }
                 val completed = if (obj.has("completed") && !obj.isNull("completed")) obj.optBoolean("completed", true) else true
                 AssistantAction.CompleteTask(
                     taskId = id,
+                    fallbackTitle = fallbackTitle,
                     completed = completed,
                     summary = summary,
                 )
             }
-            "reschedule_task" -> {
-                val id = obj.optLong("taskId", -1L)
-                val dueIso = obj.optNonNullString("dueIso")
+            "reschedule_task", "move_task" -> {
+                val id = obj.optTaskId()
+                val fallbackTitle = obj.optNonNullString("title") ?: obj.optNonNullString("taskTitle")
+                val dueIso = obj.optDueIso()
                 val dueInMinutes = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
-                if (id <= 0L || (dueIso == null && dueInMinutes == null)) return null
+                val winStartIso = obj.optNonNullString("windowStartIso")
+                val winDurMins = obj.optPositiveInt("windowDurationMinutes")?.coerceAtMost(525_600)
+                val expIso = obj.optNonNullString("expirationIso")
+                val hasAnyTime = dueIso != null || dueInMinutes != null || winStartIso != null || expIso != null
+                if ((id <= 0L && fallbackTitle == null) || !hasAnyTime) {
+                    VigilDiagnostics.warn(TAG, "Dropped reschedule_task: id=$id title=${fallbackTitle ?: "-"} dueIso=${dueIso ?: "-"} exp=${expIso ?: "-"}")
+                    warnings.add("Couldn't reschedule (missing task ID or new time)")
+                    return null
+                }
+                VigilDiagnostics.log(
+                    TAG,
+                    "Parsed reschedule_task id=$id title=${fallbackTitle ?: "-"} dueIso=${dueIso ?: "-"} dueInMin=$dueInMinutes winStart=${winStartIso ?: "-"} exp=${expIso ?: "-"}",
+                )
                 AssistantAction.RescheduleTask(
                     taskId = id,
+                    fallbackTitle = fallbackTitle,
                     dueIso = dueIso,
                     dueInMinutes = dueInMinutes,
                     hasExactTime = when {
@@ -1406,24 +1471,39 @@ class VigilAssistantEngine(private val context: Context) {
                         obj.has("hasExactTime") && !obj.isNull("hasExactTime") -> obj.optBoolean("hasExactTime", true)
                         else -> dueIso?.contains("T") == true || dueIso?.contains(":") == true
                     },
+                    windowStartIso = winStartIso,
+                    windowDurationMinutes = winDurMins,
+                    expirationIso = expIso,
                     summary = summary,
                 )
             }
             "snooze_task" -> {
-                val id = obj.optLong("taskId", -1L)
+                val id = obj.optTaskId()
+                val fallbackTitle = obj.optNonNullString("title") ?: obj.optNonNullString("taskTitle")
                 val mins = obj.optInt("snoozeMinutes", 10).coerceIn(1, 10_080)
-                if (id <= 0L) return null
+                if (id <= 0L && fallbackTitle == null) {
+                    VigilDiagnostics.warn(TAG, "Dropped snooze_task: missing taskId ($summary)")
+                    warnings.add("Couldn't snooze task (missing task ID)")
+                    return null
+                }
                 AssistantAction.SnoozeTask(
                     taskId = id,
+                    fallbackTitle = fallbackTitle,
                     snoozeMinutes = mins,
                     summary = summary,
                 )
             }
             "delete_task" -> {
-                val id = obj.optLong("taskId", -1L)
-                if (id <= 0L) return null
+                val id = obj.optTaskId()
+                val fallbackTitle = obj.optNonNullString("title") ?: obj.optNonNullString("taskTitle")
+                if (id <= 0L && fallbackTitle == null) {
+                    VigilDiagnostics.warn(TAG, "Dropped delete_task: missing taskId ($summary)")
+                    warnings.add("Couldn't delete task (missing task ID)")
+                    return null
+                }
                 AssistantAction.DeleteTask(
                     taskId = id,
+                    fallbackTitle = fallbackTitle,
                     summary = summary,
                 )
             }
