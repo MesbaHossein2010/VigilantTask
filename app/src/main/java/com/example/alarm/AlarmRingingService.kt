@@ -123,14 +123,43 @@ class AlarmRingingService : Service() {
             )
         }
 
+        // Mark service active AND populate a bootstrap state synchronously BEFORE calling startForeground()
+        // so AlarmActivity can render instantly on cold wake-up instead of seeing null and finishing itself.
+        val resolvedInitialTitle = initialTitle?.takeIf { it.isNotBlank() }
+            ?: if (isTest) "Vigil Priority Alarm Test" else "Priority Task Alarm"
+        val startedAtBoot = System.currentTimeMillis()
+        _isServiceActive.value = true
+        _ringingState.value = RingingAlarmState(
+            taskId = taskId,
+            title = resolvedInitialTitle,
+            notes = if (isTest) "Your full-screen alarm is ringing." else "",
+            listName = "Vigil",
+            priorityLevel = 3,
+            soundLabel = "Alarm",
+            snoozeCount = 0,
+            dueLabel = TimeFormatters.formatClockTime(startedAtBoot),
+            subtasksPreview = emptyList(),
+            isTest = isTest,
+            startedAtMillis = startedAtBoot,
+            elapsedSeconds = 0,
+            timeoutSeconds = 120,
+            dismissModeName = "SLIDE",
+            snoozePresets = listOf(5, 10, 15, 30),
+            defaultSnoozeMinutes = initialSnoozeMinutes,
+            keepScreenOn = true,
+            strictAlarmGuard = true,
+            pinScreenOnAlarm = false,
+            isNagging = initialIsNagging,
+            nagProgressLabel = if (initialIsNagging && nagStepNumber > 0) "NAGGING #$nagStepNumber" else "",
+        )
+
         // Immediately enter foreground with real title (when provided by AlarmReceiver) so Android's
         // full-screen intent launches cleanly on the first call without getting clobbered by a placeholder update.
         val hasInitialMetadata = !initialTitle.isNullOrBlank()
         val initialNotif = VigilNotificationHelper.buildRingingAlarmNotification(
             context = this,
             taskId = taskId,
-            title = initialTitle?.takeIf { it.isNotBlank() }
-                ?: if (isTest) "Test Priority Alarm" else "Priority Task Alarm",
+            title = resolvedInitialTitle,
             subtitle = if (initialIsNagging) {
                 "Tap Okay or Done"
             } else {
@@ -242,7 +271,12 @@ class AlarmRingingService : Service() {
                 putExtra(VigilNotificationHelper.EXTRA_TITLE, title)
                 putExtra(VigilNotificationHelper.EXTRA_IS_TEST, isTest)
             }
-            runCatching { startActivity(activityIntent) }
+            runCatching { startActivity(activityIntent) }.onFailure { err ->
+                com.example.util.VigilDiagnostics.warn(
+                    "AlarmRingingService",
+                    "Direct startActivity fallback blocked/failed: ${err.javaClass.simpleName}: ${err.message}",
+                )
+            }
 
             startAudio(soundKey, customUri, settings, volumePercent)
             if (settings.vibrationEnabled) {
@@ -488,6 +522,7 @@ class AlarmRingingService : Service() {
         stopAudio()
         stopVibration()
         releaseWakeLock()
+        _isServiceActive.value = false
         _ringingState.value = null
         com.example.guard.VigilGuardBridge.setAlarmRinging(this, active = false, strict = false)
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -526,6 +561,7 @@ class AlarmRingingService : Service() {
         stopAudio()
         stopVibration()
         releaseWakeLock()
+        _isServiceActive.value = false
         _ringingState.value = null
         com.example.guard.VigilGuardBridge.setAlarmRinging(this, active = false, strict = false)
         scope.cancel()
@@ -541,6 +577,9 @@ class AlarmRingingService : Service() {
         const val EXTRA_INITIAL_TITLE = "extra_initial_title"
         const val EXTRA_INITIAL_IS_NAGGING = "extra_initial_is_nagging"
         const val EXTRA_INITIAL_SNOOZE_MINUTES = "extra_initial_snooze_minutes"
+
+        private val _isServiceActive = MutableStateFlow(false)
+        val isServiceActive: StateFlow<Boolean> = _isServiceActive.asStateFlow()
 
         private val _ringingState = MutableStateFlow<RingingAlarmState?>(null)
         val ringingState: StateFlow<RingingAlarmState?> = _ringingState.asStateFlow()

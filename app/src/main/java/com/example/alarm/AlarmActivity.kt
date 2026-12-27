@@ -118,11 +118,12 @@ class AlarmActivity : ComponentActivity() {
         setContent {
             VigilTheme(darkTheme = true, dynamicColor = false) {
                 val ringingState by AlarmRingingService.ringingState.collectAsStateWithLifecycle()
+                val isServiceActive by AlarmRingingService.isServiceActive.collectAsStateWithLifecycle()
 
                 LaunchedEffect(ringingState?.keepScreenOn, ringingState?.pinScreenOnAlarm) {
                     if (ringingState?.keepScreenOn == true) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
+                    } else if (ringingState != null) {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     }
                     if (ringingState?.pinScreenOnAlarm == true && !lockTaskRequested && !userHandledAlarm) {
@@ -133,12 +134,14 @@ class AlarmActivity : ComponentActivity() {
 
                 val state = ringingState
                 if (state == null) {
-                    // Gracefully close once alarm stops
-                    LaunchedEffect(Unit) {
-                        delay(200)
-                        if (AlarmRingingService.ringingState.value == null) {
-                            releaseLockTaskSafely()
-                            finish()
+                    // Gracefully close only once the alarm service has actually stopped (never during cold-start loading).
+                    LaunchedEffect(isServiceActive) {
+                        if (!isServiceActive) {
+                            delay(600)
+                            if (AlarmRingingService.ringingState.value == null && !AlarmRingingService.isServiceActive.value) {
+                                releaseLockTaskSafely()
+                                finish()
+                            }
                         }
                     }
                     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0C0F15)))

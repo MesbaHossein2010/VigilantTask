@@ -306,6 +306,7 @@ fun SettingsScreen(
         howToEnableSteps = listOf(
             "Tap \"Open Settings\" below.",
             "Turn ON \"Allow full-screen notifications\" for Vigil.",
+            "On Xiaomi, Oppo, Vivo, or Realme phones, also open App Info → Other permissions and enable \"Show on Lock screen\" and \"Display pop-up windows while running in background\".",
         ),
         onOpenAction = {
             runCatching { context.startActivity(VigilNotificationHelper.fullScreenIntentSettingsIntent(context)) }
