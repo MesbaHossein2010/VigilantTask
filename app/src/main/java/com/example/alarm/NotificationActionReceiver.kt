@@ -32,10 +32,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                         VigilNotificationHelper.refreshActiveNotifications(context)
                         com.example.widget.WidgetUpdater.updateAllWidgets(context)
-                        val silent = intent.getBooleanExtra("extra_silent_dismiss", false)
-                        if (!silent) {
-                            AlarmAudioPlayer.playCompletionChimeIfEnabled(context, app.settingsRepository)
-                        }
+                        // Never play the celebratory completion chime on Dismiss / Okay.
                     }
                     VigilNotificationHelper.ACTION_DONE -> {
                         AlarmAudioPlayer.stopReminderSounds()

@@ -159,6 +159,7 @@ fun SettingsScreen(
     onImportJson: (String) -> Unit,
     onImportGoogleTasks: (List<ImportedGoogleTaskDraft>) -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    openOemGuideToken: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -168,6 +169,7 @@ fun SettingsScreen(
 
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     var activeGuide by remember { mutableStateOf<PermissionGuideSpec?>(null) }
+    var oemLockHint by remember { mutableStateOf<String?>(null) }
     var showDefaultAlarmSoundPicker by remember { mutableStateOf(false) }
     var showDefaultNotifSoundPicker by remember { mutableStateOf(false) }
     var showCompletionSoundPicker by remember { mutableStateOf(false) }
@@ -328,6 +330,27 @@ fun SettingsScreen(
             runCatching { context.startActivity(VigilNotificationHelper.batteryOptimizationSettingsIntent()) }
         },
     )
+
+    val oemLockScreenGuide = PermissionGuideSpec(
+        title = "Lock Screen & Pop-up (${OemAutoStartHelper.deviceBrandLabel()})",
+        isGranted = false,
+        icon = Icons.Rounded.Fullscreen,
+        shortSummary = OemAutoStartHelper.oemLockScreenPopupSummary(),
+        whyWeNeedIt = "Certain phone brands (${OemAutoStartHelper.deviceBrandLabel()} and similar ROMs) add private lock-screen and background pop-up switches on top of Android. Without them, alarms can stay hidden behind your lock screen until you unlock manually. Android does not let apps detect these switches automatically.",
+        howToEnableSteps = OemAutoStartHelper.oemLockScreenPopupSteps(),
+        note = "Once enabled, you can tap \"Don't show again\" on the home screen reminder anytime.",
+        onOpenAction = {
+            val result = OemAutoStartHelper.openOemLockScreenPopupSettings(context)
+            oemLockHint = "Opened ${result.destinationLabel}. Enable Show on Lock screen & background pop-ups for Vigil."
+        },
+    )
+
+    LaunchedEffect(openOemGuideToken) {
+        if (openOemGuideToken > 0) {
+            selectedCategory = SettingsCategory.PERMISSIONS
+            activeGuide = oemLockScreenGuide
+        }
+    }
 
     val autoStartGuide = PermissionGuideSpec(
         title = "Background Auto-Start",
@@ -545,6 +568,16 @@ fun SettingsScreen(
                                 description = fullScreenGuide.shortSummary,
                                 onShowGuide = { activeGuide = fullScreenGuide },
                             )
+                            if (OemAutoStartHelper.needsOemLockScreenPopupPermission()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                GuidedPermissionRow(
+                                    label = oemLockScreenGuide.title,
+                                    isGranted = false,
+                                    description = oemLockHint ?: oemLockScreenGuide.shortSummary,
+                                    buttonLabel = "Guide",
+                                    onShowGuide = { activeGuide = oemLockScreenGuide },
+                                )
+                            }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             GuidedPermissionRow(
                                 label = batteryGuide.title,
@@ -841,7 +874,7 @@ fun SettingsScreen(
     if (showCompletionSoundPicker) {
         SoundPickerDialog(
             title = "Task Completion Sound",
-            subtitle = "Tap play to preview. Played when you complete a task, dismiss an alarm, or tap the widget circle.",
+            subtitle = "Tap play to preview. Played only when you complete a task, finish Focus, or tap the widget circle (never when dismissing or snoozing).",
             soundOptions = com.example.data.local.VigilCompletionSounds.options,
             selectedSoundKey = settings.taskCompletionSoundKey,
             allowCustomDeviceAudio = false,

@@ -281,4 +281,115 @@ object OemAutoStartHelper {
         runCatching { context.startActivity(detailsIntent) }
         return AutoStartLaunchResult(openedOemScreen = false, destinationLabel = "App Info")
     }
+
+    private const val UI_PREFS_NAME = "vigil_ui_prefs"
+    private const val KEY_OEM_LOCKSCREEN_BANNER_DISMISSED = "oem_lockscreen_popup_banner_dismissed"
+
+    /**
+     * Phone brands that ship extra private toggles (e.g. "Show on Lock screen" /
+     * "Display pop-up windows while running in background") beyond Android's standard
+     * Full-Screen Alerts permission. Android does not let apps read those private toggles.
+     */
+    fun needsOemLockScreenPopupPermission(): Boolean = when (normalizedManufacturer()) {
+        "xiaomi", "oppo", "realme", "oneplus", "vivo", "huawei", "honor", "transsion" -> true
+        else -> false
+    }
+
+    fun oemLockScreenPopupSummary(): String = when (normalizedManufacturer()) {
+        "xiaomi" -> "Required on MIUI/HyperOS so alarms appear over the lock screen"
+        "vivo" -> "Allow lock-screen & background pop-ups on Funtouch/OriginOS"
+        "oppo", "realme", "oneplus" -> "Allow lock-screen display & background pop-ups on ${deviceBrandLabel()}"
+        else -> "Allow lock-screen display & background pop-ups on ${deviceBrandLabel()}"
+    }
+
+    fun oemLockScreenPopupSteps(): List<String> = when (normalizedManufacturer()) {
+        "xiaomi" -> listOf(
+            "Tap \"Open Settings\" below to open Vigil's Other permissions screen.",
+            "Enable \"Show on Lock screen\".",
+            "Enable \"Display pop-up windows while running in background\".",
+            "If you see \"Display pop-up window\", enable that as well.",
+        )
+        "vivo" -> listOf(
+            "Tap \"Open Settings\" below to open Vigil's App Info screen.",
+            "Open \"Permissions\" (or \"Other permissions\").",
+            "Enable \"Display pop-up windows while in background\" and \"Show on Lock screen\".",
+        )
+        "oppo", "realme", "oneplus" -> listOf(
+            "Tap \"Open Settings\" below to open Vigil's App Info screen.",
+            "Check \"Permissions\" / \"Battery usage\" and allow background activity.",
+            "Enable lock-screen notifications and pop-up / floating window access if shown.",
+        )
+        "huawei", "honor" -> listOf(
+            "Tap \"Open Settings\" below to open Vigil's App Info screen.",
+            "Enable \"Display over other apps\" / \"Show on Lock screen\" if listed.",
+            "Under \"Power usage details\" / \"App launch\", allow manual launch & background run.",
+        )
+        else -> listOf(
+            "Tap \"Open Settings\" below to open Vigil's App Info screen.",
+            "Open \"Permissions\" or \"Other permissions\".",
+            "Allow \"Show on Lock screen\" and background pop-up windows so alarms appear without unlocking.",
+        )
+    }
+
+    fun openOemLockScreenPopupSettings(context: Context): AutoStartLaunchResult {
+        val candidates = when (normalizedManufacturer()) {
+            "xiaomi" -> listOf(
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    setClassName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.permissions.PermissionsEditorActivity",
+                    )
+                    putExtra("extra_pkgname", context.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                } to "Xiaomi / HyperOS Permissions",
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    setClassName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.permissions.AppPermissionsEditorActivity",
+                    )
+                    putExtra("extra_pkgname", context.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                } to "Xiaomi App Permissions",
+            )
+            "vivo" -> listOf(
+                Intent().apply {
+                    component = ComponentName(
+                        "com.vivo.permissionmanager",
+                        "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity",
+                    )
+                    putExtra("packagename", context.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                } to "Vivo App Permissions",
+            )
+            else -> emptyList()
+        }
+
+        for ((intent, label) in candidates) {
+            val started = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                return AutoStartLaunchResult(openedOemScreen = true, destinationLabel = label)
+            }
+        }
+
+        val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(detailsIntent) }
+        return AutoStartLaunchResult(openedOemScreen = false, destinationLabel = "App Info")
+    }
+
+    fun isLockScreenBannerDismissed(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OEM_LOCKSCREEN_BANNER_DISMISSED, false)
+
+    fun setLockScreenBannerDismissed(context: Context, dismissed: Boolean) {
+        context.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_OEM_LOCKSCREEN_BANNER_DISMISSED, dismissed)
+            .apply()
+    }
 }

@@ -303,6 +303,7 @@ private fun VigilRootApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showAssistantSheet by remember { mutableStateOf(false) }
+    var pendingOemGuideToken by remember { mutableIntStateOf(0) }
 
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -485,6 +486,10 @@ private fun VigilRootApp(
                     onAddTask = viewModel::openNewTaskEditor,
                     onClearCompleted = viewModel::clearCompleted,
                     onOpenAlarmSettings = { viewModel.selectTab(AppTab.SETTINGS) },
+                    onOpenOemLockScreenGuide = {
+                        pendingOemGuideToken++
+                        viewModel.selectTab(AppTab.SETTINGS)
+                    },
                     onRequestNotificationPermission = requestNotifPerm,
                     modifier = mod,
                 )
@@ -524,6 +529,7 @@ private fun VigilRootApp(
                     onImportJson = viewModel::importBackup,
                     onImportGoogleTasks = viewModel::importGoogleTasks,
                     onRequestNotificationPermission = requestNotifPerm,
+                    openOemGuideToken = pendingOemGuideToken,
                     modifier = mod,
                 )
             }

@@ -745,8 +745,8 @@ internal fun TaskCompletionSoundCard(
     val semantic = VigilThemeTokens.colors
     SettingsCard(title = "Task Sound Effect", icon = Icons.Rounded.MusicNote, accent = semantic.success) {
         SwitchRow(
-            title = "Completion & dismiss sound",
-            subtitle = "Play a sound when completing or dismissing a task, or tapping the widget circle",
+            title = "Completion sound",
+            subtitle = "Play a sound only when completing a task or finishing Focus (never when dismissing or snoozing)",
             checked = settings.taskCompletionSoundEnabled,
             onCheckedChange = { c -> onUpdateSettings { it.copy(taskCompletionSoundEnabled = c) } },
         )

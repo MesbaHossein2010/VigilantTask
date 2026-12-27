@@ -124,6 +124,7 @@ fun TasksScreen(
     onAddTask: (TaskPriority) -> Unit,
     onClearCompleted: () -> Unit,
     onOpenAlarmSettings: () -> Unit,
+    onOpenOemLockScreenGuide: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -189,6 +190,10 @@ fun TasksScreen(
     val canFsi = VigilNotificationHelper.canUseFullScreenIntent(context)
     val batteryOk = VigilNotificationHelper.isIgnoringBatteryOptimizations(context)
     val needsPermissionAttention = !hasNotifPerm || !canExact || !canFsi || !batteryOk
+    val oemPopupRelevant = remember { com.example.util.OemAutoStartHelper.needsOemLockScreenPopupPermission() }
+    var oemPopupBannerDismissed by remember {
+        mutableStateOf(com.example.util.OemAutoStartHelper.isLockScreenBannerDismissed(context))
+    }
 
     // Minimal top-level quick filter bar (unified Tasks model — no separate Alarms concept)
     val quickFilters = remember {
@@ -482,6 +487,76 @@ fun TasksScreen(
                                 },
                             ) {
                                 Text("Fix", color = semantic.critical)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Dismissible OEM Lock-Screen & Background Pop-up banner (Xiaomi/HyperOS, Vivo, Oppo, etc.)
+            if (oemPopupRelevant && !oemPopupBannerDismissed) {
+                item(key = "oem_lockscreen_banner") {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("oem_popup_banner"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${com.example.util.OemAutoStartHelper.deviceBrandLabel()}: Lock-Screen Alarm Setup",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "Enable \"Show on Lock screen\" & background pop-ups so alarms appear without unlocking.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        com.example.util.OemAutoStartHelper.setLockScreenBannerDismissed(context, true)
+                                        oemPopupBannerDismissed = true
+                                    },
+                                    modifier = Modifier.testTag("oem_popup_banner_dismiss"),
+                                ) {
+                                    Text(
+                                        text = "Don't show again",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onOpenOemLockScreenGuide,
+                                    modifier = Modifier.testTag("oem_popup_banner_guide"),
+                                ) {
+                                    Text(
+                                        text = "Open Guide",
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
                             }
                         }
                     }

@@ -182,13 +182,7 @@ class AlarmActivity : ComponentActivity() {
                             com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
                             AlarmRingingService.stop(this@AlarmActivity)
-                            if (!state.isNagging) {
-                                val appCtx = applicationContext
-                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                                    kotlinx.coroutines.delay(140L)
-                                    AlarmAudioPlayer.playCompletionChimeIfEnabled(appCtx, app.settingsRepository)
-                                }
-                            }
+                            // Never play the celebratory completion chime on Dismiss or Okay.
                             finish()
                         },
                     )
@@ -568,21 +562,39 @@ private fun FullScreenAlarmUI(
                     )
                 }
 
-                // Safeguarded Dismiss / Okay Control
-                val dismissLabel = if (state.isNagging && !state.isTest) "Okay" else "Dismiss Alarm"
+                // Regular alarms cannot be dismissed away — only completed or pushed forward (snoozed).
+                // Nagging stages keep "Okay" (next nag stays armed); Test Alarms keep a clean exit.
+                val isRegularAlarm = !state.isNagging && !state.isTest
+                val secondaryAction = {
+                    if (isRegularAlarm) onSnooze(state.defaultSnoozeMinutes) else onDismiss()
+                }
+                val secondaryLabel = when {
+                    isRegularAlarm -> "Snooze ${state.defaultSnoozeMinutes}m (ring again)"
+                    state.isNagging && !state.isTest -> "Okay"
+                    else -> "Close Test Alarm"
+                }
+                val secondaryIcon = if (isRegularAlarm) Icons.Rounded.Snooze else Icons.Rounded.NotificationsOff
                 when (dismissMode) {
                     DismissMode.SLIDE -> SlideToDismissBar(
                         accentColor = priorityColor,
-                        label = if (state.isNagging && !state.isTest) "Slide for Okay (next nag stays)" else "Slide to dismiss alarm",
-                        onDismissed = onDismiss,
+                        label = when {
+                            isRegularAlarm -> "Slide to ring again in ${state.defaultSnoozeMinutes}m"
+                            state.isNagging && !state.isTest -> "Slide for Okay (next nag stays)"
+                            else -> "Slide to close test alarm"
+                        },
+                        onDismissed = secondaryAction,
                     )
                     DismissMode.HOLD -> HoldToDismissButton(
                         accentColor = priorityColor,
-                        idleLabel = if (state.isNagging && !state.isTest) "Hold 1.5s for Okay" else "Hold 1.5s to dismiss",
-                        onDismissed = onDismiss,
+                        idleLabel = when {
+                            isRegularAlarm -> "Hold 1.5s to ring again in ${state.defaultSnoozeMinutes}m"
+                            state.isNagging && !state.isTest -> "Hold 1.5s for Okay"
+                            else -> "Hold 1.5s to close test"
+                        },
+                        onDismissed = secondaryAction,
                     )
                     DismissMode.TAP -> OutlinedButton(
-                        onClick = onDismiss,
+                        onClick = secondaryAction,
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -590,12 +602,12 @@ private fun FullScreenAlarmUI(
                             .testTag("alarm_dismiss_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.NotificationsOff,
+                            imageVector = secondaryIcon,
                             contentDescription = null,
                             tint = Color(0xFFE0E5F0),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(dismissLabel, color = Color(0xFFE0E5F0))
+                        Text(secondaryLabel, color = Color(0xFFE0E5F0))
                     }
                 }
             }
