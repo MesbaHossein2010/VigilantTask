@@ -2,6 +2,7 @@ package com.example.focus
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -107,7 +108,7 @@ class FocusLockActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyLockScreenWakeFlags()
 
         val app = application as VigilApplication
         consumeBlockedAttemptExtra(intent)
@@ -243,6 +244,7 @@ class FocusLockActivity : ComponentActivity() {
                                     this@FocusLockActivity,
                                     doneLabel,
                                     doneMinutes,
+                                    useFullScreenIntent = false,
                                 )
                             }
                         }
@@ -350,6 +352,7 @@ class FocusLockActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyLockScreenWakeFlags()
         consumeBlockedAttemptExtra(intent)
         consumeCompletionExtras(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_ALLOWED_APPS, false)) {
@@ -358,8 +361,23 @@ class FocusLockActivity : ComponentActivity() {
         }
     }
 
+    private fun applyLockScreenWakeFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     private fun consumeCompletionExtras(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_SHOW_COMPLETE, false) == true) {
+            userUnlocked = false
             completeLabelState.value = intent.getStringExtra(EXTRA_COMPLETE_LABEL).orEmpty()
             completeMinutesState.value = intent.getIntExtra(EXTRA_COMPLETE_MINUTES, 0)
             forcedCompleteState.value = true

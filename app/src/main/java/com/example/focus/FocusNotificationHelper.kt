@@ -135,14 +135,14 @@ object FocusNotificationHelper {
         nm.notify(NOTIF_ID_ONGOING, notification)
     }
 
-    fun postFocusCompleteNotification(context: Context, label: String, durationMinutes: Int) {
+    fun postFocusCompleteNotification(
+        context: Context,
+        label: String,
+        durationMinutes: Int,
+        useFullScreenIntent: Boolean = true,
+    ) {
         ensureChannels(context)
-        val openIntent = Intent(context, FocusLockActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
-            putExtra(FocusLockActivity.EXTRA_SHOW_COMPLETE, true)
-            putExtra(FocusLockActivity.EXTRA_COMPLETE_LABEL, label)
-            putExtra(FocusLockActivity.EXTRA_COMPLETE_MINUTES, durationMinutes)
-        }
+        val openIntent = buildFocusCompleteIntent(context, label, durationMinutes)
         val contentPi = PendingIntent.getActivity(
             context,
             REQUEST_CODE_OPEN_COMPLETE,
@@ -150,19 +150,41 @@ object FocusNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_COMPLETE)
+        val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE)
             .setSmallIcon(R.drawable.ic_stat_vigil)
             .setContentTitle("Focus Complete · $label")
             .setContentText("You stayed locked in for $durationMinutes minutes. Great discipline!")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentPi)
-            .build()
+
+        if (useFullScreenIntent) {
+            if (!com.example.alarm.VigilNotificationHelper.canUseFullScreenIntent(context)) {
+                com.example.util.VigilDiagnostics.warn(
+                    "FocusNotificationHelper",
+                    "Full-screen intent permission missing when Focus completed; posting notification fallback.",
+                )
+            }
+            builder.setFullScreenIntent(contentPi, true)
+        }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID_COMPLETE, notification)
+        nm.notify(NOTIF_ID_COMPLETE, builder.build())
+    }
+
+    fun buildFocusCompleteIntent(
+        context: Context,
+        label: String,
+        durationMinutes: Int,
+    ): Intent = Intent(context, FocusLockActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_NO_USER_ACTION
+        putExtra(FocusLockActivity.EXTRA_SHOW_COMPLETE, true)
+        putExtra(FocusLockActivity.EXTRA_COMPLETE_LABEL, label)
+        putExtra(FocusLockActivity.EXTRA_COMPLETE_MINUTES, durationMinutes)
     }
 
     fun cancelFocusNotifications(context: Context) {
