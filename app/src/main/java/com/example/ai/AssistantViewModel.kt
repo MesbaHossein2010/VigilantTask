@@ -49,13 +49,17 @@ private const val TAG = "AssistantViewModel"
 sealed interface QuickVoiceState {
     data object Idle : QuickVoiceState
     data object Transcribing : QuickVoiceState
-    data class Applying(val transcript: String) : QuickVoiceState
+    data class Applying(
+        val transcript: String,
+        val hint: String = "Working on it…",
+    ) : QuickVoiceState
     data class Done(
         val reply: String,
         val badges: List<AppliedActionBadge>,
         val pendingConfirmationId: String? = null,
         val messageId: String? = null,
         val clarification: ClarificationRequest? = null,
+        val webSources: List<WebSource> = emptyList(),
     ) : QuickVoiceState
     data class Error(
         val message: String,
@@ -320,6 +324,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 settings = settings,
                 focusPresets = focusPresets,
                 focusHistory = focusHistory,
+                onProgressText = { hint ->
+                    _quickVoiceState.value = QuickVoiceState.Applying(transcript, hint)
+                },
             )
 
             val applied = mutableListOf<AppliedActionBadge>()
@@ -351,6 +358,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     text = turn.reply,
                     appliedActions = applied,
                     clarification = turn.clarification,
+                    webSources = turn.webSources,
                     pendingCount = queued.size,
                 )
             }
@@ -363,6 +371,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 pendingConfirmationId = queued.firstOrNull()?.id,
                 messageId = messageId,
                 clarification = turn.clarification,
+                webSources = turn.webSources,
             )
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Quick voice command timed out", e)
@@ -554,6 +563,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         text = turn.reply,
                         appliedActions = applied,
                         clarification = turn.clarification,
+                        webSources = turn.webSources,
                         pendingCount = queued.size,
                     )
                 }

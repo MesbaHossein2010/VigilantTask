@@ -347,4 +347,5 @@ data class AlarmSettings(
     val updateLastNotifiedVersionKey: String = "",
     val assistantCustomInstructions: String = "",
     val assistantClarifyEnabled: Boolean = true,
+    val assistantWebSearchEnabled: Boolean = true,
 )

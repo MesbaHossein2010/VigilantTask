@@ -606,6 +606,40 @@ fun SettingsScreen(
                                 onShowGuide = { activeGuide = notificationGuide },
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Live web search",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = when {
+                        !isGemini -> "Requires a Gemini API key. Switch to Gemini above to look up real-world event dates."
+                        webSearchEnabled -> "On — looks up festival, holiday, or event times via Google Search only when needed."
+                        else -> "Off — AI relies only on your prompt and asks if a date is unknown."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = webSearchEnabled && isGemini,
+                enabled = isGemini,
+                onCheckedChange = onToggleWebSearch,
+                modifier = Modifier.testTag("settings_ai_web_search_switch"),
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             GuidedPermissionRow(
                                 label = exactAlarmGuide.title,
                                 isGranted = canExact,
@@ -814,6 +848,10 @@ fun SettingsScreen(
                             onToggleClarify = { enabled ->
                                 onUpdateSettings { it.copy(assistantClarifyEnabled = enabled) }
                             },
+                            webSearchEnabled = settings.assistantWebSearchEnabled,
+                            onToggleWebSearch = { enabled ->
+                                onUpdateSettings { it.copy(assistantWebSearchEnabled = enabled) }
+                            },
                             onSave = { updated ->
                                 onUpdateSettings { it.copy(assistantCustomInstructions = updated.trim().take(2000)) }
                             },
@@ -978,8 +1016,12 @@ private fun AiCustomInstructionsCard(
     savedInstructions: String,
     clarifyEnabled: Boolean,
     onToggleClarify: (Boolean) -> Unit,
+    webSearchEnabled: Boolean,
+    onToggleWebSearch: (Boolean) -> Unit,
     onSave: (String) -> Unit,
 ) {
+    val activeProvider by GeminiApiKeyStore.providerFlow.collectAsState()
+    val isGemini = activeProvider == com.example.ai.AiProvider.GEMINI
     var draft by remember(savedInstructions) { mutableStateOf(savedInstructions) }
     var showSavedBanner by remember { mutableStateOf(false) }
     val hasChanges = draft.trim() != savedInstructions.trim()
@@ -1034,6 +1076,40 @@ private fun AiCustomInstructionsCard(
                 checked = clarifyEnabled,
                 onCheckedChange = onToggleClarify,
                 modifier = Modifier.testTag("settings_ai_clarify_switch"),
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Live web search",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = when {
+                        !isGemini -> "Requires a Gemini API key. Switch to Gemini above to look up real-world event dates."
+                        webSearchEnabled -> "On — looks up festival, holiday, or event times via Google Search only when needed."
+                        else -> "Off — AI relies only on your prompt and asks if a date is unknown."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = webSearchEnabled && isGemini,
+                enabled = isGemini,
+                onCheckedChange = onToggleWebSearch,
+                modifier = Modifier.testTag("settings_ai_web_search_switch"),
             )
         }
 

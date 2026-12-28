@@ -159,6 +159,11 @@ data class ClarificationRequest(
     val selectedValue: String? = null,
 )
 
+data class WebSource(
+    val title: String,
+    val uri: String,
+)
+
 data class AssistantMessage(
     val id: String,
     val role: MessageRole,
@@ -166,6 +171,7 @@ data class AssistantMessage(
     val attachedImageUri: Uri? = null,
     val appliedActions: List<AppliedActionBadge> = emptyList(),
     val clarification: ClarificationRequest? = null,
+    val webSources: List<WebSource> = emptyList(),
     val pendingCount: Int = 0,
     val timestampMillis: Long = System.currentTimeMillis(),
 )
@@ -174,6 +180,8 @@ data class AssistantTurnResult(
     val reply: String,
     val actions: List<AssistantAction>,
     val clarification: ClarificationRequest? = null,
+    val searchQuery: String = "",
+    val webSources: List<WebSource> = emptyList(),
     val parseWarnings: List<String> = emptyList(),
 )
 

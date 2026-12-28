@@ -62,6 +62,7 @@ class SettingsRepository(private val context: Context) {
         val UPDATE_LAST_NOTIFIED_KEY = stringPreferencesKey("update_last_notified_version_key")
         val ASSISTANT_CUSTOM_INSTRUCTIONS = stringPreferencesKey("assistant_custom_instructions")
         val ASSISTANT_CLARIFY_ENABLED = booleanPreferencesKey("assistant_clarify_enabled")
+        val ASSISTANT_WEB_SEARCH_ENABLED = booleanPreferencesKey("assistant_web_search_enabled")
     }
 
     val settingsFlow: Flow<AlarmSettings> = context.vigilDataStore.data.map { prefs ->
@@ -118,6 +119,7 @@ class SettingsRepository(private val context: Context) {
             updateLastNotifiedVersionKey = prefs[Keys.UPDATE_LAST_NOTIFIED_KEY] ?: defaultSettings.updateLastNotifiedVersionKey,
             assistantCustomInstructions = prefs[Keys.ASSISTANT_CUSTOM_INSTRUCTIONS] ?: defaultSettings.assistantCustomInstructions,
             assistantClarifyEnabled = prefs[Keys.ASSISTANT_CLARIFY_ENABLED] ?: defaultSettings.assistantClarifyEnabled,
+            assistantWebSearchEnabled = prefs[Keys.ASSISTANT_WEB_SEARCH_ENABLED] ?: defaultSettings.assistantWebSearchEnabled,
         )
     }
 
@@ -163,6 +165,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.UPDATE_LAST_NOTIFIED_KEY] = updated.updateLastNotifiedVersionKey
             prefs[Keys.ASSISTANT_CUSTOM_INSTRUCTIONS] = updated.assistantCustomInstructions.trim().take(2000)
             prefs[Keys.ASSISTANT_CLARIFY_ENABLED] = updated.assistantClarifyEnabled
+            prefs[Keys.ASSISTANT_WEB_SEARCH_ENABLED] = updated.assistantWebSearchEnabled
         }
     }
 }
