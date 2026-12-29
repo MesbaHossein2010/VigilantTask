@@ -479,6 +479,7 @@ class VigilAssistantEngine(private val context: Context) {
             onProgressText("Searching the web…")
             val searchAddon: String
             val sources: List<WebSource>
+            val searchErrorDetail: String?
             val searchAttempt = runCatching {
                 runGeminiGoogleSearch(
                     apiKey = apiKey,
@@ -490,6 +491,7 @@ class VigilAssistantEngine(private val context: Context) {
             if (searchAttempt.isSuccess) {
                 val sr = searchAttempt.getOrThrow()
                 sources = sr.sources
+                searchErrorDetail = null
                 val answerBody = sr.text.trim().take(2400)
                 val sourcesLine = if (sources.isNotEmpty()) {
                     sources.joinToString("\n") { "- ${it.title}: ${it.uri}" }
@@ -504,11 +506,16 @@ class VigilAssistantEngine(private val context: Context) {
             } else {
                 val err = searchAttempt.exceptionOrNull()
                 if (err is CancellationException) throw err
-                VigilDiagnostics.warn(TAG, "Web search failed: ${err?.message?.take(140)}")
+                val readableErr = err?.message?.trim().takeUnless { it.isNullOrBlank() }
+                    ?: err?.javaClass?.simpleName
+                    ?: "Unknown web search error"
+                val redactedErr = readableErr.replace(apiKey, "[key]").take(500)
+                VigilDiagnostics.warn(TAG, "Web search failed: ${redactedErr.take(260)}")
                 sources = emptyList()
+                searchErrorDetail = redactedErr
                 searchAddon = buildString {
-                    appendLine("WEB_SEARCH_FAILED (query=\"$query\"): ${err?.message?.take(160) ?: "unknown error"}")
-                    appendLine("INSTRUCTION: Live web search could not be completed right now. Return searchQuery=\"\". Do NOT invent or guess the unknown date/time; tell the user the web lookup failed and ask if they know the date/time or want to retry.")
+                    appendLine("WEB_SEARCH_FAILED (query=\"$query\"): $redactedErr")
+                    appendLine("INSTRUCTION: Live web search could not be completed right now (the exact error details are shown directly to the user in a card below your reply). Return searchQuery=\"\". Do NOT invent or guess the unknown date/time; tell the user briefly that the web search failed and ask if they know the date/time or want to retry.")
                 }
             }
 
@@ -527,9 +534,10 @@ class VigilAssistantEngine(private val context: Context) {
             parseTurnJson(secondRawJson).copy(
                 searchQuery = query,
                 webSources = sources,
+                searchError = searchErrorDetail,
             )
         } else {
-            firstParsed.copy(searchQuery = "", webSources = emptyList())
+            firstParsed.copy(searchQuery = "", webSources = emptyList(), searchError = null)
         }
 
         return if (!settings.assistantClarifyEnabled) {
@@ -913,7 +921,7 @@ class VigilAssistantEngine(private val context: Context) {
             JSONObject().put("text", "$currentLocalContext\nSEARCH QUERY: $query")
         )
         val candidates = orderedGeminiCandidates()
-        var lastError: Exception? = null
+        val attemptErrors = mutableListOf<String>()
 
         for ((index, model) in candidates.withIndex()) {
             currentCoroutineContext().ensureActive()
@@ -921,57 +929,60 @@ class VigilAssistantEngine(private val context: Context) {
                 onProgressText("Searching with backup model…")
             }
             try {
+                // Omit thinkingConfig for grounded lookup so Gemini 2.5 & 3.x models never fail
+                // on thinkingLevel vs thinkingBudget mismatches, and allow generous output tokens
+                // because thinking tokens share maxOutputTokens on reasoning-enabled models.
                 val res = callGeminiGenerateContentRaw(
                     apiKey = apiKey,
                     model = model,
                     systemText = searchSystem,
                     userParts = userParts,
-                    maxOutputTokens = 1024,
+                    maxOutputTokens = 4096,
                     structuredSchema = null,
-                    includeThinkingConfig = true,
+                    includeThinkingConfig = false,
                     enableGoogleSearch = true,
                 )
+                if (res.text.isBlank()) {
+                    val emptyMsg = "$model: empty response returned"
+                    attemptErrors.add(emptyMsg)
+                    VigilDiagnostics.warn(TAG, "Search model $emptyMsg")
+                    if (index < candidates.lastIndex) continue
+                    throw IllegalStateException(attemptErrors.joinToString("\n"))
+                }
                 lastSuccessfulGeminiModel = model
                 return@withContext res
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GeminiApiException) {
-                val lowerMsg = e.message.lowercase(Locale.US)
-                if (e.statusCode == 400 && "thinking" in lowerMsg) {
-                    VigilDiagnostics.warn(TAG, "Search model $model rejected thinkingConfig; retrying without it")
-                    try {
-                        val res = callGeminiGenerateContentRaw(
-                            apiKey = apiKey,
-                            model = model,
-                            systemText = searchSystem,
-                            userParts = userParts,
-                            maxOutputTokens = 1024,
-                            structuredSchema = null,
-                            includeThinkingConfig = false,
-                            enableGoogleSearch = true,
-                        )
-                        lastSuccessfulGeminiModel = model
-                        return@withContext res
-                    } catch (retryErr: Exception) {
-                        lastError = retryErr
-                        if (index < candidates.lastIndex) continue
-                        throw retryErr
-                    }
+                val shortReason = e.message.replace("\n", " ").trim().take(180)
+                val line = "$model (HTTP ${e.statusCode}): $shortReason"
+                attemptErrors.add(line)
+                VigilDiagnostics.warn(TAG, "Search failed: $line")
+                // Only stop immediately on 401 (bad API key); otherwise try backup models
+                // (e.g. if one model rejects grounding or hits free-tier 429/403/400/404).
+                if (e.statusCode == 401) {
+                    throw GeminiApiException(401, line)
                 }
-                lastError = e
-                val isSearchUnsupported = e.statusCode == 400 && ("search" in lowerMsg || "tool" in lowerMsg || "grounding" in lowerMsg)
-                if ((e.statusCode in TRANSIENT_STATUS_CODES || isSearchUnsupported) && index < candidates.lastIndex) {
-                    VigilDiagnostics.warn(TAG, "Search model $model returned HTTP ${e.statusCode}; trying next model")
-                    continue
-                }
-                throw e
-            } catch (e: java.net.SocketTimeoutException) {
-                lastError = e
                 if (index < candidates.lastIndex) continue
-                throw e
+                throw IllegalStateException(attemptErrors.joinToString("\n"))
+            } catch (e: java.net.SocketTimeoutException) {
+                val line = "$model: timed out"
+                attemptErrors.add(line)
+                VigilDiagnostics.warn(TAG, "Search failed: $line")
+                if (index < candidates.lastIndex) continue
+                throw IllegalStateException(attemptErrors.joinToString("\n"))
+            } catch (e: Exception) {
+                val shortReason = (e.message ?: e.javaClass.simpleName).replace("\n", " ").trim().take(180)
+                val line = "$model: $shortReason"
+                attemptErrors.add(line)
+                VigilDiagnostics.warn(TAG, "Search failed: $line")
+                if (index < candidates.lastIndex) continue
+                throw IllegalStateException(attemptErrors.joinToString("\n"))
             }
         }
-        throw lastError ?: IllegalStateException("Couldn't complete web search right now.")
+        throw IllegalStateException(
+            attemptErrors.joinToString("\n").ifBlank { "Couldn't complete web search right now." }
+        )
     }
 
     private fun callGeminiGenerateContent(

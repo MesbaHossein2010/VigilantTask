@@ -172,6 +172,7 @@ data class AssistantMessage(
     val appliedActions: List<AppliedActionBadge> = emptyList(),
     val clarification: ClarificationRequest? = null,
     val webSources: List<WebSource> = emptyList(),
+    val searchError: String? = null,
     val pendingCount: Int = 0,
     val timestampMillis: Long = System.currentTimeMillis(),
 )
@@ -182,6 +183,7 @@ data class AssistantTurnResult(
     val clarification: ClarificationRequest? = null,
     val searchQuery: String = "",
     val webSources: List<WebSource> = emptyList(),
+    val searchError: String? = null,
     val parseWarnings: List<String> = emptyList(),
 )
 

@@ -60,6 +60,7 @@ sealed interface QuickVoiceState {
         val messageId: String? = null,
         val clarification: ClarificationRequest? = null,
         val webSources: List<WebSource> = emptyList(),
+        val searchError: String? = null,
     ) : QuickVoiceState
     data class Error(
         val message: String,
@@ -359,6 +360,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     appliedActions = applied,
                     clarification = turn.clarification,
                     webSources = turn.webSources,
+                    searchError = turn.searchError,
                     pendingCount = queued.size,
                 )
             }
@@ -372,6 +374,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 messageId = messageId,
                 clarification = turn.clarification,
                 webSources = turn.webSources,
+                searchError = turn.searchError,
             )
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Quick voice command timed out", e)
@@ -564,6 +567,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         appliedActions = applied,
                         clarification = turn.clarification,
                         webSources = turn.webSources,
+                        searchError = turn.searchError,
                         pendingCount = queued.size,
                     )
                 }
