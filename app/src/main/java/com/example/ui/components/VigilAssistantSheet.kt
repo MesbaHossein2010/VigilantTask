@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
@@ -855,11 +856,25 @@ private fun AssistantMessageBubble(
                 if (!msg.searchError.isNullOrBlank()) {
                     val context = LocalContext.current
                     var copied by remember(msg.id) { mutableStateOf(false) }
+                    var showDdgVerify by remember(msg.id) { mutableStateOf(false) }
+                    var ddgVerifiedNotice by remember(msg.id) { mutableStateOf(false) }
+                    val needsDdgVerify = remember(msg.searchError) {
+                        com.example.ai.DuckDuckGoWebViewSearch.isVerificationErrorMessage(msg.searchError)
+                    }
                     LaunchedEffect(copied) {
                         if (copied) {
                             kotlinx.coroutines.delay(2000L)
                             copied = false
                         }
+                    }
+                    if (showDdgVerify) {
+                        DuckDuckGoVerifyDialog(
+                            onVerified = {
+                                showDdgVerify = false
+                                ddgVerifiedNotice = true
+                            },
+                            onDismiss = { showDdgVerify = false },
+                        )
                     }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -915,6 +930,33 @@ private fun AssistantMessageBubble(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )
+                            if (needsDdgVerify) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                if (ddgVerifiedNotice) {
+                                    Text(
+                                        text = "DuckDuckGo verified — send your request again to search.",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { showDdgVerify = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("assistant_ddg_verify_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VerifiedUser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Verify DuckDuckGo")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

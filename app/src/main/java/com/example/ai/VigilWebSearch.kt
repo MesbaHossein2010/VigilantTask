@@ -1,5 +1,7 @@
 package com.example.ai
 
+import android.content.Context
+import android.webkit.CookieManager
 import com.example.util.VigilDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -10,10 +12,10 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.zip.GZIPInputStream
 
 data class WebSearchResult(
     val summary: String,
@@ -23,13 +25,14 @@ data class WebSearchResult(
 
 /**
  * Multi-tier live web search helper so Vigil AI can look up real-world event dates/times
- * even on free-tier Gemini keys (where Google Search grounding returns HTTP 429 without billing)
- * and on OpenAI-compatible providers.
+ * across both free-tier Gemini keys (where Google Search grounding returns HTTP 429 without billing)
+ * and OpenAI-compatible providers.
  *
- * Order:
+ * Default priority order (customizable in Settings → Vigil AI & API Key):
  * 1. Optional Tavily API key (1,000 free searches/mo, no credit card, official JSON API).
- * 2. Gemini Google Search grounding (when using Gemini — works automatically if billing is enabled).
- * 3. Free built-in DuckDuckGo HTML / Lite fallback (zero API key required).
+ * 2. DuckDuckGo via real Android Chromium WebView (zero key, real TLS/HTTP2 fingerprint + cookies,
+ *    with hardened HttpURLConnection fallback if WebView is unavailable).
+ * 3. Gemini Google Search grounding (when using Gemini with billing enabled).
  */
 object VigilWebSearch {
     private const val TAG = "VigilWebSearch"
@@ -38,8 +41,8 @@ object VigilWebSearch {
     private const val DDG_LITE_ENDPOINT = "https://lite.duckduckgo.com/lite/"
     private const val TIMEOUT_MS = 18_000
     private const val MAX_RESULTS = 5
-    private const val BROWSER_UA =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    private const val FALLBACK_MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val DDG_HTML_ANCHOR_REGEX = Regex(
         pattern = """<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>""",
@@ -63,6 +66,7 @@ object VigilWebSearch {
     private val HEX_ENTITY_REGEX = Regex("&#[xX]([0-9a-fA-F]+);")
 
     suspend fun search(
+        context: Context,
         query: String,
         priorityOrder: List<com.example.data.local.WebSearchBackend> = com.example.data.local.WebSearchBackend.defaultOrder,
         disabledBackends: Set<com.example.data.local.WebSearchBackend> = emptySet(),
@@ -95,6 +99,21 @@ object VigilWebSearch {
                         VigilDiagnostics.warn(TAG, "Tavily search failed: $safeMsg")
                     }
                 }
+                com.example.data.local.WebSearchBackend.DUCKDUCKGO -> {
+                    onProgressText(if (triedAny) "Falling back to DuckDuckGo…" else "Searching DuckDuckGo…")
+                    triedAny = true
+                    val ddgResult = runCatching {
+                        searchDuckDuckGo(context, query)
+                    }
+                    if (ddgResult.isSuccess) {
+                        return@withContext ddgResult.getOrThrow()
+                    }
+                    val err = ddgResult.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    val msg = (err?.message ?: err?.javaClass?.simpleName ?: "failed").take(240)
+                    errors.add(if (msg.startsWith("DuckDuckGo")) msg else "DuckDuckGo: $msg")
+                    VigilDiagnostics.warn(TAG, "DuckDuckGo failed: $msg")
+                }
                 com.example.data.local.WebSearchBackend.GEMINI_GROUNDING -> {
                     if (geminiGroundingCall == null) continue
                     if (triedAny) onProgressText("Trying Gemini Search…")
@@ -114,29 +133,6 @@ object VigilWebSearch {
                         VigilDiagnostics.warn(TAG, "Gemini grounding failed, trying next source: ${summary.take(180)}")
                     }
                 }
-                com.example.data.local.WebSearchBackend.DUCKDUCKGO -> {
-                    onProgressText(if (triedAny) "Falling back to DuckDuckGo…" else "Searching DuckDuckGo…")
-                    triedAny = true
-                    try {
-                        return@withContext searchWithDuckDuckGoHtml(query)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        val msg = (e.message ?: e.javaClass.simpleName).take(140)
-                        errors.add("DuckDuckGo HTML: $msg")
-                        VigilDiagnostics.warn(TAG, "DDG HTML failed: $msg")
-                    }
-
-                    try {
-                        return@withContext searchWithDuckDuckGoLite(query)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        val msg = (e.message ?: e.javaClass.simpleName).take(140)
-                        errors.add("DuckDuckGo Lite: $msg")
-                        VigilDiagnostics.warn(TAG, "DDG Lite failed: $msg")
-                    }
-                }
             }
         }
 
@@ -149,10 +145,60 @@ object VigilWebSearch {
         val finalError = buildString {
             append(errors.joinToString("\n"))
             if (tavilyApiKey.isNullOrBlank() && com.example.data.local.WebSearchBackend.TAVILY !in disabledBackends) {
-                append("\nTip: Add a free Tavily API key (1,000 searches/mo, no credit card) in Settings → Vigil AI & API Key for reliable search.")
+                append("\nTip: Add a free Tavily API key (1,000 searches/mo, no credit card) in Settings → Vigil AI & API Key if your network frequently triggers DuckDuckGo checks.")
             }
         }
         throw IllegalStateException(finalError)
+    }
+
+    /**
+     * Primary: real headless Android Chromium WebView (authentic TLS/HTTP2 fingerprint,
+     * real JS execution, persistent cookies).
+     * Fallback: hardened HttpURLConnection ONLY when WebView fails with a non-challenge error,
+     * so we never hammer DuckDuckGo with a raw Java TLS socket after a CAPTCHA challenge.
+     */
+    private suspend fun searchDuckDuckGo(
+        context: Context,
+        query: String,
+    ): WebSearchResult {
+        val webViewAttempt = runCatching {
+            DuckDuckGoWebViewSearch.search(context, query)
+        }
+        if (webViewAttempt.isSuccess) {
+            return webViewAttempt.getOrThrow()
+        }
+        val webViewErr = webViewAttempt.exceptionOrNull()
+        if (webViewErr is CancellationException) throw webViewErr
+        if (webViewErr is DuckDuckGoChallengeException) {
+            // Stop immediately — hitting raw HTTP right after a challenge only hurts IP reputation.
+            throw webViewErr
+        }
+
+        VigilDiagnostics.warn(TAG, "DDG WebView unavailable/failed, trying HTTP fallback: ${webViewErr?.message?.take(140)}")
+        val userAgent = DuckDuckGoWebViewSearch.buildCleanMobileUserAgent(context) ?: FALLBACK_MOBILE_UA
+        val httpErrors = mutableListOf<String>()
+
+        try {
+            return searchWithDuckDuckGoHtml(query, userAgent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            httpErrors.add("HTML: ${(e.message ?: e.javaClass.simpleName).take(120)}")
+        }
+
+        try {
+            return searchWithDuckDuckGoLite(query, userAgent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            httpErrors.add("Lite: ${(e.message ?: e.javaClass.simpleName).take(120)}")
+        }
+
+        val combined = listOfNotNull(
+            webViewErr?.message?.take(100),
+            httpErrors.joinToString("; "),
+        ).joinToString(" | ")
+        throw IllegalStateException("DuckDuckGo failed ($combined)")
     }
 
     private fun searchWithTavily(query: String, apiKey: String): WebSearchResult {
@@ -223,27 +269,36 @@ object VigilWebSearch {
         }
     }
 
-    private fun searchWithDuckDuckGoHtml(query: String): WebSearchResult {
+    private fun searchWithDuckDuckGoHtml(query: String, userAgent: String): WebSearchResult {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val conn = (URL("$DDG_HTML_BASE$encoded").openConnection() as HttpURLConnection).apply {
+        val targetUrl = "$DDG_HTML_BASE$encoded&kl=wt-wt"
+        val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
             useCaches = false
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", BROWSER_UA)
-            setRequestProperty("Accept", "text/html,application/xhtml+xml")
+            setRequestProperty("User-Agent", userAgent)
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
             setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Referer", "https://duckduckgo.com/")
+            setRequestProperty("Sec-Fetch-Dest", "document")
+            setRequestProperty("Sec-Fetch-Mode", "navigate")
+            // Cross-subdomain from duckduckgo.com -> html.duckduckgo.com is same-site, NOT same-origin.
+            setRequestProperty("Sec-Fetch-Site", "same-site")
+            setRequestProperty("Sec-Fetch-User", "?1")
+            setRequestProperty("Upgrade-Insecure-Requests", "1")
+            applyStoredCookies(targetUrl, this)
         }
         try {
             val code = conn.responseCode
-            val stream = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            val html = stream?.let { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).use(BufferedReader::readText) }.orEmpty()
+            val html = readResponseText(conn, code)
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code")
             }
             if (isDuckDuckGoChallenge(html)) {
-                throw IllegalStateException("Rate-limited / verification challenge")
+                throw IllegalStateException("Verification challenge (CAPTCHA)")
             }
             return parseDuckDuckGoResults(
                 html = html,
@@ -256,8 +311,8 @@ object VigilWebSearch {
         }
     }
 
-    private fun searchWithDuckDuckGoLite(query: String): WebSearchResult {
-        val formBody = "q=${URLEncoder.encode(query, "UTF-8")}"
+    private fun searchWithDuckDuckGoLite(query: String, userAgent: String): WebSearchResult {
+        val formBody = "q=${URLEncoder.encode(query, "UTF-8")}&kl=wt-wt&df="
         val conn = (URL(DDG_LITE_ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -265,10 +320,19 @@ object VigilWebSearch {
             readTimeout = TIMEOUT_MS
             useCaches = false
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", BROWSER_UA)
+            setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            setRequestProperty("Accept", "text/html,application/xhtml+xml")
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Origin", "https://lite.duckduckgo.com")
+            setRequestProperty("Referer", "https://lite.duckduckgo.com/")
+            setRequestProperty("Sec-Fetch-Dest", "document")
+            setRequestProperty("Sec-Fetch-Mode", "navigate")
+            setRequestProperty("Sec-Fetch-Site", "same-origin")
+            setRequestProperty("Sec-Fetch-User", "?1")
+            setRequestProperty("Upgrade-Insecure-Requests", "1")
+            applyStoredCookies(DDG_LITE_ENDPOINT, this)
         }
         try {
             OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use {
@@ -276,13 +340,12 @@ object VigilWebSearch {
                 it.flush()
             }
             val code = conn.responseCode
-            val stream = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            val html = stream?.let { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).use(BufferedReader::readText) }.orEmpty()
+            val html = readResponseText(conn, code)
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code")
             }
             if (isDuckDuckGoChallenge(html)) {
-                throw IllegalStateException("Rate-limited / verification challenge")
+                throw IllegalStateException("Verification challenge (CAPTCHA)")
             }
             return parseDuckDuckGoResults(
                 html = html,
@@ -295,9 +358,27 @@ object VigilWebSearch {
         }
     }
 
+    private fun applyStoredCookies(url: String, conn: HttpURLConnection) {
+        val cookieHeader = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        if (!cookieHeader.isNullOrBlank()) {
+            conn.setRequestProperty("Cookie", cookieHeader)
+        }
+    }
+
+    private fun readResponseText(conn: HttpURLConnection, code: Int): String {
+        val rawStream = (if (code in 200..299) conn.inputStream else conn.errorStream) ?: return ""
+        val encoding = conn.contentEncoding?.lowercase(Locale.US).orEmpty()
+        val decodedStream = if ("gzip" in encoding) GZIPInputStream(rawStream) else rawStream
+        return BufferedReader(InputStreamReader(decodedStream, StandardCharsets.UTF_8)).use(BufferedReader::readText)
+    }
+
     private fun isDuckDuckGoChallenge(html: String): Boolean {
         val lower = html.lowercase(Locale.US)
-        return "anomaly-modal" in lower || "select all squares containing" in lower || "bots use duckduckgo" in lower
+        return "anomaly-modal" in lower ||
+            "cc-anomaly" in lower ||
+            "challenge-form" in lower ||
+            "select all squares containing" in lower ||
+            "bots use duckduckgo" in lower
     }
 
     private fun parseDuckDuckGoResults(
@@ -313,7 +394,7 @@ object VigilWebSearch {
         val lines = mutableListOf<String>()
         for ((idx, match) in anchors.withIndex()) {
             val rawHref = match.groupValues[1]
-            val url = unwrapDuckDuckGoUrl(decodeEntities(rawHref)) ?: continue
+            val url = DuckDuckGoWebViewSearch.unwrapDuckDuckGoUrl(decodeEntities(rawHref)) ?: continue
             if (!isHttpUrl(url)) continue
             if (sources.any { it.uri == url }) continue
 
@@ -335,17 +416,6 @@ object VigilWebSearch {
             sources = sources,
             providerLabel = providerLabel,
         )
-    }
-
-    private fun unwrapDuckDuckGoUrl(rawHref: String): String? {
-        val trimmed = rawHref.trim()
-        if (trimmed.isBlank()) return null
-        val full = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
-        if ("duckduckgo.com/l/" in full && "uddg=" in full) {
-            val encodedTarget = full.substringAfter("uddg=").substringBefore("&")
-            return runCatching { URLDecoder.decode(encodedTarget, "UTF-8") }.getOrNull()
-        }
-        return full
     }
 
     private fun cleanHtml(raw: String): String {

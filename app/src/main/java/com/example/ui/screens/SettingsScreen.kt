@@ -1018,8 +1018,8 @@ private fun AiCustomInstructionsCard(
             if (backend in disabledBackends) return@firstOrNull false
             when (backend) {
                 WebSearchBackend.TAVILY -> hasTavilyKey
-                WebSearchBackend.GEMINI_GROUNDING -> isGemini
                 WebSearchBackend.DUCKDUCKGO -> true
+                WebSearchBackend.GEMINI_GROUNDING -> isGemini
             }
         }
     }
@@ -1134,7 +1134,7 @@ private fun AiCustomInstructionsCard(
                         !isEnabled -> "Turned off — skipped"
                         backend == WebSearchBackend.TAVILY && !hasTavilyKey -> "No key saved — skipped (free, 1,000/mo)"
                         backend == WebSearchBackend.TAVILY -> "Key saved ($tavilyMasked)"
-                        backend == WebSearchBackend.DUCKDUCKGO -> "Free built-in, zero key"
+                        backend == WebSearchBackend.DUCKDUCKGO -> "Free, zero key — built-in browser search"
                         backend == WebSearchBackend.GEMINI_GROUNDING && !isGemini -> "Needs Gemini provider — skipped"
                         else -> "Uses Gemini key (requires billing)"
                     }

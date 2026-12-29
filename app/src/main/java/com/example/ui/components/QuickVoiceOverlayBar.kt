@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,7 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -326,6 +330,20 @@ fun QuickVoiceOverlayBar(
                                     }
                                 }
                                 if (!quickState.searchError.isNullOrBlank()) {
+                                    val needsDdgVerify = remember(quickState.searchError) {
+                                        com.example.ai.DuckDuckGoWebViewSearch.isVerificationErrorMessage(quickState.searchError)
+                                    }
+                                    var showDdgVerify by remember(quickState.searchError) { mutableStateOf(false) }
+                                    var ddgVerified by remember(quickState.searchError) { mutableStateOf(false) }
+                                    if (showDdgVerify) {
+                                        DuckDuckGoVerifyDialog(
+                                            onVerified = {
+                                                showDdgVerify = false
+                                                ddgVerified = true
+                                            },
+                                            onDismiss = { showDdgVerify = false },
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -335,14 +353,42 @@ fun QuickVoiceOverlayBar(
                                             .fillMaxWidth()
                                             .testTag("quick_voice_web_search_error"),
                                     ) {
-                                        Text(
-                                            text = "Web search error: ${quickState.searchError}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                            maxLines = 4,
-                                            overflow = TextOverflow.Ellipsis,
+                                        Column(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                        )
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = "Web search error: ${quickState.searchError}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                maxLines = 4,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (needsDdgVerify) {
+                                                if (ddgVerified) {
+                                                    Text(
+                                                        text = "DuckDuckGo verified — ask again to search.",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                } else {
+                                                    TextButton(
+                                                        onClick = { showDdgVerify = true },
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("quick_voice_ddg_verify_button"),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.VerifiedUser,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("Verify DuckDuckGo")
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
