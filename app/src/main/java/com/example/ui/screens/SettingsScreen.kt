@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Send
@@ -89,6 +91,7 @@ import com.example.data.importdata.ImportedGoogleTaskDraft
 import com.example.data.local.AlarmSettings
 import com.example.data.local.TaskWithDetails
 import com.example.data.local.UpdateChannel
+import com.example.data.local.WebSearchBackend
 import com.example.guard.VigilGuardBridge
 import com.example.ui.components.GoogleTasksImportSheet
 import com.example.ui.components.PermissionGuideDialog
@@ -107,6 +110,7 @@ import com.example.util.VigilDiagnostics
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.runtime.collectAsState
 import com.example.ai.GeminiApiKeyStore
+import com.example.ai.TAVILY_KEY_URL
 import com.example.ui.components.AiApiKeySetupForm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -818,6 +822,18 @@ fun SettingsScreen(
                             onToggleWebSearch = { enabled ->
                                 onUpdateSettings { it.copy(assistantWebSearchEnabled = enabled) }
                             },
+                            webSearchOrder = settings.assistantWebSearchOrder,
+                            webSearchDisabled = settings.assistantWebSearchDisabled,
+                            onUpdateWebSearchOrder = { newOrder ->
+                                onUpdateSettings { it.copy(assistantWebSearchOrder = newOrder.map { b -> b.name }) }
+                            },
+                            onToggleWebSearchBackend = { backend, enabled ->
+                                onUpdateSettings { current ->
+                                    val next = current.assistantWebSearchDisabled.toMutableSet()
+                                    if (enabled) next.remove(backend.name) else next.add(backend.name)
+                                    current.copy(assistantWebSearchDisabled = next)
+                                }
+                            },
                             onSave = { updated ->
                                 onUpdateSettings { it.copy(assistantCustomInstructions = updated.trim().take(2000)) }
                             },
@@ -984,10 +1000,34 @@ private fun AiCustomInstructionsCard(
     onToggleClarify: (Boolean) -> Unit,
     webSearchEnabled: Boolean,
     onToggleWebSearch: (Boolean) -> Unit,
+    webSearchOrder: List<String>,
+    webSearchDisabled: Set<String>,
+    onUpdateWebSearchOrder: (List<WebSearchBackend>) -> Unit,
+    onToggleWebSearchBackend: (WebSearchBackend, Boolean) -> Unit,
     onSave: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val activeProvider by GeminiApiKeyStore.providerFlow.collectAsState()
+    val hasTavilyKey by GeminiApiKeyStore.observeHasTavilyKey(context).collectAsState()
     val isGemini = activeProvider == com.example.ai.AiProvider.GEMINI
+    val orderedBackends = remember(webSearchOrder) { WebSearchBackend.normalizeOrder(webSearchOrder) }
+    val disabledBackends = remember(webSearchDisabled) { WebSearchBackend.normalizeDisabled(webSearchDisabled) }
+    val firstReadyBackend = remember(orderedBackends, disabledBackends, hasTavilyKey, isGemini) {
+        orderedBackends.firstOrNull { backend ->
+            if (backend in disabledBackends) return@firstOrNull false
+            when (backend) {
+                WebSearchBackend.TAVILY -> hasTavilyKey
+                WebSearchBackend.GEMINI_GROUNDING -> isGemini
+                WebSearchBackend.DUCKDUCKGO -> true
+            }
+        }
+    }
+    var tavilyExpanded by remember { mutableStateOf(false) }
+    var tavilyDraft by remember { mutableStateOf("") }
+    var tavilyMessage by remember { mutableStateOf<String?>(null) }
+    var tavilyIsError by remember { mutableStateOf(false) }
+    val tavilyMasked = remember(hasTavilyKey) { GeminiApiKeyStore.maskedTavilyPreview(context) }
     var draft by remember(savedInstructions) { mutableStateOf(savedInstructions) }
     var showSavedBanner by remember { mutableStateOf(false) }
     val hasChanges = draft.trim() != savedInstructions.trim()
@@ -1062,9 +1102,9 @@ private fun AiCustomInstructionsCard(
                 )
                 Text(
                     text = when {
-                        !isGemini -> "Requires a Gemini API key. Switch to Gemini above to look up real-world event dates."
-                        webSearchEnabled -> "On — looks up festival, holiday, or event times via Google Search only when needed."
-                        else -> "Off — AI relies only on your prompt and asks if a date is unknown."
+                        !webSearchEnabled -> "Off — AI relies only on your prompt and asks if a date is unknown."
+                        firstReadyBackend != null -> "On — starts with ${firstReadyBackend.displayName}, falling back in the order below."
+                        else -> "On — enable or configure at least one search source below."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1072,11 +1112,268 @@ private fun AiCustomInstructionsCard(
             }
             Spacer(modifier = Modifier.width(12.dp))
             Switch(
-                checked = webSearchEnabled && isGemini,
-                enabled = isGemini,
+                checked = webSearchEnabled,
                 onCheckedChange = onToggleWebSearch,
                 modifier = Modifier.testTag("settings_ai_web_search_switch"),
             )
+        }
+
+        if (webSearchEnabled) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Search priority (checked top to bottom)",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                orderedBackends.forEachIndexed { index, backend ->
+                    val isEnabled = backend !in disabledBackends
+                    val statusText = when {
+                        !isEnabled -> "Turned off — skipped"
+                        backend == WebSearchBackend.TAVILY && !hasTavilyKey -> "No key saved — skipped (free, 1,000/mo)"
+                        backend == WebSearchBackend.TAVILY -> "Key saved ($tavilyMasked)"
+                        backend == WebSearchBackend.DUCKDUCKGO -> "Free built-in, zero key"
+                        backend == WebSearchBackend.GEMINI_GROUNDING && !isGemini -> "Needs Gemini provider — skipped"
+                        else -> "Uses Gemini key (requires billing)"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isEnabled) {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (backend == firstReadyBackend) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_ai_search_priority_${backend.name.lowercase()}"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (backend == firstReadyBackend) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                    modifier = Modifier.size(24.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${index + 1}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (backend == firstReadyBackend) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = backend.displayName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isEnabled) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (backend == WebSearchBackend.TAVILY && hasTavilyKey && isEnabled) {
+                                            semantic.success
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = isEnabled,
+                                    onCheckedChange = { checked -> onToggleWebSearchBackend(backend, checked) },
+                                    modifier = Modifier.testTag("settings_ai_search_toggle_${backend.name.lowercase()}"),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (backend == firstReadyBackend) "Checked first" else "",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 34.dp),
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            val mutable = orderedBackends.toMutableList()
+                                            val prev = mutable[index - 1]
+                                            mutable[index - 1] = backend
+                                            mutable[index] = prev
+                                            onUpdateWebSearchOrder(mutable)
+                                        },
+                                        enabled = index > 0,
+                                        modifier = Modifier.testTag("settings_ai_search_up_${backend.name.lowercase()}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = "Move ${backend.displayName} up",
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val mutable = orderedBackends.toMutableList()
+                                            val next = mutable[index + 1]
+                                            mutable[index + 1] = backend
+                                            mutable[index] = next
+                                            onUpdateWebSearchOrder(mutable)
+                                        },
+                                        enabled = index < orderedBackends.lastIndex,
+                                        modifier = Modifier.testTag("settings_ai_search_down_${backend.name.lowercase()}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Move ${backend.displayName} down",
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (hasTavilyKey) "Tavily key saved ($tavilyMasked)" else "Optional: Free Tavily search key",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                color = if (hasTavilyKey) semantic.success else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "1,000 searches/mo free, no card. More reliable than free built-in search.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { tavilyExpanded = !tavilyExpanded },
+                            modifier = Modifier.testTag("settings_ai_tavily_toggle"),
+                        ) {
+                            Text(if (tavilyExpanded) "Hide" else if (hasTavilyKey) "Manage" else "Add")
+                        }
+                    }
+
+                    if (tavilyExpanded) {
+                        OutlinedTextField(
+                            value = tavilyDraft,
+                            onValueChange = {
+                                tavilyDraft = it
+                                tavilyMessage = null
+                            },
+                            label = { Text("Tavily API key (tvly-...)") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_ai_tavily_key_input"),
+                        )
+                        if (!tavilyMessage.isNullOrBlank()) {
+                            Text(
+                                text = tavilyMessage.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (tavilyIsError) MaterialTheme.colorScheme.error else semantic.success,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { runCatching { uriHandler.openUri(TAVILY_KEY_URL) } },
+                                modifier = Modifier.testTag("settings_ai_tavily_get_key"),
+                            ) {
+                                Text("Get free key")
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (hasTavilyKey) {
+                                    TextButton(
+                                        onClick = {
+                                            GeminiApiKeyStore.clearTavilyKey(context)
+                                            tavilyDraft = ""
+                                            tavilyIsError = false
+                                            tavilyMessage = "Removed Tavily key. Using free fallback."
+                                        },
+                                        modifier = Modifier.testTag("settings_ai_tavily_clear"),
+                                    ) {
+                                        Text("Clear")
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        GeminiApiKeyStore.saveTavilyKey(context, tavilyDraft)
+                                            .onSuccess { masked ->
+                                                tavilyDraft = ""
+                                                tavilyIsError = false
+                                                tavilyMessage = "Saved ($masked)."
+                                            }
+                                            .onFailure { err ->
+                                                tavilyIsError = true
+                                                tavilyMessage = err.message ?: "Invalid key."
+                                            }
+                                    },
+                                    enabled = tavilyDraft.isNotBlank(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("settings_ai_tavily_save"),
+                                ) {
+                                    Text("Save")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

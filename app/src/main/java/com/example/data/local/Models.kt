@@ -348,4 +348,29 @@ data class AlarmSettings(
     val assistantCustomInstructions: String = "",
     val assistantClarifyEnabled: Boolean = true,
     val assistantWebSearchEnabled: Boolean = true,
+    val assistantWebSearchOrder: List<String> = WebSearchBackend.defaultOrderNames,
+    val assistantWebSearchDisabled: Set<String> = emptySet(),
 )
+
+enum class WebSearchBackend(val displayName: String, val shortLabel: String) {
+    TAVILY("Tavily", "Tavily"),
+    DUCKDUCKGO("DuckDuckGo", "DuckDuckGo"),
+    GEMINI_GROUNDING("Gemini Google Search", "Gemini Search");
+
+    companion object {
+        val defaultOrder: List<WebSearchBackend> = listOf(TAVILY, DUCKDUCKGO, GEMINI_GROUNDING)
+        val defaultOrderNames: List<String> = defaultOrder.map { it.name }
+
+        fun fromName(raw: String?): WebSearchBackend? =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+
+        fun normalizeOrder(rawNames: List<String>): List<WebSearchBackend> {
+            val resolved = rawNames.mapNotNull { fromName(it) }.distinct().toMutableList()
+            defaultOrder.forEach { if (it !in resolved) resolved.add(it) }
+            return resolved
+        }
+
+        fun normalizeDisabled(rawNames: Set<String>): Set<WebSearchBackend> =
+            rawNames.mapNotNull { fromName(it) }.toSet()
+    }
+}

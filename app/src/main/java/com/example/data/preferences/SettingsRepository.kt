@@ -63,6 +63,8 @@ class SettingsRepository(private val context: Context) {
         val ASSISTANT_CUSTOM_INSTRUCTIONS = stringPreferencesKey("assistant_custom_instructions")
         val ASSISTANT_CLARIFY_ENABLED = booleanPreferencesKey("assistant_clarify_enabled")
         val ASSISTANT_WEB_SEARCH_ENABLED = booleanPreferencesKey("assistant_web_search_enabled")
+        val ASSISTANT_WEB_SEARCH_ORDER = stringPreferencesKey("assistant_web_search_order")
+        val ASSISTANT_WEB_SEARCH_DISABLED = stringPreferencesKey("assistant_web_search_disabled")
     }
 
     val settingsFlow: Flow<AlarmSettings> = context.vigilDataStore.data.map { prefs ->
@@ -120,6 +122,19 @@ class SettingsRepository(private val context: Context) {
             assistantCustomInstructions = prefs[Keys.ASSISTANT_CUSTOM_INSTRUCTIONS] ?: defaultSettings.assistantCustomInstructions,
             assistantClarifyEnabled = prefs[Keys.ASSISTANT_CLARIFY_ENABLED] ?: defaultSettings.assistantClarifyEnabled,
             assistantWebSearchEnabled = prefs[Keys.ASSISTANT_WEB_SEARCH_ENABLED] ?: defaultSettings.assistantWebSearchEnabled,
+            assistantWebSearchOrder = prefs[Keys.ASSISTANT_WEB_SEARCH_ORDER]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.let { com.example.data.local.WebSearchBackend.normalizeOrder(it).map { b -> b.name } }
+                ?: defaultSettings.assistantWebSearchOrder,
+            assistantWebSearchDisabled = prefs[Keys.ASSISTANT_WEB_SEARCH_DISABLED]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?.let { com.example.data.local.WebSearchBackend.normalizeDisabled(it).map { b -> b.name }.toSet() }
+                ?: defaultSettings.assistantWebSearchDisabled,
         )
     }
 
@@ -166,6 +181,12 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.ASSISTANT_CUSTOM_INSTRUCTIONS] = updated.assistantCustomInstructions.trim().take(2000)
             prefs[Keys.ASSISTANT_CLARIFY_ENABLED] = updated.assistantClarifyEnabled
             prefs[Keys.ASSISTANT_WEB_SEARCH_ENABLED] = updated.assistantWebSearchEnabled
+            prefs[Keys.ASSISTANT_WEB_SEARCH_ORDER] =
+                com.example.data.local.WebSearchBackend.normalizeOrder(updated.assistantWebSearchOrder)
+                    .joinToString(",") { it.name }
+            prefs[Keys.ASSISTANT_WEB_SEARCH_DISABLED] =
+                com.example.data.local.WebSearchBackend.normalizeDisabled(updated.assistantWebSearchDisabled)
+                    .joinToString(",") { it.name }
         }
     }
 }

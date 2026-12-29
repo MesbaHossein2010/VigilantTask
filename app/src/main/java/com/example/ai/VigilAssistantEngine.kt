@@ -446,7 +446,7 @@ class VigilAssistantEngine(private val context: Context) {
         val apiKey = requireApiKey()
         val provider = GeminiApiKeyStore.getProvider(context)
         val imageBytes = imageUri?.let { loadScaledJpegBytes(it) }
-        val canUseWebSearch = settings.assistantWebSearchEnabled && provider == AiProvider.GEMINI
+        val canUseWebSearch = settings.assistantWebSearchEnabled
         val contextBlock = buildContextSnapshot(
             tasks = tasks,
             lists = lists,
@@ -480,11 +480,32 @@ class VigilAssistantEngine(private val context: Context) {
             val searchAddon: String
             val sources: List<WebSource>
             val searchErrorDetail: String?
+            val tavilyKey = GeminiApiKeyStore.getTavilyKey(context)
+            val geminiGroundingCall: (suspend () -> WebSearchResult)? = if (provider == AiProvider.GEMINI) {
+                {
+                    val sr = runGeminiGoogleSearch(
+                        apiKey = apiKey,
+                        query = query,
+                        currentLocalContext = buildDateAnchorLine(),
+                        onProgressText = onProgressText,
+                    )
+                    WebSearchResult(
+                        summary = sr.text.trim().take(2400),
+                        sources = sr.sources,
+                        providerLabel = "Google Search",
+                    )
+                }
+            } else null
+
+            val orderedBackends = com.example.data.local.WebSearchBackend.normalizeOrder(settings.assistantWebSearchOrder)
+            val disabledBackends = com.example.data.local.WebSearchBackend.normalizeDisabled(settings.assistantWebSearchDisabled)
             val searchAttempt = runCatching {
-                runGeminiGoogleSearch(
-                    apiKey = apiKey,
+                VigilWebSearch.search(
                     query = query,
-                    currentLocalContext = buildDateAnchorLine(),
+                    priorityOrder = orderedBackends,
+                    disabledBackends = disabledBackends,
+                    tavilyApiKey = tavilyKey,
+                    geminiGroundingCall = geminiGroundingCall,
                     onProgressText = onProgressText,
                 )
             }
@@ -492,12 +513,12 @@ class VigilAssistantEngine(private val context: Context) {
                 val sr = searchAttempt.getOrThrow()
                 sources = sr.sources
                 searchErrorDetail = null
-                val answerBody = sr.text.trim().take(2400)
+                val answerBody = sr.summary.trim().take(2400)
                 val sourcesLine = if (sources.isNotEmpty()) {
                     sources.joinToString("\n") { "- ${it.title}: ${it.uri}" }
                 } else "(no source URLs returned)"
                 searchAddon = buildString {
-                    appendLine("WEB_SEARCH_RESULTS (query=\"$query\"):")
+                    appendLine("WEB_SEARCH_RESULTS (query=\"$query\", source=\"${sr.providerLabel}\"):")
                     appendLine(answerBody.ifBlank { "(empty summary returned)" })
                     appendLine("SOURCES:")
                     appendLine(sourcesLine)
@@ -509,7 +530,11 @@ class VigilAssistantEngine(private val context: Context) {
                 val readableErr = err?.message?.trim().takeUnless { it.isNullOrBlank() }
                     ?: err?.javaClass?.simpleName
                     ?: "Unknown web search error"
-                val redactedErr = readableErr.replace(apiKey, "[key]").take(500)
+                var redactedErr = readableErr.replace(apiKey, "[key]")
+                if (!tavilyKey.isNullOrBlank()) {
+                    redactedErr = redactedErr.replace(tavilyKey, "[key]")
+                }
+                redactedErr = redactedErr.take(700)
                 VigilDiagnostics.warn(TAG, "Web search failed: ${redactedErr.take(260)}")
                 sources = emptyList()
                 searchErrorDetail = redactedErr
@@ -1251,9 +1276,9 @@ class VigilAssistantEngine(private val context: Context) {
 
             LIVE WEB SEARCH (`searchQuery`):
             - Check `WEB_SEARCH` in context. For regular tasks where the user already gave a date/time (or no online fact is needed), ALWAYS leave `searchQuery=""`.
-            - ONLY when `WEB_SEARCH=ON` AND scheduling/planning a Vigil task requires a real-world date or time you don't know for sure (e.g., an upcoming festival, holiday, eclipse, launch, or public event), emit a concise `searchQuery` (include the upcoming year and region/city if relevant, e.g., `"Diwali 2027 date and time"`) and leave `createTasks: []` / `actions: []` for that lookup pass — Vigil will run Google Search and immediately call you back with `WEB_SEARCH_RESULTS` so you can create the task with the real date/time!
+            - ONLY when `WEB_SEARCH=ON` AND scheduling/planning a Vigil task requires a real-world date or time you don't know for sure (e.g., an upcoming festival, holiday, eclipse, launch, or public event), emit a concise `searchQuery` (include the upcoming year and region/city if relevant, e.g., `"Diwali 2027 date and time"`) and leave `createTasks: []` / `actions: []` for that lookup pass — Vigil will run live web search and immediately call you back with `WEB_SEARCH_RESULTS` so you can create the task with the real date/time!
             - Never emit `searchQuery` for off-topic trivia, news, or general chat. Never emit `searchQuery` again once `WEB_SEARCH_RESULTS` or `WEB_SEARCH_FAILED` is present in context.
-            - If `WEB_SEARCH` is OFF or UNAVAILABLE and the user asks about a festival/event date you are unsure of, do NOT invent a date — briefly explain that live web search is off (or requires a Gemini key) and ask for the date/time.
+            - If `WEB_SEARCH` is OFF and the user asks about a festival/event date you are unsure of, do NOT invent a date — briefly explain that live web search is turned off in Settings and ask for the date/time.
 
             APP SETTINGS KEYS & VALUES for `update_setting`:
             - themeMode: SYSTEM | LIGHT | DARK
@@ -1294,7 +1319,7 @@ class VigilAssistantEngine(private val context: Context) {
             - Custom Focus Presets live in a compact vertical list on the Session tab (with a slim tappable Stats summary bar above it): tap any preset row to load it, tap Play to launch immediately, tap Edit to rename/recolor/delete, or tap the inline "Update" button that appears whenever a loaded preset has unsaved changes. You can also ask Vigil AI to start any preset by name. Every session run is saved automatically to the Stats tab showing Today, This Week, and This Month totals grouped by session name (case-insensitive, using matching preset colors) plus a session log.
             - When a Focus session finishes, Vigil wakes the screen and pops up a celebratory Congratulations screen right over the lock screen (just like full-screen alarms) with a chime, summary card, and one-tap "+10 Minutes" and "Run Again" buttons that keep all previous settings and preset links.
             - Completion chimes live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
-            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used. Under Behavior & Custom Instructions, users can set personal Custom Instructions, toggle "Ask clarifying questions" (when ON, Vigil AI guesses from context first and only rarely asks with quick tappable chips when a required detail truly can't be guessed; when OFF, it always decides or uses defaults right away), and toggle "Live web search" (when ON with a Gemini key, Vigil AI searches Google on-demand when scheduling tasks tied to real-world dates/times like festivals or holidays, and shows tappable source links under replies).
+            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used. Under Behavior & Custom Instructions, users can set personal Custom Instructions, toggle "Ask clarifying questions" (when ON, Vigil AI guesses from context first and only rarely asks with quick tappable chips when a required detail truly can't be guessed; when OFF, it always decides or uses defaults right away), toggle "Live web search" (works with ALL providers), and customize the exact fallback priority order and on/off toggles for Tavily (optional free key, 1,000/mo), DuckDuckGo (free built-in, zero key), and Gemini Google Search (requires billing). Tappable source links appear under replies.
             - Updates check GitHub (MesbaHossein2010/VigilantTask) defaulting to the Stable channel under Settings → Updates & Diagnostics (with an optional Unstable toggle for testing; only Stable sends update notifications). Diagnostic Logs can also be copied or shared there for bug reports.
             - All tasks, lists, Focus presets, Focus history, and settings stay local in Room/DataStore; there is no cloud task sync or login.
         """.trimIndent()
@@ -1351,10 +1376,10 @@ class VigilAssistantEngine(private val context: Context) {
             appendLine(
                 "CLARIFY_MODE: ${if (settings.assistantClarifyEnabled) "ON (rarely ask — only when a required detail truly cannot be inferred)" else "OFF (never ask — always decide or use defaults immediately)"}"
             )
-            val webSearchStatus = when {
-                provider != AiProvider.GEMINI -> "UNAVAILABLE (requires Gemini API key — never emit searchQuery)"
-                settings.assistantWebSearchEnabled -> "ON (may emit searchQuery ONCE for real-world dates/times/festivals/events)"
-                else -> "OFF (disabled in Settings — never emit searchQuery)"
+            val webSearchStatus = if (settings.assistantWebSearchEnabled) {
+                "ON (may emit searchQuery ONCE for real-world dates/times/festivals/events)"
+            } else {
+                "OFF (disabled in Settings — never emit searchQuery)"
             }
             appendLine("WEB_SEARCH: $webSearchStatus")
             val customInstructions = settings.assistantCustomInstructions.trim().take(2000)

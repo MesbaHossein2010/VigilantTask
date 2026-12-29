@@ -15,6 +15,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 const val GEMINI_AI_STUDIO_KEY_URL = "https://aistudio.google.com/apikey"
+const val TAVILY_KEY_URL = "https://app.tavily.com/home"
 
 enum class AiProvider(val label: String, val shortLabel: String) {
     GEMINI("Google Gemini (Recommended)", "Gemini"),
@@ -75,6 +76,8 @@ object GeminiApiKeyStore {
     private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
     private const val KEY_CUSTOM_MODEL = "custom_model"
     private const val KEY_AI_BUTTON_DISMISSED = "ai_button_dismissed"
+    private const val KEY_TAVILY_CIPHERTEXT = "enc_tavily_key"
+    private const val KEY_TAVILY_IV = "enc_tavily_key_iv"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "vigil_gemini_byok_aes"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -82,6 +85,9 @@ object GeminiApiKeyStore {
 
     private val _hasKeyFlow = MutableStateFlow(false)
     val hasKeyFlow: StateFlow<Boolean> = _hasKeyFlow.asStateFlow()
+
+    private val _hasTavilyKeyFlow = MutableStateFlow(false)
+    val hasTavilyKeyFlow: StateFlow<Boolean> = _hasTavilyKeyFlow.asStateFlow()
 
     private val _providerFlow = MutableStateFlow(AiProvider.GEMINI)
     val providerFlow: StateFlow<AiProvider> = _providerFlow.asStateFlow()
@@ -99,6 +105,7 @@ object GeminiApiKeyStore {
             _providerFlow.value = AiProvider.fromName(prefs.getString(KEY_PROVIDER, null))
             _aiButtonDismissedFlow.value = prefs.getBoolean(KEY_AI_BUTTON_DISMISSED, false)
             _hasKeyFlow.value = readDecryptedKey(appCtx) != null
+            _hasTavilyKeyFlow.value = readEncryptedPref(appCtx, KEY_TAVILY_CIPHERTEXT, KEY_TAVILY_IV) != null
             stateInitialized = true
         }
     }
@@ -116,6 +123,11 @@ object GeminiApiKeyStore {
     fun observeAiButtonDismissed(context: Context): StateFlow<Boolean> {
         ensureStateLoaded(context)
         return aiButtonDismissedFlow
+    }
+
+    fun observeHasTavilyKey(context: Context): StateFlow<Boolean> {
+        ensureStateLoaded(context)
+        return hasTavilyKeyFlow
     }
 
     fun isAiButtonDismissed(context: Context): Boolean {
@@ -271,10 +283,60 @@ object GeminiApiKeyStore {
         return false
     }
 
-    private fun readDecryptedKey(appContext: Context): String? {
+    fun getTavilyKey(context: Context): String? {
+        val key = readEncryptedPref(context.applicationContext, KEY_TAVILY_CIPHERTEXT, KEY_TAVILY_IV)
+        _hasTavilyKeyFlow.value = key != null
+        return key
+    }
+
+    fun maskedTavilyPreview(context: Context): String? {
+        val key = getTavilyKey(context) ?: return null
+        return if (key.length > 6) "••••-${key.takeLast(4)}" else "••••"
+    }
+
+    fun saveTavilyKey(context: Context, rawKey: String): Result<String> {
+        val cleaned = rawKey.trim()
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Paste your Tavily API key first."))
+        }
+        if (cleaned.any { it.isWhitespace() }) {
+            return Result.failure(IllegalArgumentException("API key cannot contain spaces or line breaks."))
+        }
+        if (cleaned.length < 12) {
+            return Result.failure(IllegalArgumentException("That looks too short to be a Tavily API key."))
+        }
+        return runCatching {
+            val secretKey = getOrCreateSecretKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(cleaned.toByteArray(StandardCharsets.UTF_8))
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_TAVILY_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                .putString(KEY_TAVILY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .commit()
+            _hasTavilyKeyFlow.value = true
+            if (cleaned.length > 6) "••••-${cleaned.takeLast(4)}" else "••••"
+        }
+    }
+
+    fun clearTavilyKey(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove(KEY_TAVILY_CIPHERTEXT)
+            .remove(KEY_TAVILY_IV)
+            .commit()
+        _hasTavilyKeyFlow.value = false
+    }
+
+    private fun readDecryptedKey(appContext: Context): String? =
+        readEncryptedPref(appContext, KEY_CIPHERTEXT, KEY_IV)
+
+    private fun readEncryptedPref(appContext: Context, cipherKey: String, ivKey: String): String? {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val cipherB64 = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
-        val ivB64 = prefs.getString(KEY_IV, null) ?: return null
+        val cipherB64 = prefs.getString(cipherKey, null) ?: return null
+        val ivB64 = prefs.getString(ivKey, null) ?: return null
         return runCatching {
             val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
             val secretKey = keyStore.getKey(KEY_ALIAS, null) as? SecretKey ?: return null
