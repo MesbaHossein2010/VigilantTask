@@ -325,52 +325,6 @@ fun QuickVoiceOverlayBar(
                                         }
                                     }
                                 }
-                                if (quickState.webSources.isNotEmpty()) {
-                                    val uriHandler = LocalUriHandler.current
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        quickState.webSources.forEach { source ->
-                                            Surface(
-                                                onClick = {
-                                                    if (source.uri.startsWith("https://", ignoreCase = true) ||
-                                                        source.uri.startsWith("http://", ignoreCase = true)
-                                                    ) {
-                                                        runCatching { uriHandler.openUri(source.uri) }
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.surface,
-                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("quick_voice_web_source_chip"),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    Text(
-                                                        text = source.title,
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.OpenInNew,
-                                                        contentDescription = "Open source ${source.title}",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(12.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             }
                             IconButton(
                                 onClick = onDismiss,

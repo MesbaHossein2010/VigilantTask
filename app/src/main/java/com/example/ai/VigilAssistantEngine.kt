@@ -1244,12 +1244,6 @@ class VigilAssistantEngine(private val context: Context) {
             - Never emit `searchQuery` for off-topic trivia, news, or general chat. Never emit `searchQuery` again once `WEB_SEARCH_RESULTS` or `WEB_SEARCH_FAILED` is present in context.
             - If `WEB_SEARCH` is OFF or UNAVAILABLE and the user asks about a festival/event date you are unsure of, do NOT invent a date — briefly explain that live web search is off (or requires a Gemini key) and ask for the date/time.
 
-            LIVE WEB SEARCH (`searchQuery`):
-            - Check `WEB_SEARCH` in context. For regular tasks where the user already gave a date/time (or no online fact is needed), ALWAYS leave `searchQuery=""`.
-            - ONLY when `WEB_SEARCH=ON` AND scheduling/planning a Vigil task requires a real-world date or time you don't know for sure (e.g., an upcoming festival, holiday, eclipse, launch, or public event), emit a concise `searchQuery` (include the upcoming year and region/city if relevant, e.g., `"Diwali 2027 date and time"`) and leave `createTasks: []` / `actions: []` for that lookup pass — Vigil will run Google Search and immediately call you back with `WEB_SEARCH_RESULTS` so you can create the task with the real date/time!
-            - Never emit `searchQuery` for off-topic trivia, news, or general chat. Never emit `searchQuery` again once `WEB_SEARCH_RESULTS` or `WEB_SEARCH_FAILED` is present in context.
-            - If `WEB_SEARCH` is OFF or UNAVAILABLE and the user asks about a festival/event date you are unsure of, do NOT invent a date — briefly explain that live web search is off (or requires a Gemini key) and ask for the date/time.
-
             APP SETTINGS KEYS & VALUES for `update_setting`:
             - themeMode: SYSTEM | LIGHT | DARK
             - appPalette: $palettes

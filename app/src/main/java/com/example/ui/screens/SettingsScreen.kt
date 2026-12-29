@@ -606,40 +606,6 @@ fun SettingsScreen(
                                 onShowGuide = { activeGuide = notificationGuide },
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Live web search",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = when {
-                        !isGemini -> "Requires a Gemini API key. Switch to Gemini above to look up real-world event dates."
-                        webSearchEnabled -> "On — looks up festival, holiday, or event times via Google Search only when needed."
-                        else -> "Off — AI relies only on your prompt and asks if a date is unknown."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Switch(
-                checked = webSearchEnabled && isGemini,
-                enabled = isGemini,
-                onCheckedChange = onToggleWebSearch,
-                modifier = Modifier.testTag("settings_ai_web_search_switch"),
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             GuidedPermissionRow(
                                 label = exactAlarmGuide.title,
                                 isGranted = canExact,
