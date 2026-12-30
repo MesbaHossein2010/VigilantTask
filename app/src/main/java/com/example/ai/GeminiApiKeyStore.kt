@@ -226,10 +226,12 @@ object GeminiApiKeyStore {
                 .putString(KEY_CUSTOM_MODEL, cleanedModel)
                 .putString(KEY_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
                 .putString(KEY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .remove(KEY_PREFERRED_MODEL)
                 // Saving an API key in Settings always brings the AI button back if dismissed
                 .putBoolean(KEY_AI_BUTTON_DISMISSED, false)
                 .commit()
 
+            clearUnavailableGeminiModelCache()
             _providerFlow.value = provider
             _hasKeyFlow.value = true
             _aiButtonDismissedFlow.value = false
@@ -249,6 +251,7 @@ object GeminiApiKeyStore {
             .remove(KEY_IV)
             .remove(KEY_PREFERRED_MODEL)
             .commit()
+        clearUnavailableGeminiModelCache()
         _hasKeyFlow.value = false
         stateInitialized = true
     }
@@ -394,7 +397,14 @@ fun formatAssistantError(error: Exception, fallback: String): String {
             } else {
                 "The AI provider rejected this API key (${error.statusCode}). Check that it's active and re-paste it in Settings → Vigil AI & API Key."
             }
-            404 -> "The model or endpoint wasn't found (404). Tap Test Connection in Settings → Vigil AI & API Key to verify your model & URL."
+            404 -> when {
+                "no longer available" in lower || "deprecated" in lower ->
+                    "The selected AI model is no longer available for this API key (404). Tap Test Connection in Settings → Vigil AI & API Key to refresh."
+                msg.isNotBlank() && "http 404" != lower ->
+                    "Model or endpoint not found (404): ${msg.take(180)}"
+                else ->
+                    "The model or endpoint wasn't found (404). Tap Test Connection in Settings → Vigil AI & API Key to verify your model & URL."
+            }
             429 -> "Rate limit reached for your API key. Wait a moment and try again."
             500, 502, 503, 504 -> "The AI service is temporarily busy (${error.statusCode}). Please try again in a few seconds."
             else -> msg.ifBlank { fallback }

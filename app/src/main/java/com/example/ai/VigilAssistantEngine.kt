@@ -27,8 +27,10 @@ import com.example.util.VigilDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -58,6 +60,15 @@ private val DEFAULT_MODEL_CANDIDATES = listOf(
 )
 
 private val TRANSIENT_STATUS_CODES = setOf(404, 429, 500, 502, 503, 504)
+private val OVERLOAD_STATUS_CODES = setOf(500, 502, 503, 504)
+private val OVERLOAD_RETRY_DELAYS_MS = longArrayOf(800L, 1_500L)
+
+/** Session cache of Gemini models that returned HTTP 404 "no longer available" for the current key. */
+private val unavailableGeminiModels = ConcurrentHashMap.newKeySet<String>()
+
+internal fun clearUnavailableGeminiModelCache() {
+    unavailableGeminiModels.clear()
+}
 
 /** Last AI model ID that succeeded in this session (safe for diagnostics; never contains keys). */
 @Volatile
@@ -274,9 +285,31 @@ class VigilAssistantEngine(private val context: Context) {
 
     private fun orderedGeminiCandidates(): List<String> {
         val preferred = GeminiApiKeyStore.getPreferredModel(context)
-        return buildList {
+        val all = buildList {
             if (!preferred.isNullOrBlank()) add(preferred)
             DEFAULT_MODEL_CANDIDATES.forEach { if (it !in this) add(it) }
+        }
+        val available = all.filterNot { it in unavailableGeminiModels }
+        return available.ifEmpty { all }
+    }
+
+    private fun isModelPermanentlyUnavailable(error: GeminiApiException): Boolean {
+        if (error.statusCode != 404) return false
+        val lower = error.message.lowercase(Locale.US)
+        return "no longer available" in lower ||
+            "deprecated" in lower ||
+            "not found" in lower ||
+            "is not supported" in lower
+    }
+
+    /** Keeps a real server/quota/timeout error from being overwritten by a deprecated fallback's 404. */
+    private fun pickMoreUsefulError(previous: Exception?, latest: Exception): Exception {
+        if (previous == null) return latest
+        val prevIs404 = previous is GeminiApiException && previous.statusCode == 404
+        val latestIs404 = latest is GeminiApiException && latest.statusCode == 404
+        return when {
+            !prevIs404 && latestIs404 -> previous
+            else -> latest
         }
     }
 
@@ -343,6 +376,7 @@ class VigilAssistantEngine(private val context: Context) {
             ?: available.firstOrNull()
 
         return if (chosen != null) {
+            clearUnavailableGeminiModelCache()
             GeminiApiKeyStore.savePreferredModel(context, chosen)
             lastSuccessfulGeminiModel = chosen
             VigilDiagnostics.log(TAG, "Gemini key test OK; selected model=$chosen")
@@ -859,69 +893,71 @@ class VigilAssistantEngine(private val context: Context) {
         onProgressText: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val candidates = orderedGeminiCandidates()
-        var lastError: Exception? = null
+        var bestError: Exception? = null
 
         for ((index, model) in candidates.withIndex()) {
             currentCoroutineContext().ensureActive()
             if (index > 0) {
                 onProgressText("Trying backup model...")
             }
-            try {
-                val result = callGeminiGenerateContent(
-                    apiKey = apiKey,
-                    model = model,
-                    systemText = systemText,
-                    userParts = userParts,
-                    maxOutputTokens = maxOutputTokens,
-                    structuredSchema = structuredSchema,
-                    includeThinkingConfig = true,
-                )
-                lastSuccessfulGeminiModel = model
-                if (model != GeminiApiKeyStore.getPreferredModel(context)) {
-                    GeminiApiKeyStore.savePreferredModel(context, model)
-                }
-                return@withContext result
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: GeminiApiException) {
-                if (e.statusCode == 400 && "thinking" in e.message.lowercase(Locale.US)) {
-                    VigilDiagnostics.warn(TAG, "Model $model rejected thinkingConfig; retrying without it")
-                    try {
-                        val result = callGeminiGenerateContent(
-                            apiKey = apiKey,
-                            model = model,
-                            systemText = systemText,
-                            userParts = userParts,
-                            maxOutputTokens = maxOutputTokens,
-                            structuredSchema = structuredSchema,
-                            includeThinkingConfig = false,
-                        )
-                        lastSuccessfulGeminiModel = model
-                        return@withContext result
-                    } catch (retryErr: Exception) {
-                        lastError = retryErr
-                        if (retryErr is GeminiApiException && retryErr.statusCode in TRANSIENT_STATUS_CODES) {
-                            continue
-                        }
-                        throw retryErr
+            var includeThinking = true
+            var overloadRetriesUsed = 0
+            while (true) {
+                try {
+                    val result = callGeminiGenerateContent(
+                        apiKey = apiKey,
+                        model = model,
+                        systemText = systemText,
+                        userParts = userParts,
+                        maxOutputTokens = maxOutputTokens,
+                        structuredSchema = structuredSchema,
+                        includeThinkingConfig = includeThinking,
+                    )
+                    unavailableGeminiModels.remove(model)
+                    lastSuccessfulGeminiModel = model
+                    if (model != GeminiApiKeyStore.getPreferredModel(context)) {
+                        GeminiApiKeyStore.savePreferredModel(context, model)
                     }
+                    return@withContext result
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: GeminiApiException) {
+                    if (includeThinking && e.statusCode == 400 && "thinking" in e.message.lowercase(Locale.US)) {
+                        VigilDiagnostics.warn(TAG, "Model $model rejected thinkingConfig; retrying without it")
+                        includeThinking = false
+                        continue
+                    }
+                    if (isModelPermanentlyUnavailable(e)) {
+                        unavailableGeminiModels.add(model)
+                        VigilDiagnostics.warn(TAG, "Caching unavailable Gemini model=$model for this session")
+                    }
+                    bestError = pickMoreUsefulError(bestError, e)
+                    if (e.statusCode in OVERLOAD_STATUS_CODES &&
+                        overloadRetriesUsed < OVERLOAD_RETRY_DELAYS_MS.size &&
+                        (index == 0 || model == DEFAULT_MODEL_CANDIDATES.first() || candidates.size == 1)
+                    ) {
+                        val waitMs = OVERLOAD_RETRY_DELAYS_MS[overloadRetriesUsed++]
+                        onProgressText("Gemini is busy, retrying…")
+                        VigilDiagnostics.warn(TAG, "Model $model returned HTTP ${e.statusCode}; retrying in ${waitMs}ms")
+                        delay(waitMs)
+                        continue
+                    }
+                    if (e.statusCode in TRANSIENT_STATUS_CODES && index < candidates.lastIndex) {
+                        VigilDiagnostics.warn(TAG, "Model $model returned HTTP ${e.statusCode}; trying next model")
+                        break
+                    }
+                    throw bestError ?: e
+                } catch (e: java.net.SocketTimeoutException) {
+                    bestError = pickMoreUsefulError(bestError, e)
+                    if (index < candidates.lastIndex) {
+                        VigilDiagnostics.warn(TAG, "Model $model timed out; trying next model")
+                        break
+                    }
+                    throw bestError ?: e
                 }
-                lastError = e
-                if (e.statusCode in TRANSIENT_STATUS_CODES && index < candidates.lastIndex) {
-                    VigilDiagnostics.warn(TAG, "Model $model returned HTTP ${e.statusCode}; trying next model")
-                    continue
-                }
-                throw e
-            } catch (e: java.net.SocketTimeoutException) {
-                lastError = e
-                if (index < candidates.lastIndex) {
-                    VigilDiagnostics.warn(TAG, "Model $model timed out; trying next model")
-                    continue
-                }
-                throw e
             }
         }
-        throw lastError ?: IllegalStateException("Couldn't reach Gemini. Please try again.")
+        throw bestError ?: IllegalStateException("Couldn't reach Gemini. Please try again.")
     }
 
     private data class GeminiRawResponse(
@@ -980,6 +1016,10 @@ class VigilAssistantEngine(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GeminiApiException) {
+                if (isModelPermanentlyUnavailable(e)) {
+                    unavailableGeminiModels.add(model)
+                    VigilDiagnostics.warn(TAG, "Caching unavailable Gemini model=$model for this session")
+                }
                 val shortReason = e.message.replace("\n", " ").trim().take(180)
                 val line = "$model (HTTP ${e.statusCode}): $shortReason"
                 attemptErrors.add(line)
