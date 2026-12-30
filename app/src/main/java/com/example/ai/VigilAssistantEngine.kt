@@ -92,7 +92,7 @@ class VigilAssistantEngine(private val context: Context) {
           "isRenotifyOverdue" (boolean: true on regular tasks to re-notify automatically if overdue/ignored),
           "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
           "subtasks" (array of strings).
-        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority", "listName", "deliveryMode", "preRemindersCsv", "alarmVolumePercent", "isNagging", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
+        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), "listName", "deliveryMode" ("STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"), "preRemindersCsv", "alarmVolumePercent", "isNagging", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
         - "clarification": object with "question" (string: "" when NOT asking for clarification), "fieldHint" (string: "list" | "time" | "task" | "alert" | "details" | ""), and "options" (array of 2..5 objects each with short "label" and natural "value" reply; empty array [] when NOT asking). ONLY fill this when a high-impact detail is genuinely ambiguous after trying to guess from context.
         - "searchQuery": string — leave "" for normal requests. Only fill with a concise web search query (including current year/city when helpful) when WEB_SEARCH is ON and you need a real-world date, time, holiday, festival, or event schedule to plan the user's task.
     """.trimIndent()
@@ -1228,10 +1228,17 @@ class VigilAssistantEngine(private val context: Context) {
                - Nagging task ("nagging", "nag me", "anytime before X", "window of X hours", "keep reminding me until done", "study every day expiring at 3am", "every Tuesday at 1pm for 12 hours"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `subtasks=[]` (nagging tasks CANNOT have subtasks). Set `windowStartIso` (`"yyyy-MM-dd'T'HH:mm"`) when the window starts in the future (or `""` to start now), set `windowDurationMinutes` when a duration like "12 hours" (`720`) or "24 hours" (`1440`) is stated, set `expirationIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) when a deadline clock time/date is given (e.g. "expires at 3am" -> `<tomorrow>T03:00`), and set `recurrence` (`"DAILY"`, `"WEEKDAYS"`, `"WEEKLY"`, `"BIWEEKLY"`, `"MONTHLY"`, `"CUSTOM_DAYS"`, or `"NONE"`) — repeating shifts the ENTIRE time window (start + duration -> expiration) forward together! Default nagging `deliveryMode` to `"PERSISTENT"` (or `"STANDARD"` for gentle check-ins) — never hijack with `FULL_SCREEN_ALARM` unless explicitly asked for an alarm. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
                - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
                - Delivery words: "pin" / "pinning" / "pinned" / "sticky" → `PERSISTENT`; "alarm" / "ring" / "wake me" / urgent deadline → `FULL_SCREEN_ALARM`; otherwise `STANDARD`.
+               - Priority words (`priority` is SEPARATE from `deliveryMode` — ALWAYS set BOTH independently! Setting an alarm or notification type NEVER replaces setting `priority`):
+                 • "critical" / "urgent" / "emergency" / "asap" / "crucial" / "highest" / "max priority" / "top priority" / "p1" / "p0" → `CRITICAL`
+                 • "high" / "important" / "major" / "serious" / "high priority" / "p2" → `HIGH`
+                 • "medium" / "normal" / "regular" / "moderate" / "default" / "p3" → `MEDIUM`
+                 • "low" / "minor" / "optional" / "whenever" / "chill" / "not urgent" / "low priority" / "p4" → `LOW`
+                 When asked to assign or update priorities on existing tasks, emit one `update_task` per task inside `actions` with its exact `taskId` and explicit `priority` (`"LOW"` | `"MEDIUM"` | `"HIGH"` | `"CRITICAL"`). Never just describe priorities in `reply` without emitting the `update_task` objects!
                - Alert volume words (applies to alarms, nagging reminders, AND notifications): "soft/quiet/gentle" → `25`, "medium/normal" → `55`, "loud" → `80`, "max/full" → `100`, explicit percent → that number (`5..100`), otherwise `0` (default 60%).
             4. Examples:
-               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing low priority"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
-               - "Wake me up tomorrow at 7am with a soft 30% alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `deliveryMode="FULL_SCREEN_ALARM"`, `alarmVolumePercent=30`.
+               - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
+               - "Make Pay rent critical priority and Water plants low priority" → `actions`: `[{type:"update_task", taskId:12, priority:"CRITICAL", summary:"Set Pay rent to Critical"}, {type:"update_task", taskId:19, priority:"LOW", summary:"Set Water plants to Low"}]`.
+               - "Wake me up tomorrow at 7am with a soft 30% alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `priority="HIGH"`, `deliveryMode="FULL_SCREEN_ALARM"`, `alarmVolumePercent=30`.
                - "Add a nagging task to study every day expiring at 3am" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=TOMORROW_DATE+"T03:00"`, `recurrence="DAILY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
                - "Every Tuesday at 1pm give me a 12-hour nagging window to clean my desk" → `title="Clean my desk"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `windowStartIso="<next Tuesday yyyy-MM-dd>T13:00"`, `windowDurationMinutes=720`, `expirationIso=""`, `recurrence="WEEKLY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
                - "Pin a task to pay rent at 6pm and re-notify me every 20 minutes if overdue" → `title="Pay rent"`, `timingMode="EXACT_DATETIME"`, `dueIso=TODAY_DATE+"T18:00"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=true`, `renotifyIntervalMinutes=20`.
@@ -1317,10 +1324,10 @@ class VigilAssistantEngine(private val context: Context) {
             - Full-screen alarms wake the display and appear directly over the lock screen without requiring unlock first (on Android 14+, make sure Full-Screen Alerts is enabled under Settings → Permissions & Setup). OEM-only rows ("Lock Screen & Pop-up" and "Background Auto-Start") appear only on phone brands that enforce those restrictions (e.g., Xiaomi/HyperOS, Vivo, Oppo, Realme, OnePlus, Huawei, Honor) and are hidden on unaffected phones. Because Android hides private OEM switches and some skins don't update the standard battery flag, those guides include a manual confirmation button so users can mark them Done with a green check (clearing the warning and home-screen banner) or reset anytime.
             - Every time picker in Vigil has a small toggle icon in the bottom-left corner to switch between the Clock dial and a classic alarm-style scrolling Wheel picker, and remembers your preferred format automatically.
             - Focus Lock has five tabs (Session, Apps, Unlock, Guard, Stats), two modes (Full Phone Lockdown and Block Selected Apps), and a grid app picker with a prominent "Select All" / "Clear" bar so users can block all apps at once and tap to exclude exceptions. Android Screen Pinning ("Pin Screen (System Lock)" under Guard and "Pin screen while ringing" under Alarms & Notifications) is OFF by default so entering Focus or ringing alarms won't show Android's "App is pinned / Got it" system popup while Accessibility Guard already protects them.
-            - Custom Focus Presets live in a compact vertical list on the Session tab (with a slim tappable Stats summary bar above it): tap any preset row to load it, tap Play to launch immediately, tap Edit to rename/recolor/delete, or tap the inline "Update" button that appears whenever a loaded preset has unsaved changes. You can also ask Vigil AI to start any preset by name. Every session run is saved automatically to the Stats tab showing Today, This Week, and This Month totals grouped by session name (case-insensitive, using matching preset colors) plus a session log.
+            - Custom Focus Presets live in a compact vertical list on the Session tab (with a slim tappable Stats summary bar above it): tap any preset row to load it, tap Play to launch immediately, tap Edit to rename, pick from 12 color swatches or open the custom HSV color picker (spectrum pad, hue bar, and hex input), update settings, or delete, or tap the inline "Update" button that appears whenever a loaded preset has unsaved changes. You can also ask Vigil AI to start any preset by name. Every session run is saved automatically to the Stats tab showing Today, This Week, and This Month totals grouped by session name (case-insensitive, using matching preset colors) plus a session log.
             - When a Focus session finishes, Vigil wakes the screen and pops up a celebratory Congratulations screen right over the lock screen (just like full-screen alarms) with a chime, summary card, and one-tap "+10 Minutes" and "Run Again" buttons that keep all previous settings and preset links.
-            - Completion chimes live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
-            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. No account or Firebase is used. Under Behavior & Custom Instructions, users can set personal Custom Instructions, toggle "Ask clarifying questions" (when ON, Vigil AI guesses from context first and only rarely asks with quick tappable chips when a required detail truly can't be guessed; when OFF, it always decides or uses defaults right away), toggle "Live web search" (works with ALL providers), and customize the exact fallback priority order and on/off toggles for Tavily (optional free key, 1,000/mo), DuckDuckGo (free built-in browser search using Android's WebView engine, zero key; if a VPN/IP triggers a one-time human check, users can tap "Verify DuckDuckGo" right on the error card to clear it), and Gemini Google Search (requires billing). Tappable source links appear under replies.
+            - Completion chimes and 12 curated Light & Dark color themes (Classic, Ocean Slate, Forest Sage, Sunset Amber, Royal Plum, Mono Ink, Midnight Gold, Sakura Rose, Matcha Mint, Arctic Teal, Desert Sand, Electric Cobalt) plus Material You Dynamic Color live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
+            - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. Chat history (last 40 messages) is saved locally across closes/restarts with one-tap Copy and Edit/Reuse on every message, a Retry button that keeps your message without duplicating it, and a confirmation before clearing chat. No account or Firebase is used. Under Behavior & Custom Instructions, users can set personal Custom Instructions, toggle "Ask clarifying questions" (when ON, Vigil AI guesses from context first and only rarely asks with quick tappable chips when a required detail truly can't be guessed; when OFF, it always decides or uses defaults right away), toggle "Live web search" (works with ALL providers), and customize the exact fallback priority order and on/off toggles for Tavily (optional free key, 1,000/mo), DuckDuckGo (free built-in browser search using Android's WebView engine, zero key; if a VPN/IP triggers a one-time human check, users can tap "Verify DuckDuckGo" right on the error card to clear it), and Gemini Google Search (requires billing). Tappable source links appear under replies.
             - Updates check GitHub (MesbaHossein2010/VigilantTask) defaulting to the Stable channel under Settings → Updates & Diagnostics (with an optional Unstable toggle for testing; only Stable sends update notifications). Diagnostic Logs can also be copied or shared there for bug reports.
             - All tasks, lists, Focus presets, Focus history, and settings stay local in Room/DataStore; there is no cloud task sync or login.
         """.trimIndent()
@@ -1589,9 +1596,7 @@ class VigilAssistantEngine(private val context: Context) {
             }
         }
 
-        val prio = obj.optNonNullString("priority")?.let {
-            runCatching { TaskPriority.valueOf(it.uppercase(Locale.US)) }.getOrNull()
-        } ?: TaskPriority.MEDIUM
+        val prio = parseTaskPriority(obj) ?: TaskPriority.MEDIUM
         val delivery = obj.optNonNullString("deliveryMode")?.let {
             runCatching { DeliveryMode.valueOf(it.uppercase(Locale.US)) }.getOrNull()
         }
@@ -1680,6 +1685,54 @@ class VigilAssistantEngine(private val context: Context) {
             ?: optNonNullString("date")
     }
 
+    /**
+     * Tolerantly parses a task priority from Gemini or OpenAI-compatible JSON output.
+     * Supports key aliases, integer levels 0..3, P0..P4 labels, and common synonyms
+     * so priority tags never silently drop back to MEDIUM or get ignored on update.
+     */
+    private fun parseTaskPriority(obj: JSONObject): TaskPriority? {
+        val candidateKeys = listOf("priority", "priorityLevel", "priority_level", "prio", "importance", "urgency")
+        for (key in candidateKeys) {
+            if (!obj.has(key) || obj.isNull(key)) continue
+            val raw = obj.opt(key) ?: continue
+            if (raw is Number) {
+                val n = raw.toInt()
+                if (n in 0..3) return TaskPriority.fromLevel(n)
+                continue
+            }
+            val text = raw.toString().trim()
+            if (text.isEmpty() || text.equals("null", ignoreCase = true)) continue
+            text.toIntOrNull()?.let { n ->
+                if (n in 0..3) return TaskPriority.fromLevel(n)
+            }
+            val normalized = text
+                .uppercase(Locale.US)
+                .removePrefix("PRIORITY:")
+                .removePrefix("PRIORITY")
+                .removeSuffix("PRIORITY")
+                .replace(Regex("[^A-Z0-9]+"), " ")
+                .trim()
+            when (normalized) {
+                "CRITICAL", "URGENT", "EMERGENCY", "ASAP", "CRUCIAL", "HIGHEST", "VERY HIGH", "MAX", "TOP", "SEVERE", "P0", "P1" ->
+                    return TaskPriority.CRITICAL
+                "HIGH", "IMPORTANT", "MAJOR", "SERIOUS", "ELEVATED", "P2" ->
+                    return TaskPriority.HIGH
+                "MEDIUM", "MED", "NORMAL", "MODERATE", "REGULAR", "STANDARD", "DEFAULT", "P3" ->
+                    return TaskPriority.MEDIUM
+                "LOW", "MINOR", "OPTIONAL", "WHENEVER", "CHILL", "NOT URGENT", "LOWEST", "TRIVIAL", "NONE", "P4" ->
+                    return TaskPriority.LOW
+            }
+            // Fallback substring check for phrases like "set to high" or "level 2 high"
+            when {
+                "CRITICAL" in normalized || "URGENT" in normalized || "EMERGENCY" in normalized -> return TaskPriority.CRITICAL
+                "HIGH" in normalized || "IMPORTANT" in normalized -> return TaskPriority.HIGH
+                "MEDIUM" in normalized || "NORMAL" in normalized || "MODERATE" in normalized -> return TaskPriority.MEDIUM
+                "LOW" in normalized || "MINOR" in normalized -> return TaskPriority.LOW
+            }
+        }
+        return null
+    }
+
     private fun parseAction(obj: JSONObject, warnings: MutableList<String>): AssistantAction? {
         val rawType = obj.optNonNullString("type") ?: return null
         val type = rawType.lowercase(Locale.US).replace("-", "_")
@@ -1701,9 +1754,7 @@ class VigilAssistantEngine(private val context: Context) {
                             else subsArray.optString(it).trim().takeIf { s -> s.isNotEmpty() && !s.equals("null", true) }
                         }
                 } else emptyList()
-                val prio = obj.optNonNullString("priority")?.let {
-                    runCatching { TaskPriority.valueOf(it.uppercase(Locale.US)) }.getOrNull()
-                } ?: TaskPriority.MEDIUM
+                val prio = parseTaskPriority(obj) ?: TaskPriority.MEDIUM
                 val delivery = obj.optNonNullString("deliveryMode")?.let {
                     runCatching { DeliveryMode.valueOf(it.uppercase(Locale.US)) }.getOrNull()
                 }
@@ -1763,9 +1814,10 @@ class VigilAssistantEngine(private val context: Context) {
                 }
                 val dueIso = obj.optDueIso()
                 val dueInMinutes = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
+                val parsedPriority = parseTaskPriority(obj)
                 VigilDiagnostics.log(
                     TAG,
-                    "Parsed update_task id=$id title=${fallbackTitle ?: "-"} dueIso=${dueIso ?: "-"} dueInMin=$dueInMinutes winStart=${obj.optNonNullString("windowStartIso") ?: "-"} exp=${obj.optNonNullString("expirationIso") ?: "-"}",
+                    "Parsed update_task id=$id title=${fallbackTitle ?: "-"} prio=${parsedPriority?.name ?: "-"} dueIso=${dueIso ?: "-"} dueInMin=$dueInMinutes winStart=${obj.optNonNullString("windowStartIso") ?: "-"} exp=${obj.optNonNullString("expirationIso") ?: "-"}",
                 )
                 AssistantAction.UpdateTask(
                     taskId = id,
@@ -1780,9 +1832,7 @@ class VigilAssistantEngine(private val context: Context) {
                         obj.has("hasExactTime") && !obj.isNull("hasExactTime") -> obj.optBoolean("hasExactTime")
                         else -> null
                     },
-                    priority = obj.optNonNullString("priority")?.let {
-                        runCatching { TaskPriority.valueOf(it.uppercase(Locale.US)) }.getOrNull()
-                    },
+                    priority = parsedPriority,
                     listName = obj.optNonNullString("listName"),
                     deliveryMode = obj.optNonNullString("deliveryMode")?.let {
                         runCatching { DeliveryMode.valueOf(it.uppercase(Locale.US)) }.getOrNull()

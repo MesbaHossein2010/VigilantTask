@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.HelpOutline
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -112,6 +115,8 @@ import com.example.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -139,9 +144,38 @@ fun VigilAssistantSheet(
     val waveLevels = remember { mutableStateListOf<Float>().apply { repeat(12) { add(0.15f) } } }
 
     var inputText by remember { mutableStateOf("") }
+    var showClearConfirm by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isBusy = status is AssistantStatus.Thinking || status is AssistantStatus.Applying
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear chat history?") },
+            text = { Text("This deletes your saved Vigil AI conversation history on this device. Your tasks and settings are untouched.") },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirm = false
+                        viewModel.clearConversation()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("assistant_clear_confirm_button"),
+                ) {
+                    Text("Clear")
+                }
+            },
+        )
+    }
 
     val startVoiceCapture = {
         viewModel.clearVoiceError()
@@ -270,7 +304,7 @@ fun VigilAssistantSheet(
                 }
                 if (messages.isNotEmpty()) {
                     IconButton(
-                        onClick = { viewModel.clearConversation() },
+                        onClick = { showClearConfirm = true },
                         enabled = !isBusy,
                         modifier = Modifier.testTag("assistant_clear_button"),
                     ) {
@@ -456,7 +490,10 @@ fun VigilAssistantSheet(
                     ) {
                         items(messages, key = { it.id }) { msg ->
                             when (msg.role) {
-                                MessageRole.USER -> UserMessageBubble(msg)
+                                MessageRole.USER -> UserMessageBubble(
+                                    msg = msg,
+                                    onReuse = { inputText = msg.text },
+                                )
                                 MessageRole.ASSISTANT -> AssistantMessageBubble(
                                     msg = msg,
                                     isBusy = isBusy,
@@ -467,10 +504,24 @@ fun VigilAssistantSheet(
                                         viewModel.skipClarification(msg.id)
                                     },
                                 )
-                                MessageRole.ERROR -> ErrorMessageBubble(
-                                    message = msg,
-                                    onRetry = { viewModel.retryLast() },
-                                )
+                                MessageRole.ERROR -> {
+                                    val msgIndex = messages.indexOfFirst { it.id == msg.id }
+                                    val precedingUserText = remember(messages, msg.id) {
+                                        if (msgIndex > 0) {
+                                            messages.subList(0, msgIndex)
+                                                .lastOrNull { it.role == MessageRole.USER }
+                                                ?.text
+                                        } else null
+                                    }
+                                    ErrorMessageBubble(
+                                        message = msg,
+                                        lastUserPrompt = precedingUserText,
+                                        onEditPrompt = precedingUserText?.let { text ->
+                                            { inputText = text }
+                                        },
+                                        onRetry = { viewModel.retryLast() },
+                                    )
+                                }
                             }
                         }
 
@@ -722,8 +773,26 @@ fun VigilAssistantSheet(
     }
 }
 
+private fun formatChatTimestamp(millis: Long): String {
+    return runCatching {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(millis))
+    }.getOrDefault("")
+}
+
 @Composable
-private fun UserMessageBubble(msg: AssistantMessage) {
+private fun UserMessageBubble(
+    msg: AssistantMessage,
+    onReuse: () -> Unit,
+) {
+    val context = LocalContext.current
+    var copied by remember(msg.id) { mutableStateOf(false) }
+    val timeText = remember(msg.timestampMillis) { formatChatTimestamp(msg.timestampMillis) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800L)
+            copied = false
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
@@ -744,10 +813,51 @@ private fun UserMessageBubble(msg: AssistantMessage) {
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
+                SelectionContainer {
+                    Text(
+                        text = msg.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            if (timeText.isNotEmpty()) {
                 Text(
-                    text = msg.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    text = timeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(end = 2.dp),
+                )
+            }
+            IconButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Vigil AI message", msg.text))
+                    copied = true
+                },
+                modifier = Modifier.testTag("assistant_user_copy_${msg.id}"),
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    contentDescription = if (copied) "Copied" else "Copy message",
+                    tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = onReuse,
+                modifier = Modifier.testTag("assistant_user_edit_${msg.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Edit and reuse message",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
@@ -762,6 +872,15 @@ private fun AssistantMessageBubble(
     onSelectClarification: (ClarificationOption) -> Unit,
     onSkipClarification: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var copied by remember(msg.id) { mutableStateOf(false) }
+    val timeText = remember(msg.timestampMillis) { formatChatTimestamp(msg.timestampMillis) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800L)
+            copied = false
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start,
@@ -775,11 +894,13 @@ private fun AssistantMessageBubble(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = msg.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                SelectionContainer {
+                    Text(
+                        text = msg.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
                 if (msg.appliedActions.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -968,6 +1089,34 @@ private fun AssistantMessageBubble(
                         onSkip = onSkipClarification,
                     )
                 }
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (timeText.isNotEmpty()) {
+                Text(
+                    text = timeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+            IconButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Vigil AI reply", msg.text))
+                    copied = true
+                },
+                modifier = Modifier.testTag("assistant_reply_copy_${msg.id}"),
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    contentDescription = if (copied) "Copied" else "Copy reply",
+                    tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
@@ -1216,50 +1365,156 @@ private fun PendingConfirmationCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ErrorMessageBubble(
     message: AssistantMessage,
+    lastUserPrompt: String?,
+    onEditPrompt: (() -> Unit)?,
     onRetry: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var errorCopied by remember(message.id) { mutableStateOf(false) }
+    var promptCopied by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(errorCopied) {
+        if (errorCopied) {
+            delay(1800L)
+            errorCopied = false
+        }
+    }
+    LaunchedEffect(promptCopied) {
+        if (promptCopied) {
+            delay(1800L)
+            promptCopied = false
+        }
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.errorContainer,
-        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("assistant_error_card"),
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f),
-            )
-            androidx.compose.material3.TextButton(
-                onClick = onRetry,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("assistant_retry_button"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Couldn't complete request",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Vigil AI error", message.text))
+                        errorCopied = true
+                    },
+                    modifier = Modifier.testTag("assistant_error_copy_button"),
+                ) {
+                    Icon(
+                        imageVector = if (errorCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = if (errorCopied) "Copied error" else "Copy error",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            SelectionContainer {
                 Text(
-                    text = "Retry",
+                    text = message.text,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(end = 6.dp),
                 )
+            }
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, end = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (!lastUserPrompt.isNullOrBlank()) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Vigil AI prompt", lastUserPrompt))
+                            promptCopied = true
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("assistant_error_copy_prompt_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (promptCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (promptCopied) "Copied" else "Copy text",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                    if (onEditPrompt != null) {
+                        androidx.compose.material3.TextButton(
+                            onClick = onEditPrompt,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("assistant_error_edit_prompt_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Edit",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("assistant_retry_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Retry")
+                }
             }
         }
     }

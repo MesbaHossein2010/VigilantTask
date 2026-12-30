@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -9,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,10 +21,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -68,6 +74,11 @@ import com.example.data.local.UnlockChallengeType
 import com.example.focus.FocusAnalyticsHelper
 import com.example.focus.FocusStatsRange
 import com.example.focus.FocusTopicBreakdown
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.graphics.Brush
+import com.example.ui.components.VigilHsvColorPicker
+import com.example.ui.components.contrastingContentColor
+import com.example.ui.components.formatColorHex
 import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import java.text.SimpleDateFormat
@@ -76,11 +87,17 @@ import java.util.Locale
 
 private val FocusPresetPalette = listOf(
     0xFF0E7C7BL, // Teal
-    0xFFD94E28L, // Terracotta
+    0xFF15803DL, // Emerald
+    0xFF0284C7L, // Sky Blue
     0xFF3A5BA0L, // Cobalt
-    0xFFB45309L, // Amber
+    0xFF4F46E5L, // Indigo
     0xFF6D28D9L, // Violet
+    0xFF9333EAL, // Plum
     0xFFBE185DL, // Berry
+    0xFFE11D48L, // Rose
+    0xFFD94E28L, // Terracotta
+    0xFFB45309L, // Amber
+    0xFF475569L, // Slate
 )
 
 @Composable
@@ -338,6 +355,7 @@ private fun FocusPresetRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FocusPresetEditorDialog(
     initialName: String,
@@ -350,6 +368,21 @@ internal fun FocusPresetEditorDialog(
 ) {
     var name by remember(existingPreset?.id, initialName) { mutableStateOf(initialName) }
     var colorHex by remember(existingPreset?.id, initialColorHex) { mutableLongStateOf(initialColorHex) }
+    val isCustomColor = colorHex !in FocusPresetPalette
+    var showCustomPicker by remember(existingPreset?.id, initialColorHex) { mutableStateOf(isCustomColor) }
+    val spectrumBrush = remember {
+        Brush.sweepGradient(
+            listOf(
+                Color(0xFFFF4D4D),
+                Color(0xFFFFB84D),
+                Color(0xFF4DFF88),
+                Color(0xFF4DC3FF),
+                Color(0xFF9B4DFF),
+                Color(0xFFFF4DA6),
+                Color(0xFFFF4D4D),
+            )
+        )
+    }
 
     val summaryLine = buildString {
         append(FocusAnalyticsHelper.formatMinutes(currentConfig.durationMinutes))
@@ -378,7 +411,10 @@ internal fun FocusPresetEditorDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(40) },
@@ -391,20 +427,34 @@ internal fun FocusPresetEditorDialog(
                         .testTag("focus_preset_name_input"),
                 )
 
-                Text(
-                    text = "Color tag",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Color tag",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = formatColorHex(colorHex),
+                        style = MonoTimeStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     FocusPresetPalette.forEach { hex ->
                         val selected = colorHex == hex
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Color(hex))
@@ -412,17 +462,57 @@ internal fun FocusPresetEditorDialog(
                                     if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
                                     else Modifier
                                 )
-                                .clickable { colorHex = hex },
+                                .clickable { colorHex = hex }
+                                .testTag("focus_preset_swatch_${formatColorHex(hex).removePrefix("#").lowercase()}"),
                         ) {
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = "Selected color",
-                                    tint = Color.White,
+                                    tint = contrastingContentColor(hex),
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
+                    }
+
+                    // Custom color wheel toggle swatch
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (isCustomColor) Color(colorHex) else MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .border(
+                                width = if (showCustomPicker || isCustomColor) 3.dp else 2.dp,
+                                brush = spectrumBrush,
+                                shape = CircleShape,
+                            )
+                            .clickable { showCustomPicker = !showCustomPicker }
+                            .testTag("focus_preset_custom_color_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Colorize,
+                            contentDescription = if (showCustomPicker) "Hide custom color picker" else "Open custom color picker",
+                            tint = if (isCustomColor) contrastingContentColor(colorHex) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showCustomPicker) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        VigilHsvColorPicker(
+                            selectedColorHex = colorHex,
+                            onColorSelected = { colorHex = it },
+                            modifier = Modifier.padding(12.dp),
+                        )
                     }
                 }
 

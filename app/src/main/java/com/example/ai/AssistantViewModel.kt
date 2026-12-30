@@ -142,6 +142,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private var lastFailedVoiceBytes: ByteArray? = null
     private var lastFailedQuickVoiceBytes: ByteArray? = null
     private var lastFailedQuickVoiceTranscript: String? = null
+    private var historyHydrated = false
+
+    init {
+        viewModelScope.launch {
+            val saved = AiChatHistoryStore.load(app)
+            if (_messages.value.isEmpty() && saved.isNotEmpty()) {
+                _messages.value = saved
+                // Restore lastFailedPrompt if the saved thread ends in USER -> ERROR so Retry works after restart.
+                val last = saved.lastOrNull()
+                if (last?.role == MessageRole.ERROR) {
+                    lastFailedPrompt = saved.dropLast(1).lastOrNull { it.role == MessageRole.USER }?.text
+                }
+            }
+            historyHydrated = true
+            _messages.collect { list ->
+                if (historyHydrated) {
+                    AiChatHistoryStore.save(app, list)
+                }
+            }
+        }
+    }
 
     private val listPalette = listOf(
         0xFF3B82F6L,
@@ -475,29 +496,54 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         lastFailedImageUri = null
         lastFailedVoiceBytes = null
         _canRetryVoiceTranscribe.value = false
+        viewModelScope.launch { AiChatHistoryStore.clear(app) }
     }
 
     fun retryLast() {
-        val prompt = lastFailedPrompt ?: return
+        if (_status.value is AssistantStatus.Thinking || _status.value is AssistantStatus.Applying) return
+        val currentList = _messages.value
+        val fallbackPrompt = currentList.lastOrNull { it.role == MessageRole.USER }?.text
+        val prompt = (lastFailedPrompt ?: fallbackPrompt)?.trim() ?: return
         val img = lastFailedImageUri
-        sendPrompt(prompt, overrideImageUri = img)
+        // Drop trailing error bubble and reuse the matching trailing user bubble to avoid duplicates.
+        val withoutTrailingError = if (currentList.lastOrNull()?.role == MessageRole.ERROR) {
+            currentList.dropLast(1)
+        } else {
+            currentList
+        }
+        val reuseTrailingUser = withoutTrailingError.lastOrNull()?.role == MessageRole.USER &&
+            withoutTrailingError.lastOrNull()?.text?.trim() == prompt
+        if (withoutTrailingError !== currentList) {
+            _messages.value = withoutTrailingError
+        }
+        sendPrompt(prompt, overrideImageUri = img, appendUserMessage = !reuseTrailingUser)
     }
 
-    fun sendPrompt(rawPrompt: String, overrideImageUri: Uri? = null) {
+    fun sendPrompt(
+        rawPrompt: String,
+        overrideImageUri: Uri? = null,
+        appendUserMessage: Boolean = true,
+    ) {
         if (_status.value is AssistantStatus.Thinking || _status.value is AssistantStatus.Applying) return
         val imageUri = overrideImageUri ?: _attachedImageUri.value
         val prompt = rawPrompt.trim()
         if (prompt.isBlank() && imageUri == null) return
 
         val displayPrompt = prompt.ifBlank { "Analyze this screenshot and add the relevant tasks." }
-        val userMsg = AssistantMessage(
-            id = UUID.randomUUID().toString(),
-            role = MessageRole.USER,
-            text = displayPrompt,
-            attachedImageUri = imageUri,
-        )
-        val historySnapshot = _messages.value
-        _messages.update { it + userMsg }
+        val historySnapshot = if (appendUserMessage) {
+            val userMsg = AssistantMessage(
+                id = UUID.randomUUID().toString(),
+                role = MessageRole.USER,
+                text = displayPrompt,
+                attachedImageUri = imageUri,
+            )
+            val prev = _messages.value
+            _messages.update { it + userMsg }
+            prev
+        } else {
+            // Pass the history BEFORE the reused trailing user bubble so the model sees proper context.
+            _messages.value.dropLastWhile { it.role == MessageRole.USER || it.role == MessageRole.ERROR }
+        }
         _attachedImageUri.value = null
         lastFailedPrompt = prompt
         lastFailedImageUri = imageUri
@@ -1007,6 +1053,20 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 expText != null -> add("Until $expText")
                                 startText != null -> add("Opens $startText")
                             }
+                        }
+                        if (action.priority != null && updated.priorityLevel != old.priorityLevel) {
+                            add("${updated.priority.label} priority")
+                        } else if (action.priority != null) {
+                            add("${updated.priority.label}")
+                        }
+                        if (action.deliveryMode != null) {
+                            add(
+                                when (updated.deliveryMode) {
+                                    DeliveryMode.PERSISTENT -> "Pinned"
+                                    DeliveryMode.FULL_SCREEN_ALARM -> "Alarm"
+                                    DeliveryMode.STANDARD -> "Standard"
+                                }
+                            )
                         }
                         if (action.alarmVolumePercent != null) add("${updated.alarmVolumePercent}% vol")
                         if (action.isNagging != null) add(if (updated.isNagging) "Nagging" else "Regular")
