@@ -997,15 +997,23 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
                     val nextRecurrence = action.recurrence ?: old.recurrence
                     val nextNagMissed = if (nextNagging && (nextExpMillis == null || nextExpMillis > nowMillis)) false else old.nagMissed
-                    val nextNagAt = if (nextNagging && !nextNagMissed) {
-                        TimeFormatters.computeNextNagTriggerMillis(
+                    val nagScheduleChanged = !old.isNagging ||
+                        nextWindowStart != old.nagWindowStartMillis ||
+                        nextExpMillis != old.expirationTimeMillis ||
+                        nextRecurrence != old.recurrence ||
+                        nextNagMissed != old.nagMissed ||
+                        nextCustomJson != old.customNagScheduleJson
+                    val nextNagAt = when {
+                        !nextNagging || nextNagMissed -> null
+                        nagScheduleChanged -> TimeFormatters.computeNextNagTriggerMillis(
                             nowMillis = nowMillis,
                             windowStartMillis = nextWindowStart,
                             expirationTimeMillis = nextExpMillis,
                             recurrence = nextRecurrence,
                             recurrenceIntervalDays = old.recurrenceIntervalDays,
                         )
-                    } else null
+                        else -> old.nextNagAtMillis
+                    }
                     val nextReminder = if (nextNagging) false else (action.isReminder ?: old.isReminder)
                     val nextRenotify = if (nextNagging || nextReminder) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
                     val nextRenotifyMins = (action.renotifyIntervalMinutes ?: old.renotifyIntervalMinutes).coerceIn(1, 1440)

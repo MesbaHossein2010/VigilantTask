@@ -104,7 +104,7 @@ class VigilAssistantEngine(private val context: Context) {
           "isRenotifyOverdue" (boolean: true on regular tasks to re-notify automatically if overdue/ignored),
           "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
           "isReminder" (boolean: true for pure time-based Reminders with no checkbox/task completion — birthdays, events, flights, check-ins, "just remind me at X"; false for regular or nagging tasks),
-          "iconKey" (string: optional curated icon key from ICON_KEYS, or "" for auto),
+          "iconKey" (string: optional curated icon key from ICON_CATALOG, e.g. "money", "cake", "fitness", "meds", or "" for auto),
           "iconColorHex" (string: optional "#RRGGBB" custom icon color, or "" for auto),
           "subtasks" (array of strings).
         - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), "listName", "deliveryMode" ("STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"), "preRemindersCsv", "alarmVolumePercent", "isNagging", "isReminder", "iconKey", "iconColorHex", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
@@ -145,7 +145,7 @@ class VigilAssistantEngine(private val context: Context) {
                 put("isRenotifyOverdue", boolSchema("True on REGULAR tasks to automatically re-notify when overdue/ignored in notification shade. False if not requested or if isNagging=true or isReminder=true."))
                 put("renotifyIntervalMinutes", intSchema("Minutes between overdue re-notifications (1..1440) when isRenotifyOverdue=true (e.g. 15, 30, 60). Use 0 for default (30)."))
                 put("isReminder", boolSchema("True for pure time-based Reminders (no checkbox, never Overdue, calm Got it/Okay; birthdays, flights, events, meds check-ins, 'just remind me at 5pm'). False for regular or nagging tasks."))
-                put("iconKey", stringSchema("Optional curated icon key from ICON_CATALOG (exact key like 'money', 'cake', 'fitness', 'medication'), or empty string for auto."))
+                put("iconKey", stringSchema("Optional curated icon key from ICON_CATALOG (exact key like 'money', 'cake', 'fitness', 'meds'), or empty string for auto."))
                 put("iconColorHex", stringSchema("Optional custom hex color like '#EC4899' for the icon badge, or empty string for auto."))
                 put("subtasks", JSONObject().apply {
                     put("type", "ARRAY")
@@ -187,7 +187,7 @@ class VigilAssistantEngine(private val context: Context) {
                 put("alarmVolumePercent", intSchema("Per-task Alert Volume 5..100 controlling alarms, nagging reminders, and notifications (soft=25, medium=55, loud=80, max=100)."))
                 put("isNagging", boolSchema("True to convert/set task as a nagging task (flexible time window; clears pre-reminders and due time); false for regular task."))
                 put("isReminder", boolSchema("True to convert to a pure Reminder (no checkbox/subtasks, never Overdue); false for regular task."))
-                put("iconKey", stringSchema("Curated icon key from ICON_CATALOG (exact key like 'money', 'cake', 'fitness', 'medication'), or empty string to keep existing icon."))
+                put("iconKey", stringSchema("Curated icon key from ICON_CATALOG (exact key like 'money', 'cake', 'fitness', 'meds'), or empty string to keep existing icon."))
                 put("iconColorHex", stringSchema("Optional '#RRGGBB' custom icon color for the task/reminder badge."))
                 put("windowStartIso", stringSchema("Updated nagging window start time yyyy-MM-dd'T'HH:mm or yyyy-MM-dd."))
                 put("windowDurationMinutes", intSchema("Updated nagging window length in minutes (e.g. 720 for 12h)."))
@@ -262,6 +262,33 @@ class VigilAssistantEngine(private val context: Context) {
                 put("searchQuery", stringSchema("Leave empty string for normal requests. Only set to a concise web search query (include year/location if helpful) when WEB_SEARCH is ON and you need to look up a real-world date, time, festival, holiday, or event schedule to plan a task or reminder."))
             })
             put("required", JSONArray(listOf("reply", "createTasks", "actions", "clarification", "searchQuery")))
+        }
+    }
+
+    // Tiny all-required schema used when the user asks to assign/set icons on existing tasks.
+    // Every field is required and iconKey is constrained to the 32 non-empty exact catalog keys,
+    // so Gemini's decoder can never omit iconKey or invent an invalid name.
+    private val iconAssignmentSchemaJson: JSONObject by lazy {
+        val itemSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().apply {
+                put("taskId", intSchema("Exact integer taskId from TASKS."))
+                put("iconKey", enumSchema(TaskIconCatalog.allIcons.map { it.key }, "Exact icon key from ICON_CATALOG matching the task meaning."))
+                put("iconColorHex", stringSchema("Harmonious '#RRGGBB' hex color for the icon badge (e.g. '#10B981')."))
+                put("summary", stringSchema("Short 2-5 word label describing the assigned icon."))
+            })
+            put("required", JSONArray(listOf("taskId", "iconKey", "iconColorHex", "summary")))
+        }
+        JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().apply {
+                put("assignments", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("description", "One entry per active task/reminder/nagging task to receive an icon.")
+                    put("items", itemSchema)
+                })
+            })
+            put("required", JSONArray(listOf("assignments")))
         }
     }
 
@@ -607,40 +634,47 @@ class VigilAssistantEngine(private val context: Context) {
                 searchError = searchErrorDetail,
             )
         } else if (
-            firstParsed.actions.isEmpty() &&
             firstParsed.clarification == null &&
-            looksLikeIconAssignmentClaim(effectivePrompt, firstParsed.reply)
+            shouldRunDedicatedIconPass(effectivePrompt, firstParsed)
         ) {
-            VigilDiagnostics.warn(TAG, "Reply claimed icon assignment with actions=[]; auto-retrying once")
-            onProgressText("Applying icons…")
-            val retryAddon = "\nCRITICAL RETRY: Your previous reply claimed you assigned icons/colors, but emitted actions=[]. " +
-                "You MUST emit ONE `update_task` object inside `actions` for EACH task you want to update, with exact integer `taskId` from TASKS, valid `iconKey` from ICON_CATALOG, and `iconColorHex` (`#RRGGBB`)."
-            val retryRaw = executeStructuredTurn(
-                provider = provider,
-                apiKey = apiKey,
-                contextBlock = "$contextBlock$retryAddon",
-                effectivePrompt = effectivePrompt,
-                imageBytes = imageBytes,
-                onProgressText = onProgressText,
+            val activeTargetTasks = tasks.filter { !it.task.isCompleted }
+            VigilDiagnostics.warn(
+                TAG,
+                "Triggering dedicated icon pass: actions=${firstParsed.actions.size} withIcon=${firstParsed.actions.count { it is AssistantAction.UpdateTask && !it.iconKey.isNullOrBlank() }} active=${activeTargetTasks.size}",
             )
-            if (retryRaw.isNotBlank()) {
-                val retried = parseTurnJson(retryRaw)
-                if (retried.actions.isNotEmpty()) {
-                    retried.copy(searchQuery = "", webSources = emptyList(), searchError = null)
+            onProgressText("Assigning icons…")
+            val iconAssignments = runCatching {
+                runIconAssignmentPass(
+                    provider = provider,
+                    apiKey = apiKey,
+                    activeTasks = activeTargetTasks,
+                    effectivePrompt = effectivePrompt,
+                    onProgressText = onProgressText,
+                )
+            }.onFailure { err ->
+                VigilDiagnostics.warn(TAG, "Dedicated icon pass failed: ${err.message}")
+            }.getOrDefault(emptyList())
+
+            if (iconAssignments.isNotEmpty()) {
+                val mergedActions = mergeIconAssignments(firstParsed.actions, iconAssignments)
+                val updatedReply = if (firstParsed.actions.isEmpty()) {
+                    "Assigned icons to ${iconAssignments.size} task${if (iconAssignments.size == 1) "" else "s"}!"
                 } else {
-                    retried.copy(
-                        searchQuery = "",
-                        webSources = emptyList(),
-                        searchError = null,
-                        parseWarnings = retried.parseWarnings + "The AI did not attach any task updates. Try naming the tasks or switching to a stronger model.",
-                    )
+                    firstParsed.reply
                 }
+                firstParsed.copy(
+                    reply = updatedReply,
+                    actions = mergedActions,
+                    searchQuery = "",
+                    webSources = emptyList(),
+                    searchError = null,
+                )
             } else {
                 firstParsed.copy(
                     searchQuery = "",
                     webSources = emptyList(),
                     searchError = null,
-                    parseWarnings = firstParsed.parseWarnings + "The AI did not attach any task updates. Try naming the tasks or switching to a stronger model.",
+                    parseWarnings = firstParsed.parseWarnings + "Couldn't assign icons automatically. Check Settings → Updates & Diagnostics logs for details.",
                 )
             }
         } else {
@@ -1778,6 +1812,11 @@ class VigilAssistantEngine(private val context: Context) {
             ?: obj.optNonNullString("icon")
             ?: obj.optNonNullString("iconName")
             ?: obj.optNonNullString("icon_name")
+            ?: obj.optNonNullString("newIconKey")
+            ?: obj.optNonNullString("assignedIcon")
+            ?: obj.optNonNullString("taskIcon")
+            ?: obj.optNonNullString("iconValue")
+            ?: obj.optNonNullString("iconId")
             ?: obj.optNonNullString("symbol")
             ?: return null
         val resolved = TaskIconCatalog.resolveKeyFlexible(raw)
@@ -1792,18 +1831,181 @@ class VigilAssistantEngine(private val context: Context) {
             ?: obj.optNonNullString("icon_color_hex")
             ?: obj.optNonNullString("iconColor")
             ?: obj.optNonNullString("icon_color")
+            ?: obj.optNonNullString("iconHex")
+            ?: obj.optNonNullString("icon_hex")
             ?: obj.optNonNullString("badgeColor")
             ?: obj.optNonNullString("badge_color")
-            ?: if (allowGenericColorHex) obj.optNonNullString("colorHex") ?: obj.optNonNullString("color") else null
+            ?: if (allowGenericColorHex) {
+                obj.optNonNullString("colorHex")
+                    ?: obj.optNonNullString("hexColor")
+                    ?: obj.optNonNullString("color")
+            } else null
         return parseOptionalHexColor(raw)
     }
 
-    private fun looksLikeIconAssignmentClaim(prompt: String, reply: String): Boolean {
+    private fun promptAsksForIcons(prompt: String): Boolean {
         val p = prompt.lowercase(Locale.US)
+        return "icon" in p || "symbol" in p || "badge" in p
+    }
+
+    private fun looksLikeIconAssignmentClaim(prompt: String, reply: String): Boolean {
         val r = reply.lowercase(Locale.US)
-        val promptMentionsIcons = "icon" in p || "symbol" in p || "badge" in p || "color" in p
-        if (!promptMentionsIcons) return false
-        return listOf("assigned", "updated", "added icon", "set icon", "gave each", "applied icon", "matched", "chosen icon").any { it in r }
+        if (!promptAsksForIcons(prompt)) return false
+        return listOf("assigned", "updated", "added icon", "set icon", "gave each", "applied icon", "matched", "chosen icon", "picked icon").any { it in r }
+    }
+
+    private fun shouldRunDedicatedIconPass(prompt: String, parsed: AssistantTurnResult): Boolean {
+        if (!promptAsksForIcons(prompt) && !looksLikeIconAssignmentClaim(prompt, parsed.reply)) return false
+        val updateActions = parsed.actions.filterIsInstance<AssistantAction.UpdateTask>()
+        if (updateActions.isEmpty()) return parsed.actions.none { it is AssistantAction.CreateTask && it.iconKey.isNotBlank() }
+        val withValidIcon = updateActions.count { !it.iconKey.isNullOrBlank() }
+        return withValidIcon < updateActions.size
+    }
+
+    private data class IconAssignmentResult(
+        val taskId: Long,
+        val iconKey: String,
+        val iconColorHex: Long?,
+        val summary: String,
+    )
+
+    private suspend fun runIconAssignmentPass(
+        provider: AiProvider,
+        apiKey: String,
+        activeTasks: List<TaskWithDetails>,
+        effectivePrompt: String,
+        onProgressText: (String) -> Unit,
+    ): List<IconAssignmentResult> {
+        if (activeTasks.isEmpty()) return emptyList()
+        val taskIds = activeTasks.map { it.task.id }.toSet()
+        val tasksListText = buildString {
+            activeTasks.take(MAX_TASKS_IN_CONTEXT).forEach { d ->
+                val t = d.task
+                val kind = when {
+                    t.isReminder -> "REMINDER"
+                    t.isNagging -> "NAGGING"
+                    else -> "TASK"
+                }
+                val notes = t.notes.trim().replace("\n", " ").take(80)
+                appendLine("- taskId=${t.id} | type=$kind | title=\"${t.title}\"${if (notes.isNotEmpty()) " | notes=$notes" else ""}")
+            }
+        }
+        val iconSystem = """
+            You are an icon & color assigner for the Vigil task app.
+            You CANNOT see icons visually — use ICON_CATALOG below to pick the single best exact `iconKey` and harmonious `#RRGGBB` `iconColorHex` for EVERY task listed.
+            Return ONLY JSON matching the schema: {"assignments":[{"taskId":1,"iconKey":"study","iconColorHex":"#8B5CF6","summary":"Study icon"}]}.
+            Valid iconKeys (exact spelling only): ${TaskIconCatalog.validKeysCsv}
+
+            ${TaskIconCatalog.aiCatalogPromptBlock}
+        """.trimIndent()
+        val userPrompt = """
+            USER REQUEST: $effectivePrompt
+
+            ACTIVE ITEMS (assign an iconKey and iconColorHex to EVERY item that applies):
+            $tasksListText
+        """.trimIndent()
+
+        val rawJson = when (provider) {
+            AiProvider.GEMINI -> {
+                val parts = JSONArray().put(JSONObject().put("text", userPrompt))
+                runAcrossGeminiModels(
+                    apiKey = apiKey,
+                    systemText = iconSystem,
+                    userParts = parts,
+                    maxOutputTokens = 4096,
+                    structuredSchema = iconAssignmentSchemaJson,
+                    onProgressText = onProgressText,
+                )
+            }
+            AiProvider.OPENAI_COMPATIBLE -> {
+                val baseUrl = GeminiApiKeyStore.getCustomBaseUrl(context)
+                val model = GeminiApiKeyStore.getCustomModel(context)
+                if (baseUrl.isBlank() || model.isBlank()) return emptyList()
+                val messages = JSONArray().apply {
+                    put(JSONObject().put("role", "system").put("content", iconSystem))
+                    put(JSONObject().put("role", "user").put("content", userPrompt))
+                }
+                val payload = JSONObject().apply {
+                    put("model", model)
+                    put("messages", messages)
+                    put("temperature", 0.25)
+                    put("response_format", JSONObject().put("type", "json_object"))
+                }
+                val rawBody = withContext(Dispatchers.IO) {
+                    try {
+                        callOpenAiChat(baseUrl, apiKey, payload)
+                    } catch (e: GeminiApiException) {
+                        if (e.statusCode == 400 && "response_format" in e.message.lowercase(Locale.US)) {
+                            payload.remove("response_format")
+                            callOpenAiChat(baseUrl, apiKey, payload)
+                        } else throw e
+                    }
+                }
+                extractOpenAiAssistantText(rawBody)
+            }
+        }
+
+        if (rawJson.isBlank()) return emptyList()
+        val cleaned = rawJson.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val startIdx = cleaned.indexOf('{')
+        val endIdx = cleaned.lastIndexOf('}')
+        val jsonText = if (startIdx >= 0 && endIdx > startIdx) cleaned.substring(startIdx, endIdx + 1) else cleaned
+        val root = JSONObject(jsonText)
+        val arr = root.optJSONArray("assignments") ?: root.optJSONArray("actions") ?: return emptyList()
+        val results = mutableListOf<IconAssignmentResult>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optTaskId()
+            if (id <= 0L || id !in taskIds) continue
+            val key = parseIconKey(obj) ?: continue
+            val color = parseIconColor(obj, allowGenericColorHex = true)
+                ?: TaskIconCatalog.byKey(key)?.suggestedColorHex
+            val summary = obj.optNonNullString("summary") ?: "Icon: ${TaskIconCatalog.shortLabel(key)}"
+            results.add(IconAssignmentResult(id, key, color, summary))
+        }
+        VigilDiagnostics.log(TAG, "Dedicated icon pass parsed ${results.size}/${activeTasks.size} assignments")
+        return results
+    }
+
+    private fun mergeIconAssignments(
+        originalActions: List<AssistantAction>,
+        assignments: List<IconAssignmentResult>,
+    ): List<AssistantAction> {
+        val byTaskId = assignments.associateBy { it.taskId }
+        val consumedIds = mutableSetOf<Long>()
+        val merged = originalActions.map { action ->
+            if (action is AssistantAction.UpdateTask) {
+                val assign = byTaskId[action.taskId]
+                if (assign != null) {
+                    consumedIds.add(assign.taskId)
+                    action.copy(
+                        iconKey = action.iconKey ?: assign.iconKey,
+                        iconColorHex = action.iconColorHex ?: assign.iconColorHex,
+                    )
+                } else {
+                    action
+                }
+            } else {
+                action
+            }
+        }.toMutableList()
+        assignments.forEach { assign ->
+            if (assign.taskId !in consumedIds) {
+                merged.add(
+                    AssistantAction.UpdateTask(
+                        taskId = assign.taskId,
+                        iconKey = assign.iconKey,
+                        iconColorHex = assign.iconColorHex,
+                        summary = assign.summary,
+                    )
+                )
+            }
+        }
+        return merged
     }
 
     private fun JSONObject.optNonNullString(key: String): String? {
