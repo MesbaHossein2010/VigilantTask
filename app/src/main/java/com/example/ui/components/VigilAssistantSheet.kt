@@ -1452,6 +1452,28 @@ private fun ErrorMessageBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Vigil AI error", message.text))
+                        errorCopied = true
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("assistant_error_copy_bottom_button"),
+                ) {
+                    Icon(
+                        imageVector = if (errorCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (errorCopied) "Copied error" else "Copy error",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
                 if (!lastUserPrompt.isNullOrBlank()) {
                     androidx.compose.material3.TextButton(
                         onClick = {
@@ -1471,7 +1493,7 @@ private fun ErrorMessageBubble(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (promptCopied) "Copied" else "Copy text",
+                            text = if (promptCopied) "Copied" else "Copy prompt",
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
                     }

@@ -275,32 +275,35 @@ object VigilNotificationHelper {
             .setContentIntent(fullScreenPendingIntent)
             .setFullScreenIntent(fullScreenPendingIntent, true)
 
-        val customViews = when {
-            isReminder && !isTest -> buildActionRemoteViews(
+        val views = when {
+            isReminder && !isTest -> buildActionRemoteViewsSet(
                 context = context,
                 title = title,
-                body = subtitle,
+                collapsedBody = subtitle,
+                expandedBody = subtitle,
                 primaryLabel = context.getString(R.string.action_got_it),
                 primaryPending = ackReminderPending,
                 secondaryLabel = "Snooze ${defaultSnoozeMinutes}m",
                 secondaryPending = snoozePending,
             )
-            isNagging && !isTest -> buildActionRemoteViews(
+            isNagging && !isTest -> buildActionRemoteViewsSet(
                 context = context,
                 title = title,
-                body = subtitle,
+                collapsedBody = subtitle,
+                expandedBody = subtitle,
                 primaryLabel = context.getString(R.string.action_done),
                 primaryPending = donePending,
                 secondaryLabel = context.getString(R.string.action_okay),
                 secondaryPending = okayPending,
             )
-            else -> buildActionRemoteViews(
+            else -> buildActionRemoteViewsSet(
                 context = context,
                 title = title,
-                body = subtitle,
+                collapsedBody = subtitle,
+                expandedBody = subtitle,
                 primaryLabel = if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
                 primaryPending = donePending,
-                secondaryLabel = "Snooze ${defaultSnoozeMinutes}m",
+                secondaryLabel = "+${defaultSnoozeMinutes}m",
                 secondaryPending = snoozePending,
                 tertiaryLabel = context.getString(R.string.action_reschedule),
                 tertiaryPending = reschedulePending,
@@ -309,8 +312,9 @@ object VigilNotificationHelper {
 
         builder
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-            .setCustomBigContentView(customViews)
-            .setCustomHeadsUpContentView(customViews)
+            .setCustomContentView(views.collapsed)
+            .setCustomHeadsUpContentView(views.headsUp)
+            .setCustomBigContentView(views.expanded)
 
         return builder.build().apply {
             flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
@@ -475,49 +479,54 @@ object VigilNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val customViews = when {
+        val views = when {
             // Pre-reminders (for BOTH Tasks and Reminders): Okay only — never show Done before it starts!
-            isPreReminder && !isTest -> buildActionRemoteViews(
+            isPreReminder && !isTest -> buildActionRemoteViewsSet(
                 context = context,
                 title = titleText,
-                body = expandedBody,
+                collapsedBody = contentText,
+                expandedBody = expandedBody,
                 primaryLabel = context.getString(R.string.action_okay),
                 primaryPending = dismissPending,
             )
             // Pure Reminders: Pinned shows Got it + +Xm nudge; Simple shows Okay only
             task.isReminder && !isTest -> if (isPersistent) {
-                buildActionRemoteViews(
+                buildActionRemoteViewsSet(
                     context = context,
                     title = titleText,
-                    body = expandedBody,
+                    collapsedBody = contentText,
+                    expandedBody = expandedBody,
                     primaryLabel = context.getString(R.string.action_got_it),
                     primaryPending = dismissPending,
                     secondaryLabel = "+${settings.defaultSnoozeMinutes}m",
                     secondaryPending = snoozePending,
                 )
             } else {
-                buildActionRemoteViews(
+                buildActionRemoteViewsSet(
                     context = context,
                     title = titleText,
-                    body = expandedBody,
+                    collapsedBody = contentText,
+                    expandedBody = expandedBody,
                     primaryLabel = context.getString(R.string.action_okay),
                     primaryPending = dismissPending,
                 )
             }
             // Nagging notifications: Done + Okay
-            task.isNagging && !isTest -> buildActionRemoteViews(
+            task.isNagging && !isTest -> buildActionRemoteViewsSet(
                 context = context,
                 title = titleText,
-                body = expandedBody,
+                collapsedBody = contentText,
+                expandedBody = expandedBody,
                 primaryLabel = context.getString(R.string.action_done),
                 primaryPending = donePending,
                 secondaryLabel = context.getString(R.string.action_okay),
                 secondaryPending = dismissPending,
             )
-            else -> buildActionRemoteViews(
+            else -> buildActionRemoteViewsSet(
                 context = context,
                 title = titleText,
-                body = expandedBody,
+                collapsedBody = contentText,
+                expandedBody = expandedBody,
                 primaryLabel = if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
                 primaryPending = donePending,
                 secondaryLabel = "+${settings.defaultSnoozeMinutes}m",
@@ -529,8 +538,9 @@ object VigilNotificationHelper {
 
         builder
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-            .setCustomBigContentView(customViews)
-            .setCustomHeadsUpContentView(customViews)
+            .setCustomContentView(views.collapsed)
+            .setCustomHeadsUpContentView(views.headsUp)
+            .setCustomBigContentView(views.expanded)
 
         if (isPersistent && settings.repostOnSwipe && !isTest) {
             builder.setDeleteIntent(deletePending)
@@ -614,17 +624,77 @@ object VigilNotificationHelper {
         nm.notify(notifId, notification)
     }
 
-    internal fun buildActionRemoteViews(
+    internal data class ActionRemoteViewsSet(
+        val collapsed: RemoteViews,
+        val headsUp: RemoteViews,
+        val expanded: RemoteViews,
+    )
+
+    internal fun buildActionRemoteViewsSet(
         context: Context,
         title: String,
-        body: String,
+        collapsedBody: String,
+        expandedBody: String,
         primaryLabel: String,
         primaryPending: PendingIntent,
         secondaryLabel: String? = null,
         secondaryPending: PendingIntent? = null,
         tertiaryLabel: String? = null,
         tertiaryPending: PendingIntent? = null,
-    ): RemoteViews = RemoteViews(context.packageName, R.layout.notif_action_expanded).apply {
+        headsUpTertiaryLabel: String? = tertiaryLabel,
+    ): ActionRemoteViewsSet {
+        val collapsed = RemoteViews(context.packageName, R.layout.notif_action_collapsed).apply {
+            setTextViewText(R.id.notif_title, title)
+            if (collapsedBody.isNotBlank()) {
+                setTextViewText(R.id.notif_body, collapsedBody)
+                setViewVisibility(R.id.notif_body, View.VISIBLE)
+            } else {
+                setViewVisibility(R.id.notif_body, View.GONE)
+            }
+        }
+        val headsUp = bindActionLayout(
+            context = context,
+            layoutRes = R.layout.notif_action_headsup,
+            title = title,
+            body = collapsedBody,
+            primaryLabel = primaryLabel,
+            primaryPending = primaryPending,
+            secondaryLabel = secondaryLabel,
+            secondaryPending = secondaryPending,
+            tertiaryLabel = headsUpTertiaryLabel,
+            tertiaryPending = tertiaryPending,
+        )
+        val expanded = bindActionLayout(
+            context = context,
+            layoutRes = R.layout.notif_action_expanded,
+            title = title,
+            body = expandedBody,
+            primaryLabel = primaryLabel,
+            primaryPending = primaryPending,
+            secondaryLabel = secondaryLabel,
+            secondaryPending = secondaryPending,
+            tertiaryLabel = tertiaryLabel,
+            tertiaryPending = tertiaryPending,
+        )
+        return ActionRemoteViewsSet(
+            collapsed = collapsed,
+            headsUp = headsUp,
+            expanded = expanded,
+        )
+    }
+
+    private fun bindActionLayout(
+        context: Context,
+        layoutRes: Int,
+        title: String,
+        body: String,
+        primaryLabel: String,
+        primaryPending: PendingIntent,
+        secondaryLabel: String?,
+        secondaryPending: PendingIntent?,
+        tertiaryLabel: String?,
+        tertiaryPending: PendingIntent?,
+    ): RemoteViews = RemoteViews(context.packageName, layoutRes).apply {
         setTextViewText(R.id.notif_title, title)
         if (body.isNotBlank()) {
             setTextViewText(R.id.notif_body, body)
@@ -633,23 +703,32 @@ object VigilNotificationHelper {
             setViewVisibility(R.id.notif_body, View.GONE)
         }
 
-        setTextViewText(R.id.notif_btn_primary, primaryLabel)
-        setOnClickPendingIntent(R.id.notif_btn_primary, primaryPending)
+        val hasSecond = !secondaryLabel.isNullOrBlank() && secondaryPending != null
+        val hasThird = hasSecond && !tertiaryLabel.isNullOrBlank() && tertiaryPending != null
 
-        if (!secondaryLabel.isNullOrBlank() && secondaryPending != null) {
-            setTextViewText(R.id.notif_btn_secondary, secondaryLabel)
-            setOnClickPendingIntent(R.id.notif_btn_secondary, secondaryPending)
-            setViewVisibility(R.id.notif_btn_secondary, View.VISIBLE)
-        } else {
-            setViewVisibility(R.id.notif_btn_secondary, View.GONE)
-        }
+        setViewVisibility(R.id.notif_actions_one, if (!hasSecond) View.VISIBLE else View.GONE)
+        setViewVisibility(R.id.notif_actions_two, if (hasSecond && !hasThird) View.VISIBLE else View.GONE)
+        setViewVisibility(R.id.notif_actions_three, if (hasThird) View.VISIBLE else View.GONE)
 
-        if (!tertiaryLabel.isNullOrBlank() && tertiaryPending != null) {
-            setTextViewText(R.id.notif_btn_tertiary, tertiaryLabel)
-            setOnClickPendingIntent(R.id.notif_btn_tertiary, tertiaryPending)
-            setViewVisibility(R.id.notif_btn_tertiary, View.VISIBLE)
-        } else {
-            setViewVisibility(R.id.notif_btn_tertiary, View.GONE)
+        when {
+            hasThird -> {
+                setTextViewText(R.id.notif_three_primary, primaryLabel)
+                setOnClickPendingIntent(R.id.notif_three_primary, primaryPending)
+                setTextViewText(R.id.notif_three_secondary, secondaryLabel)
+                setOnClickPendingIntent(R.id.notif_three_secondary, secondaryPending)
+                setTextViewText(R.id.notif_three_tertiary, tertiaryLabel)
+                setOnClickPendingIntent(R.id.notif_three_tertiary, tertiaryPending)
+            }
+            hasSecond -> {
+                setTextViewText(R.id.notif_two_primary, primaryLabel)
+                setOnClickPendingIntent(R.id.notif_two_primary, primaryPending)
+                setTextViewText(R.id.notif_two_secondary, secondaryLabel)
+                setOnClickPendingIntent(R.id.notif_two_secondary, secondaryPending)
+            }
+            else -> {
+                setTextViewText(R.id.notif_one_primary, primaryLabel)
+                setOnClickPendingIntent(R.id.notif_one_primary, primaryPending)
+            }
         }
     }
 

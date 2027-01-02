@@ -1,10 +1,18 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +42,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Search
@@ -53,6 +62,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,20 +72,29 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -151,6 +170,29 @@ fun TasksScreen(
     // Default flap expansion state inspired by Todoist Upcoming / Things 3
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val canReturnToTimeline = activeCustomList == null && searchQuery.isBlank()
+    var showFlaps by rememberSaveable { mutableStateOf(false) }
+    val effectiveShowFlaps = showFlaps || !canReturnToTimeline
+    val pageProgress = remember { Animatable(if (effectiveShowFlaps) 1f else 0f) }
+    val snapSpring = remember {
+        spring<Float>(dampingRatio = 0.90f, stiffness = 420f)
+    }
+
+    fun snapToFlaps(target: Boolean) {
+        showFlaps = target
+        scope.launch {
+            pageProgress.animateTo(if (target) 1f else 0f, snapSpring)
+        }
+    }
+
+    LaunchedEffect(effectiveShowFlaps) {
+        pageProgress.animateTo(if (effectiveShowFlaps) 1f else 0f, snapSpring)
+    }
+
+    BackHandler(enabled = showFlaps && canReturnToTimeline) {
+        snapToFlaps(false)
+    }
+
     val flapExpanded = remember {
         mutableStateMapOf(
             TaskFlapKey.OVERDUE to true,
@@ -311,6 +353,7 @@ fun TasksScreen(
     // Scroll & pulse highlight when user taps a notification (never auto-opens the editor)
     LaunchedEffect(highlightedTaskId) {
         val targetId = highlightedTaskId ?: return@LaunchedEffect
+        snapToFlaps(true)
         val targetFlap = when {
             overdueTasks.any { it.task.id == targetId } -> TaskFlapKey.OVERDUE
             todayTasks.any { it.task.id == targetId } -> TaskFlapKey.TODAY
@@ -323,9 +366,8 @@ fun TasksScreen(
         if (targetFlap != null) {
             flapExpanded[targetFlap] = true
         }
-        delay(120L)
+        delay(140L)
         val itemKeys = buildList {
-            if (activeCustomList == null && searchQuery.isBlank()) add("day_timeline_hero")
             if (needsPermissionAttention) add("perm_banner")
             if (oemPopupRelevant && !oemPopupBannerDismissed) add("oem_lockscreen_banner")
             if (overdueTasks.isNotEmpty()) {
@@ -370,165 +412,309 @@ fun TasksScreen(
         allTasks.count { !it.task.isCompleted && it.task.isStarred }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // Minimal Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (activeCustomList != null) "CUSTOM LIST" else "VIGIL · $dateEyebrow",
-                    style = MonoTimeStyle,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Text(
-                    text = activeCustomList?.name ?: "Tasks",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-            if (activeCustomList != null) {
-                IconButton(onClick = onClearCustomList) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Back to all tasks")
-                }
-            }
-            IconButton(
-                onClick = {
-                    searchExpanded = !searchExpanded
-                    if (!searchExpanded) onSearchChange("")
-                },
-                modifier = Modifier.testTag("search_toggle_button"),
-            ) {
-                Icon(
-                    imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                    contentDescription = "Search tasks",
-                )
-            }
-            Box {
-                IconButton(
-                    onClick = { sortMenuExpanded = true },
-                    modifier = Modifier.testTag("sort_menu_button"),
-                ) {
-                    Icon(Icons.Rounded.Sort, contentDescription = "Sort tasks")
-                }
-                DropdownMenu(
-                    expanded = sortMenuExpanded,
-                    onDismissRequest = { sortMenuExpanded = false },
-                ) {
-                    SortOption.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label) },
-                            onClick = {
-                                onSortChange(option)
-                                sortMenuExpanded = false
-                            },
-                        )
+    // True 2-page vertical snap: Page 0 = full-screen Circle, Page 1 = full-screen Tasks & Flaps
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds(),
+    ) {
+        val viewportHeight = maxHeight
+        val pageHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val progress = pageProgress.value
+
+        val flapsNestedScroll = remember(pageHeightPx, canReturnToTimeline) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (!canReturnToTimeline) return Offset.Zero
+                    if (pageProgress.value < 0.999f && available.y != 0f) {
+                        val next = (pageProgress.value - available.y / pageHeightPx).coerceIn(0f, 1f)
+                        scope.launch { pageProgress.snapTo(next) }
+                        return Offset(0f, available.y)
                     }
-                    if (completedTasks.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text("Clear past", color = semantic.critical) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = semantic.critical)
-                            },
-                            onClick = {
-                                onClearCompleted()
-                                sortMenuExpanded = false
-                            },
-                        )
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (!canReturnToTimeline) return Offset.Zero
+                    if (source == NestedScrollSource.UserInput && available.y > 0f && !listState.canScrollBackward) {
+                        val next = (pageProgress.value - available.y / pageHeightPx).coerceIn(0f, 1f)
+                        scope.launch { pageProgress.snapTo(next) }
+                        return Offset(0f, available.y)
                     }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (!canReturnToTimeline) return Velocity.Zero
+                    if (pageProgress.value < 0.999f) {
+                        if (pageProgress.value < 0.94f || available.y > 280f) {
+                            snapToFlaps(false)
+                        } else {
+                            snapToFlaps(true)
+                        }
+                        return available
+                    }
+                    return Velocity.Zero
                 }
             }
         }
 
-        AnimatedVisibility(visible = searchExpanded) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search tasks, notes, subtasks...") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+        // Page 0: Full-screen serene 24h Circular Day Timeline (tiny swipe up switches completely to Flaps)
+        if (canReturnToTimeline && progress < 0.999f) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-            )
-        }
-
-        // Clean single-row quick filter bar (All · High Priority · Starred)
-        if (activeCustomList == null) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(quickFilters) { smart ->
-                    val selected = selectedSmartList == smart ||
-                        (smart == SmartList.ALL && selectedSmartList !in quickFilters)
-                    val label = when (smart) {
-                        SmartList.PRIORITY -> if (highPriorityCount > 0) "High Priority · $highPriorityCount" else "High Priority"
-                        SmartList.STARRED -> if (starredCount > 0) "Starred · $starredCount" else "Starred"
-                        else -> "All Tasks"
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = -progress * pageHeightPx
+                        alpha = (1f - progress * 0.35f).coerceIn(0f, 1f)
                     }
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectSmartList(smart) },
-                        leadingIcon = when (smart) {
-                            SmartList.PRIORITY -> {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PriorityHigh,
-                                        contentDescription = null,
-                                        tint = if (selected) semantic.critical else semantic.high,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = rememberDraggableState { delta ->
+                            if (delta < 0f || pageProgress.value > 0f) {
+                                val next = (pageProgress.value - delta / pageHeightPx).coerceIn(0f, 1f)
+                                scope.launch { pageProgress.snapTo(next) }
                             }
-                            SmartList.STARRED -> {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Star,
-                                        contentDescription = null,
-                                        tint = semantic.medium,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                            else -> null
                         },
-                        label = { Text(label) },
-                        modifier = Modifier.testTag("smart_chip_${smart.name.lowercase()}"),
+                        onDragStopped = { velocity ->
+                            if (pageProgress.value > 0.055f || velocity < -280f) {
+                                snapToFlaps(true)
+                            } else {
+                                snapToFlaps(false)
+                            }
+                        },
                     )
-                }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                DayTimelineClock(
+                    allTasks = allTasks,
+                    listsById = listsById,
+                    nowMillis = now,
+                    onItemClick = onTaskClick,
+                    settings = settings,
+                    viewportHeightDp = (viewportHeight - 12.dp).coerceAtLeast(360.dp),
+                    onScrollToTasks = { snapToFlaps(true) },
+                )
             }
         }
 
-        // Full-viewport 24h Day Timeline above the fold; swiping up hides it completely and reveals flaps
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val viewportHeight = maxHeight
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Page 1: Full-screen Tasks Header, Filters, Banners & Collapsible Flaps
+        if (progress > 0.001f || !canReturnToTimeline) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = (1f - progress) * pageHeightPx
+                    }
+                    .nestedScroll(flapsNestedScroll),
             ) {
-                // Full-space sleek circular 24-hour Day Timeline Hero (scrolls completely off screen)
-                if (activeCustomList == null && searchQuery.isBlank()) {
-                    item(key = "day_timeline_hero") {
-                        DayTimelineClock(
-                            allTasks = allTasks,
-                            listsById = listsById,
-                            nowMillis = now,
-                            onItemClick = onTaskClick,
-                            settings = settings,
-                            viewportHeightDp = viewportHeight,
-                            onScrollToTasks = {
-                                scope.launch { listState.animateScrollToItem(1) }
+                // Header area (also supports dragging down anywhere on it to return straight to the Circle)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .draggable(
+                            orientation = Orientation.Vertical,
+                            enabled = canReturnToTimeline,
+                            state = rememberDraggableState { delta ->
+                                if (delta > 0f || pageProgress.value < 1f) {
+                                    val next = (pageProgress.value - delta / pageHeightPx).coerceIn(0f, 1f)
+                                    scope.launch { pageProgress.snapTo(next) }
+                                }
                             },
+                            onDragStopped = { velocity ->
+                                if (pageProgress.value < 0.94f || velocity > 280f) {
+                                    snapToFlaps(false)
+                                } else {
+                                    snapToFlaps(true)
+                                }
+                            },
+                        ),
+                ) {
+                    if (canReturnToTimeline) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Back to timeline circle",
+                                        onClick = { snapToFlaps(false) },
+                                    )
+                                    .testTag("flaps_back_to_timeline"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(start = 10.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Timeline",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Minimal Header
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 12.dp, top = if (canReturnToTimeline) 2.dp else 12.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (activeCustomList != null) "CUSTOM LIST" else "VIGIL · $dateEyebrow",
+                                style = MonoTimeStyle,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                            Text(
+                                text = activeCustomList?.name ?: "Tasks",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                        if (activeCustomList != null) {
+                            IconButton(onClick = onClearCustomList) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Back to all tasks")
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                searchExpanded = !searchExpanded
+                                if (!searchExpanded) onSearchChange("")
+                            },
+                            modifier = Modifier.testTag("search_toggle_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = "Search tasks",
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { sortMenuExpanded = true },
+                                modifier = Modifier.testTag("sort_menu_button"),
+                            ) {
+                                Icon(Icons.Rounded.Sort, contentDescription = "Sort tasks")
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false },
+                            ) {
+                                SortOption.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option.label) },
+                                        onClick = {
+                                            onSortChange(option)
+                                            sortMenuExpanded = false
+                                        },
+                                    )
+                                }
+                                if (completedTasks.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Clear past", color = semantic.critical) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = semantic.critical)
+                                        },
+                                        onClick = {
+                                            onClearCompleted()
+                                            sortMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = searchExpanded) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            placeholder = { Text("Search tasks, notes, subtasks...") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
                         )
                     }
+
+                    // Clean single-row quick filter bar (All · High Priority · Starred)
+                    if (activeCustomList == null) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(quickFilters) { smart ->
+                                val selected = selectedSmartList == smart ||
+                                    (smart == SmartList.ALL && selectedSmartList !in quickFilters)
+                                val label = when (smart) {
+                                    SmartList.PRIORITY -> if (highPriorityCount > 0) "High Priority · $highPriorityCount" else "High Priority"
+                                    SmartList.STARRED -> if (starredCount > 0) "Starred · $starredCount" else "Starred"
+                                    else -> "All Tasks"
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectSmartList(smart) },
+                                    leadingIcon = when (smart) {
+                                        SmartList.PRIORITY -> {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PriorityHigh,
+                                                    contentDescription = null,
+                                                    tint = if (selected) semantic.critical else semantic.high,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                        SmartList.STARRED -> {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Star,
+                                                    contentDescription = null,
+                                                    tint = semantic.medium,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                        else -> null
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("smart_chip_${smart.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
                 }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
 
                 // Permission attention banner (placed below the timeline hero so it never crowds the full-screen circle)
                 if (needsPermissionAttention) {
@@ -870,7 +1056,8 @@ fun TasksScreen(
                 }
             }
         }
-        }
+    }
+    }
     }
 }
 

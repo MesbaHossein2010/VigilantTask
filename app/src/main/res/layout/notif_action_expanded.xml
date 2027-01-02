@@ -4,7 +4,7 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:paddingTop="2dp"
-    android:paddingBottom="2dp">
+    android:paddingBottom="4dp">
 
     <TextView
         android:id="@+id/notif_title"
@@ -20,66 +20,142 @@
         android:id="@+id/notif_body"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginTop="3dp"
         android:ellipsize="end"
-        android:lineSpacingExtra="1dp"
+        android:lineSpacingExtra="2dp"
         android:maxLines="4"
         android:textColor="@color/notif_text_secondary"
         android:textSize="13sp" />
 
+    <!-- Single-action compact row (never stretched across full width) -->
     <LinearLayout
+        android:id="@+id/notif_actions_one"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="11dp"
+        android:layout_marginTop="12dp"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:visibility="gone">
 
         <TextView
-            android:id="@+id/notif_btn_primary"
+            android:id="@+id/notif_one_primary"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_notif_btn_primary"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:minWidth="112dp"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:textColor="@color/notif_btn_primary_text"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Two-action balanced row -->
+    <LinearLayout
+        android:id="@+id/notif_actions_two"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/notif_two_primary"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="36dp"
             android:layout_weight="1"
             android:background="@drawable/bg_notif_btn_primary"
             android:ellipsize="end"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:maxLines="1"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
             android:textColor="@color/notif_btn_primary_text"
             android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/notif_btn_secondary"
+            android:id="@+id/notif_two_secondary"
             android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="7dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:background="@drawable/bg_notif_btn_outline"
             android:ellipsize="end"
             android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:textColor="@color/notif_btn_text"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Three-action proportioned row so longer labels never truncate -->
+    <LinearLayout
+        android:id="@+id/notif_actions_three"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/notif_three_primary"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="0.95"
+            android:background="@drawable/bg_notif_btn_primary"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:textColor="@color/notif_btn_primary_text"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/notif_three_secondary"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="7dp"
+            android:layout_weight="0.82"
+            android:background="@drawable/bg_notif_btn_outline"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:includeFontPadding="false"
             android:maxLines="1"
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
             android:textColor="@color/notif_btn_text"
-            android:textSize="12.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/notif_btn_tertiary"
+            android:id="@+id/notif_three_tertiary"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="36dp"
             android:layout_marginStart="7dp"
-            android:layout_weight="1"
+            android:layout_weight="1.38"
             android:background="@drawable/bg_notif_btn_outline"
             android:ellipsize="end"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:maxLines="1"
-            android:paddingStart="6dp"
-            android:paddingEnd="6dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:textColor="@color/notif_btn_text"
-            android:textSize="12.5sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
+            android:textSize="12sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

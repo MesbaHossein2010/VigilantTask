@@ -183,24 +183,27 @@ object UpdateNotifier {
         )
 
         val titleText = "Stable update · ${release.displayLabel}"
-        val customViews = com.example.alarm.VigilNotificationHelper.buildActionRemoteViews(
+        val views = com.example.alarm.VigilNotificationHelper.buildActionRemoteViewsSet(
             context = context,
             title = titleText,
-            body = summary,
+            collapsedBody = shortSummary,
+            expandedBody = summary,
             primaryLabel = "Update",
             primaryPending = updatePending,
             secondaryLabel = "Later",
             secondaryPending = laterPending,
-            tertiaryLabel = "Never Show",
+            tertiaryLabel = "Never show",
             tertiaryPending = neverPending,
+            headsUpTertiaryLabel = "Never",
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES_ID)
             .setSmallIcon(R.drawable.ic_stat_vigil)
             .setContentTitle(titleText)
             .setContentText(shortSummary)
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-            .setCustomBigContentView(customViews)
-            .setCustomHeadsUpContentView(customViews)
+            .setCustomContentView(views.collapsed)
+            .setCustomHeadsUpContentView(views.headsUp)
+            .setCustomBigContentView(views.expanded)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .setAutoCancel(true)
