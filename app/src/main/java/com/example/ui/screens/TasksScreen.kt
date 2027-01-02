@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +95,7 @@ import com.example.ui.theme.MonoTimeStyle
 import com.example.ui.theme.VigilThemeTokens
 import com.example.util.TimeFormatters
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -145,6 +148,7 @@ fun TasksScreen(
 
     // Default flap expansion state inspired by Todoist Upcoming / Things 3
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val flapExpanded = remember {
         mutableStateMapOf(
             TaskFlapKey.OVERDUE to true,
@@ -319,9 +323,9 @@ fun TasksScreen(
         }
         delay(120L)
         val itemKeys = buildList {
+            if (activeCustomList == null && searchQuery.isBlank()) add("day_timeline_hero")
             if (needsPermissionAttention) add("perm_banner")
             if (oemPopupRelevant && !oemPopupBannerDismissed) add("oem_lockscreen_banner")
-            if (activeCustomList == null && searchQuery.isBlank()) add("day_timeline_hero")
             if (overdueTasks.isNotEmpty()) {
                 add("flap_overdue")
                 if (flapExpanded[TaskFlapKey.OVERDUE] != false) overdueTasks.forEach { add("ov_${it.task.id}") }
@@ -498,17 +502,35 @@ fun TasksScreen(
             }
         }
 
-        // Single-page vertical stack of collapsible horizontal flaps
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Permission attention banner (unmistakable warning amber/red)
-            if (needsPermissionAttention) {
-                item(key = "perm_banner") {
-                    Surface(
+        // Full-viewport 24h Day Timeline above the fold; swiping up hides it completely and reveals flaps
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val viewportHeight = maxHeight
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Full-space sleek circular 24-hour Day Timeline Hero (scrolls completely off screen)
+                if (activeCustomList == null && searchQuery.isBlank()) {
+                    item(key = "day_timeline_hero") {
+                        DayTimelineClock(
+                            allTasks = allTasks,
+                            listsById = listsById,
+                            nowMillis = now,
+                            onItemClick = onTaskClick,
+                            viewportHeightDp = viewportHeight,
+                            onScrollToTasks = {
+                                scope.launch { listState.animateScrollToItem(1) }
+                            },
+                        )
+                    }
+                }
+
+                // Permission attention banner (placed below the timeline hero so it never crowds the full-screen circle)
+                if (needsPermissionAttention) {
+                    item(key = "perm_banner") {
+                        Surface(
                         color = semantic.medium.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, semantic.medium.copy(alpha = 0.5f)),
@@ -624,18 +646,6 @@ fun TasksScreen(
                             }
                         }
                     }
-                }
-            }
-
-            // Circular 24-hour Day Timeline Hero (above flaps, collapsible)
-            if (activeCustomList == null && searchQuery.isBlank()) {
-                item(key = "day_timeline_hero") {
-                    DayTimelineClock(
-                        allTasks = allTasks,
-                        listsById = listsById,
-                        nowMillis = now,
-                        onItemClick = onTaskClick,
-                    )
                 }
             }
 
@@ -856,6 +866,7 @@ fun TasksScreen(
                     }
                 }
             }
+        }
         }
     }
 }

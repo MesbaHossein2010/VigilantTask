@@ -1278,7 +1278,9 @@ class VigilAssistantEngine(private val context: Context) {
                - Nagging task ("nagging", "nag me", "anytime before X", "window of X hours", "keep reminding me until done", "study every day expiring at 3am", "every Tuesday at 1pm for 12 hours"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `subtasks=[]` (nagging tasks CANNOT have subtasks). Set `windowStartIso` (`"yyyy-MM-dd'T'HH:mm"`) when the window starts in the future (or `""` to start now), set `windowDurationMinutes` when a duration like "12 hours" (`720`) or "24 hours" (`1440`) is stated, set `expirationIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) when a deadline clock time/date is given (e.g. "expires at 3am" -> `<tomorrow>T03:00`), and set `recurrence` (`"DAILY"`, `"WEEKDAYS"`, `"WEEKLY"`, `"BIWEEKLY"`, `"MONTHLY"`, `"CUSTOM_DAYS"`, or `"NONE"`) — repeating shifts the ENTIRE time window (start + duration -> expiration) forward together! Default nagging `deliveryMode` to `"PERSISTENT"` (or `"STANDARD"` for gentle check-ins) — never hijack with `FULL_SCREEN_ALARM` unless explicitly asked for an alarm. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
                - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, `isReminder=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
                - Pure Reminders ("just remind me", "reminder only", "notify me at X without a task", "don't make it a task", birthdays, flights, events, shows): set `isReminder=true`, `isNagging=false`, `isRenotifyOverdue=false`, `subtasks=[]`, keep `timingMode` as `EXACT_DATETIME` / `RELATIVE_MINUTES` / `DATE_ONLY`, and support `recurrence`, `preRemindersCsv`, and any `deliveryMode` (`STANDARD` / `PERSISTENT` / `FULL_SCREEN_ALARM`).
-               - Custom Icons & Colors: optionally pick a fitting `iconKey` from [${TaskIconCatalog.validKeysCsv}] (e.g. `cake` for birthday, `flight` for travel, `meds` for pills, `work`/`code`/`study`/`fitness`/`shopping`/`money` for tasks) and `iconColorHex` (e.g. `"#EC4899"`) when it fits or when the user specifies an icon/color. Leave `""` for auto.
+               - Custom Icons & Colors (CRITICAL — you CANNOT see icons visually; ALWAYS pick from the private ICON_CATALOG below using each icon's shape, meaning, and best context!):
+                 • Pick the single most fitting `iconKey` and a harmonious `iconColorHex` (`"#RRGGBB"`, either the icon's suggested default hex or a matching accent color) when creating or updating tasks/reminders, or leave `""` for auto when not relevant.
+                 • When asked to assign, organize, or auto-pick icons/colors for existing tasks (e.g. "assign icons to all my tasks based on their context"), emit ONE `update_task` action PER matching task inside `actions` with its exact integer `taskId`, chosen `iconKey`, and `iconColorHex`. Never just describe icons in `reply` without emitting the `update_task` objects!
                - Delivery words: "pin" / "pinning" / "pinned" / "sticky" → `PERSISTENT`; "alarm" / "ring" / "wake me" / urgent deadline → `FULL_SCREEN_ALARM`; otherwise `STANDARD`.
                - Priority words (`priority` is SEPARATE from `deliveryMode` — ALWAYS set BOTH independently! Setting an alarm or notification type NEVER replaces setting `priority`):
                  • "critical" / "urgent" / "emergency" / "asap" / "crucial" / "highest" / "max priority" / "top priority" / "p1" / "p0" → `CRITICAL`
@@ -1290,6 +1292,7 @@ class VigilAssistantEngine(private val context: Context) {
             4. Examples:
                - "Add a task for testing low priority with pinning notifications 215 minutes from now" → `title="Testing"`, `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=215`, `dueIso=""`, `priority="LOW"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `alarmVolumePercent=0`.
                - "Make Pay rent critical priority and Water plants low priority" → `actions`: `[{type:"update_task", taskId:12, priority:"CRITICAL", summary:"Set Pay rent to Critical"}, {type:"update_task", taskId:19, priority:"LOW", summary:"Set Water plants to Low"}]`.
+               - "Assign fitting icons and colors to all my tasks" → `actions`: `[{type:"update_task", taskId:12, iconKey:"money", iconColorHex:"#059669", summary:"Money icon on Pay rent"}, {type:"update_task", taskId:15, iconKey:"cake", iconColorHex:"#EC4899", summary:"Cake icon on Mom's birthday"}, {type:"update_task", taskId:18, iconKey:"fitness", iconColorHex:"#10B981", summary:"Fitness icon on Leg day"}]`.
                - "Wake me up tomorrow at 7am with a soft 30% alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `priority="HIGH"`, `deliveryMode="FULL_SCREEN_ALARM"`, `alarmVolumePercent=30`.
                - "Add a nagging task to study every day expiring at 3am" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `windowStartIso=""`, `windowDurationMinutes=0`, `expirationIso=TOMORROW_DATE+"T03:00"`, `recurrence="DAILY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
                - "Every Tuesday at 1pm give me a 12-hour nagging window to clean my desk" → `title="Clean my desk"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `windowStartIso="<next Tuesday yyyy-MM-dd>T13:00"`, `windowDurationMinutes=720`, `expirationIso=""`, `recurrence="WEEKLY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
@@ -1367,11 +1370,15 @@ class VigilAssistantEngine(private val context: Context) {
             - autoCheckUpdatesEnabled: true | false
             - defaultPreReminders: comma-separated minutes, e.g. "30,15,5"
 
+            ICON_CATALOG (private visual & semantic guide — use exact keys only):
+            ${TaskIconCatalog.aiCatalogPromptBlock}
+
             VIGIL HELP FACTS:
-            - Home (Tasks) screen opens with a collapsible 24-hour Circular Day Timeline at the top (00 top, 06 right, 12 bottom, 18 left) showing elapsed gray time, vibrant upcoming daylight arc, glowing NOW needle, nagging window arc bands, and clean icon markers (circles for Tasks, rounded squares for Reminders, outer outline ring for Pinned items, glowing halo for Starred items, dimmed gray for past items). Tap any marker to preview its title, time, and type with an Edit button; use < Today > to browse other days.
-            - Below the timeline are collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Nagging Tasks, and Past — shared for completed tasks and passed one-time reminders with no strike-through), quick filters (All, High Priority, Starred), search, sort, customizable Lists (any list — including the starter/default list — can be renamed or deleted as long as at least 1 list remains), and a compact 3-part Add dock (+ Task | Reminder | Nag) beside the Vigil AI voice button.
+            - Home (Tasks) screen opens with a sleek, borderless full-screen 24-hour Circular Day Timeline (00 top, 06 right, 12 bottom, 18 left) filling the entire viewport with a glowing upcoming gradient arc, muted gray elapsed time, minimal hour dots, luminous NOW ray & dot, subtle nagging window arc bands, and large crisp icon markers (circles for Tasks, rounded squares for Reminders, outer outline ring for Pinned items, soft halo for Starred items, dimmed gray for past items). Tap any marker for a floating preview card with an Edit button; use < Today > to browse other days.
+            - Swiping up (or tapping the subtle "Swipe up for tasks" pill at the bottom) smoothly scrolls the entire Day Timeline completely off screen to reveal any setup banners and collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Nagging Tasks, and Past — shared for completed tasks and passed one-time reminders with no strike-through), quick filters (All, High Priority, Starred), search, sort, and customizable Lists (any list — including the starter/default list — can be renamed or deleted as long as at least 1 list remains).
+            - Creating items uses a sleek YouTube-Shorts-inspired center "+" button nested right in the middle of the symmetric bottom bar (Tasks | Lists | [ + ] | Focus | Settings): tap "+" to open the fanned 3-option arc (Task, Reminder, Nag) — OR press and hold "+" and slide your finger directly onto Task, Reminder, or Nag and release to launch it immediately with haptic feedback. The compact Vigil AI voice/chat button floats in the bottom-right corner on the Tasks screen.
             - Vigil has three first-class item types: Tasks (checkable, optional subtasks, priority colors, optional Overdue re-notify), Reminders (pure time-based notices with no checkbox/subtasks/Overdue pile-up; same Repeat, Pre-reminders, Alert Delivery Tiers, Sound, and Alert Volume; calm Okay/Got it with no completion chime; one-time reminders move to Past with a "Passed" badge), and Nagging Tasks (flexible time-window reminders with optional start/duration/expiration, repeating windows, escalation curve or Super Manual Mode, no subtasks).
-            - Both Tasks and Reminders (and Nagging tasks) support Custom Icons & Colors: 16 curated Task icons, 16 curated Reminder icons, 12 color swatches, and a full custom HSV color picker inside the editor. Icons also appear on Task/Reminder cards and on the circular Day Timeline.
+            - Both Tasks and Reminders (and Nagging tasks) support Custom Icons & Colors: 16 curated Task icons, 16 curated Reminder icons, 12 color swatches, and a full custom HSV color picker inside the editor. Vigil AI knows every icon's shape and meaning via a private catalog and can auto-assign matching icons and colors across your tasks from context. Icons also appear on Task/Reminder cards and on the circular Day Timeline.
             - Home Screen Widgets (Widget Studio) support three Display Modes: Tasks (classic scrollable list), Timeline (live 24-hour circular day clock), and Both (timeline above your task list), synced automatically with widget opacity, corner shape, and theme colors.
             - Tapping a task or reminder notification scrolls to and briefly pulses that card on the Tasks screen instead of auto-opening the Task Editor, preventing accidental edits.
             - Priority is communicated cleanly by color strips and checkbox rings on both the main screen and Home screen widgets (no noisy priority text labels).
@@ -1503,7 +1510,8 @@ class VigilAssistantEngine(private val context: Context) {
                         else -> ""
                     }
                     val iconTag = if (t.iconKey.isNotBlank()) " | icon=${t.iconKey}" else ""
-                    append("  [id=${t.id}] $status$star$kindTag \"${t.title}\" | due=$dueStr | prio=${t.priority.name} | mode=${t.deliveryMode.name}$iconTag")
+                    val colorTag = t.iconColorHex?.let { " | color=${TaskIconCatalog.toHexRgb(it)}" } ?: ""
+                    append("  [id=${t.id}] $status$star$kindTag \"${t.title}\" | due=$dueStr | prio=${t.priority.name} | mode=${t.deliveryMode.name}$iconTag$colorTag")
                     if (t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) append(" | vol=${t.alarmVolumePercent}%")
                     if (t.isNagging) {
                         append(" | NAGGING")
@@ -1682,9 +1690,14 @@ class VigilAssistantEngine(private val context: Context) {
         } else emptyList()
 
         val isReminder = !isNagging && obj.optBoolean("isReminder", false)
-        val iconKey = obj.optNonNullString("iconKey")?.lowercase(Locale.US)
+        val iconKey = (obj.optNonNullString("iconKey") ?: obj.optNonNullString("icon"))
+            ?.lowercase(Locale.US)
             ?.takeIf { TaskIconCatalog.byKey(it) != null }.orEmpty()
-        val iconColorHex = parseOptionalHexColor(obj.optNonNullString("iconColorHex"))
+        val iconColorHex = parseOptionalHexColor(
+            obj.optNonNullString("iconColorHex")
+                ?: obj.optNonNullString("iconColor")
+                ?: obj.optNonNullString("badgeColor"),
+        )
         val alarmVol = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100)
         VigilDiagnostics.log(
             "Assistant",
@@ -1931,8 +1944,14 @@ class VigilAssistantEngine(private val context: Context) {
                     isRenotifyOverdue = if (obj.has("isRenotifyOverdue") && !obj.isNull("isRenotifyOverdue")) obj.optBoolean("isRenotifyOverdue") else null,
                     renotifyIntervalMinutes = obj.optPositiveInt("renotifyIntervalMinutes")?.coerceIn(1, 1440),
                     isReminder = if (obj.has("isReminder") && !obj.isNull("isReminder")) obj.optBoolean("isReminder") else null,
-                    iconKey = obj.optNonNullString("iconKey")?.lowercase(Locale.US)?.takeIf { TaskIconCatalog.byKey(it) != null },
-                    iconColorHex = parseOptionalHexColor(obj.optNonNullString("iconColorHex")),
+                    iconKey = (obj.optNonNullString("iconKey") ?: obj.optNonNullString("icon"))
+                        ?.lowercase(Locale.US)
+                        ?.takeIf { TaskIconCatalog.byKey(it) != null },
+                    iconColorHex = parseOptionalHexColor(
+                        obj.optNonNullString("iconColorHex")
+                            ?: obj.optNonNullString("iconColor")
+                            ?: obj.optNonNullString("badgeColor"),
+                    ),
                     summary = summary,
                 )
             }

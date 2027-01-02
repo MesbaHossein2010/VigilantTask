@@ -89,6 +89,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -110,11 +111,15 @@ import com.example.data.local.ThemeMode
 import com.example.ui.AppTab
 import com.example.ui.SnackbarMessage
 import com.example.ui.VigilViewModel
+import com.example.ui.components.AddOption
+import com.example.ui.components.CenterAddBottomBar
+import com.example.ui.components.CenterAddOverlay
 import com.example.ui.components.NaggingTaskEditorContent
 import com.example.ui.components.QuickVoiceOverlayBar
 import com.example.ui.components.TaskEditorContent
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.components.VigilAssistantSheet
+import com.example.ui.components.hitTestAddOption
 import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.ListsScreen
 import com.example.ui.screens.SettingsScreen
@@ -780,211 +785,141 @@ private fun VigilRootApp(
                 }
             }
         } else {
-            // Compact Phone Layout: Bottom NavigationBar + Extended FAB + Modal Bottom Sheet Editor
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        windowInsets = WindowInsets.navigationBars,
-                    ) {
-                        AppTab.entries.forEach { tab ->
-                            val selected = selectedTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.selectTab(tab) },
-                                icon = { Icon(tabIcon(tab, selected), contentDescription = tab.label) },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("nav_bar_${tab.name.lowercase()}"),
+            // Compact Phone Layout: Symmetric 4-tab Bottom Bar with Center '+' (tap or hold-slide), corner AI FAB, and Radial Overlay
+            val localDensity = LocalDensity.current
+            var addMenuOpen by remember { mutableStateOf(false) }
+            var addMenuSlideMode by remember { mutableStateOf(false) }
+            var hoveredAddOption by remember { mutableStateOf<AddOption?>(null) }
+
+            val launchAddOption: (AddOption) -> Unit = { option ->
+                addMenuOpen = false
+                addMenuSlideMode = false
+                hoveredAddOption = null
+                when (option) {
+                    AddOption.TASK -> viewModel.openNewTaskEditor(TaskPriority.MEDIUM)
+                    AddOption.REMINDER -> viewModel.openNewReminderEditor()
+                    AddOption.NAG -> viewModel.openNewNaggingTaskEditor(TaskPriority.MEDIUM)
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        CenterAddBottomBar(
+                            selectedTab = selectedTab,
+                            isMenuOpen = addMenuOpen,
+                            onSelectTab = { tab ->
+                                addMenuOpen = false
+                                addMenuSlideMode = false
+                                hoveredAddOption = null
+                                viewModel.selectTab(tab)
+                            },
+                            tabIconProvider = ::tabIcon,
+                            onToggleMenu = {
+                                addMenuSlideMode = false
+                                hoveredAddOption = null
+                                addMenuOpen = !addMenuOpen
+                            },
+                            onSlideStart = {
+                                addMenuOpen = true
+                                addMenuSlideMode = true
+                                hoveredAddOption = null
+                            },
+                            onSlideDrag = { dragFromCenterPx ->
+                                val next = hitTestAddOption(dragFromCenterPx, localDensity.density)
+                                if (next != hoveredAddOption) {
+                                    if (next != null) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    hoveredAddOption = next
+                                }
+                            },
+                            onSlideRelease = {
+                                val chosen = hoveredAddOption
+                                if (chosen != null) {
+                                    launchAddOption(chosen)
+                                } else {
+                                    addMenuOpen = false
+                                    addMenuSlideMode = false
+                                    hoveredAddOption = null
+                                }
+                            },
+                            onSlideCancel = {
+                                addMenuOpen = false
+                                addMenuSlideMode = false
+                                hoveredAddOption = null
+                            },
+                        )
+                    },
+                    floatingActionButtonPosition = FabPosition.End,
+                    floatingActionButton = {
+                        if (selectedTab == AppTab.TASKS && !aiButtonDismissed && !addMenuOpen) {
+                            VigilAiFab(
+                                isRecording = isQuickRecording,
+                                onTap = triggerQuickVoice,
+                                onLongPress = openFullAssistantChat,
+                                modifier = Modifier.testTag("fab_assistant"),
                             )
                         }
-                    }
-                },
-                floatingActionButtonPosition = FabPosition.Center,
-                floatingActionButton = {
-                    if (selectedTab == AppTab.TASKS) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    },
+                ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        mainContent(Modifier.fillMaxSize())
+                        QuickVoiceOverlayBar(
+                            isRecording = isQuickRecording,
+                            recordingSeconds = quickRecordingSeconds,
+                            waveLevels = quickWaveLevels,
+                            quickState = quickVoiceState,
+                            pendingConfirmation = quickPendingConfirm,
+                            onCancelRecording = {
+                                isQuickRecording = false
+                                quickRecorder.stopAndDelete()
+                            },
+                            onFinishRecording = {
+                                isQuickRecording = false
+                                val file = quickRecorder.stopAndGetFile()
+                                if (file != null) assistantViewModel.runQuickVoiceCommand(file)
+                                else assistantViewModel.showQuickVoiceError("Recording was too short.")
+                            },
+                            onDismiss = assistantViewModel::dismissQuickVoice,
+                            onOpenChat = { showAssistantSheet = true },
+                            onConfirmPending = { id ->
+                                assistantViewModel.confirmPendingAction(id)
+                                assistantViewModel.dismissQuickVoice()
+                            },
+                            onSkipPending = { id ->
+                                assistantViewModel.dismissPendingAction(id)
+                                assistantViewModel.dismissQuickVoice()
+                            },
+                            onAnswerClarification = { msgId, option ->
+                                assistantViewModel.answerClarification(msgId, option)
+                                showAssistantSheet = true
+                            },
+                            onSkipClarification = { msgId ->
+                                assistantViewModel.skipClarification(msgId)
+                                showAssistantSheet = true
+                            },
+                            onRetry = assistantViewModel::retryQuickVoice,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp),
-                        ) {
-                            if (!aiButtonDismissed) {
-                                VigilAiFab(
-                                    isRecording = isQuickRecording,
-                                    onTap = triggerQuickVoice,
-                                    onLongPress = openFullAssistantChat,
-                                    modifier = Modifier.testTag("fab_assistant"),
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.secondary,
-                                shadowElevation = 6.dp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .clickable(
-                                                role = Role.Button,
-                                                onClickLabel = "New task",
-                                                onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
-                                            )
-                                            .padding(horizontal = 6.dp)
-                                            .testTag("fab_add_task"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text(
-                                            text = "Task",
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSecondary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.dp)
-                                            .fillMaxHeight()
-                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)),
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                                        modifier = Modifier
-                                            .weight(1.18f)
-                                            .fillMaxHeight()
-                                            .background(MaterialTheme.colorScheme.tertiary)
-                                            .clickable(
-                                                role = Role.Button,
-                                                onClickLabel = "New reminder",
-                                                onClick = { viewModel.openNewReminderEditor() },
-                                            )
-                                            .padding(horizontal = 6.dp)
-                                            .semantics { contentDescription = "New reminder" }
-                                            .testTag("fab_add_reminder"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Notifications,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onTertiary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = "Reminder",
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onTertiary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.dp)
-                                            .fillMaxHeight()
-                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)),
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                                        modifier = Modifier
-                                            .weight(0.92f)
-                                            .fillMaxHeight()
-                                            .background(VigilThemeTokens.colors.critical)
-                                            .clickable(
-                                                role = Role.Button,
-                                                onClickLabel = "New nagging task",
-                                                onClick = { viewModel.openNewNaggingTaskEditor(TaskPriority.MEDIUM) },
-                                            )
-                                            .padding(horizontal = 6.dp)
-                                            .semantics { contentDescription = "New nagging task" }
-                                            .testTag("fab_add_nagging_task"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.NotificationsActive,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = "Nag",
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                                .align(Alignment.BottomCenter)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 76.dp),
+                        )
                     }
-                },
-            ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    mainContent(Modifier.fillMaxSize())
-                    QuickVoiceOverlayBar(
-                        isRecording = isQuickRecording,
-                        recordingSeconds = quickRecordingSeconds,
-                        waveLevels = quickWaveLevels,
-                        quickState = quickVoiceState,
-                        pendingConfirmation = quickPendingConfirm,
-                        onCancelRecording = {
-                            isQuickRecording = false
-                            quickRecorder.stopAndDelete()
-                        },
-                        onFinishRecording = {
-                            isQuickRecording = false
-                            val file = quickRecorder.stopAndGetFile()
-                            if (file != null) assistantViewModel.runQuickVoiceCommand(file)
-                            else assistantViewModel.showQuickVoiceError("Recording was too short.")
-                        },
-                        onDismiss = assistantViewModel::dismissQuickVoice,
-                        onOpenChat = { showAssistantSheet = true },
-                        onConfirmPending = { id ->
-                            assistantViewModel.confirmPendingAction(id)
-                            assistantViewModel.dismissQuickVoice()
-                        },
-                        onSkipPending = { id ->
-                            assistantViewModel.dismissPendingAction(id)
-                            assistantViewModel.dismissQuickVoice()
-                        },
-                        onAnswerClarification = { msgId, option ->
-                            assistantViewModel.answerClarification(msgId, option)
-                            showAssistantSheet = true
-                        },
-                        onSkipClarification = { msgId ->
-                            assistantViewModel.skipClarification(msgId)
-                            showAssistantSheet = true
-                        },
-                        onRetry = assistantViewModel::retryQuickVoice,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
-                    )
                 }
+
+                CenterAddOverlay(
+                    isOpen = addMenuOpen,
+                    isSlideMode = addMenuSlideMode,
+                    hoveredOption = hoveredAddOption,
+                    onSelect = launchAddOption,
+                    onDismiss = {
+                        addMenuOpen = false
+                        addMenuSlideMode = false
+                        hoveredAddOption = null
+                    },
+                )
             }
         }
 

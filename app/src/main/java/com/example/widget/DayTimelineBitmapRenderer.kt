@@ -79,8 +79,8 @@ object DayTimelineBitmapRenderer {
             canvas.drawArc(rect, nowAngle, remainingSweep, false, upPaint)
         }
 
-        // Nagging task translucent curved window bands inside the ring
-        val nagR = ringR - sizePx * 0.056f
+        // Nagging task translucent curved window bands comfortably spaced inside the main ring
+        val nagR = ringR - sizePx * 0.092f
         val nagRect = RectF(cx - nagR, cy - nagR, cx + nagR, cy + nagR)
         val nagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -138,8 +138,8 @@ object DayTimelineBitmapRenderer {
             strokeCap = Paint.Cap.ROUND
         }
         canvas.drawLine(
-            cx + (ringR - sizePx * 0.095f) * cosNow,
-            cy + (ringR - sizePx * 0.095f) * sinNow,
+            cx + (nagR - sizePx * 0.03f) * cosNow,
+            cy + (nagR - sizePx * 0.03f) * sinNow,
             cx + (ringR + sizePx * 0.032f) * cosNow,
             cy + (ringR + sizePx * 0.032f) * sinNow,
             needlePaint,
