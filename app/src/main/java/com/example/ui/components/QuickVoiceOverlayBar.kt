@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -83,6 +86,8 @@ fun QuickVoiceOverlayBar(
     onAnswerClarification: (String, ClarificationOption) -> Unit = { _, _ -> },
     onSkipClarification: (String) -> Unit = {},
     onRetry: () -> Unit = {},
+    canUndo: Boolean = false,
+    onUndo: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val visible = isRecording || quickState !is QuickVoiceState.Idle
@@ -499,15 +504,38 @@ fun QuickVoiceOverlayBar(
                             }
                         } else {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (canUndo) {
+                                    FilledTonalButton(
+                                        onClick = onUndo,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("quick_voice_undo_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Undo")
+                                    }
+                                }
                                 TextButton(
                                     onClick = {
                                         onDismiss()
                                         onOpenChat()
                                     },
-                                    modifier = Modifier.testTag("quick_voice_open_chat_button"),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("quick_voice_open_chat_button"),
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Chat,

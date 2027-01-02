@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import com.example.R
 
 enum class TaskPriority(val level: Int, val label: String) {
@@ -311,6 +312,7 @@ enum class SmartList(val label: String) {
     COMPLETED("Past");
 }
 
+@Immutable
 data class SoundOption(
     val key: String,
     val label: String,
@@ -345,8 +347,21 @@ object VigilSoundCatalog {
         SoundOption("system_notif", "Device Notification", "System", isSystemNotification = true),
     )
 
+    private val soundByKey: Map<String, SoundOption> = bundledSounds.associateBy { it.key }
+
     fun byKey(key: String?): SoundOption =
-        bundledSounds.firstOrNull { it.key == key } ?: bundledSounds.first()
+        if (key == null) bundledSounds.first() else soundByKey[key] ?: bundledSounds.first()
+
+    fun resolveKeyFlexible(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().lowercase().replace("-", "_").replace(" ", "_")
+        soundByKey[cleaned]?.let { return it.key }
+        bundledSounds.firstOrNull {
+            it.label.lowercase().replace(" ", "_") == cleaned ||
+                it.label.lowercase() == raw.trim().lowercase()
+        }?.let { return it.key }
+        return null
+    }
 
     fun resolveTaskSoundUri(context: Context, soundKey: String, customUri: String?): Uri {
         if (!customUri.isNullOrBlank()) {
@@ -374,8 +389,10 @@ object VigilCompletionSounds {
         SoundOption("done_zen", "Zen Bowl", "Calm singing-bowl shimmer · mindful finish", R.raw.sfx_done_zen),
     )
 
+    private val optionByKey: Map<String, SoundOption> = options.associateBy { it.key }
+
     fun byKey(key: String?): SoundOption =
-        options.firstOrNull { it.key == key } ?: options.first()
+        if (key == null) options.first() else optionByKey[key] ?: options.first()
 }
 
 enum class UpdateChannel(val label: String, val description: String) {
@@ -388,6 +405,7 @@ enum class UpdateChannel(val label: String, val description: String) {
     }
 }
 
+@Immutable
 data class AlarmSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appPalette: AppPalette = AppPalette.CLASSIC,

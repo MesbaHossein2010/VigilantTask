@@ -149,13 +149,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             LaunchedEffect(settings.themeMode, settings.dynamicColor, settings.appPalette) {
-                com.example.widget.WidgetConfigStore.saveAppThemeSnapshot(
+                val changed = com.example.widget.WidgetConfigStore.saveAppThemeSnapshotIfChanged(
                     this@MainActivity,
                     settings.themeMode.name,
                     settings.dynamicColor,
                     settings.appPalette.name,
                 )
-                com.example.widget.WidgetUpdater.updateAllWidgets(this@MainActivity)
+                if (changed) {
+                    com.example.widget.WidgetUpdater.updateAllWidgets(this@MainActivity)
+                }
             }
             LaunchedEffect(settings.autoCheckUpdatesEnabled) {
                 if (settings.autoCheckUpdatesEnabled) {
@@ -292,24 +294,9 @@ private fun VigilRootApp(
     openAssistantTrigger: Boolean = false,
     onAssistantTriggerConsumed: () -> Unit = {},
 ) {
-    val lists by viewModel.lists.collectAsStateWithLifecycle()
-    val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val focusSession by viewModel.focusSession.collectAsStateWithLifecycle()
-    val focusStats by viewModel.focusStats.collectAsStateWithLifecycle()
-    val focusPresets by viewModel.focusPresets.collectAsStateWithLifecycle()
-    val focusHistory by viewModel.focusHistory.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
-    val selectedSmartList by viewModel.selectedSmartList.collectAsStateWithLifecycle()
     val selectedCustomListId by viewModel.selectedCustomListId.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val editingTaskId by viewModel.editingTaskId.collectAsStateWithLifecycle()
-    val newTaskDefaultPriority by viewModel.newTaskDefaultPriority.collectAsStateWithLifecycle()
-    val newTaskIsNagging by viewModel.newTaskIsNagging.collectAsStateWithLifecycle()
-    val newTaskIsReminder by viewModel.newTaskIsReminder.collectAsStateWithLifecycle()
-    val highlightedTaskId by viewModel.highlightedTaskId.collectAsStateWithLifecycle()
-    val rescheduleTarget by viewModel.rescheduleTarget.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showAssistantSheet by remember { mutableStateOf(false) }
@@ -318,8 +305,6 @@ private fun VigilRootApp(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val quickRecorder = remember(context) { VoiceRecorderHelper(context) }
-    val quickVoiceState by assistantViewModel.quickVoiceState.collectAsStateWithLifecycle()
-    val pendingConfirmations by assistantViewModel.pendingConfirmations.collectAsStateWithLifecycle()
     val hasApiKey by assistantViewModel.hasApiKey.collectAsStateWithLifecycle()
     val aiButtonDismissed by assistantViewModel.aiButtonDismissed.collectAsStateWithLifecycle()
     var isQuickRecording by remember { mutableStateOf(false) }
@@ -405,26 +390,11 @@ private fun VigilRootApp(
         }
     }
 
-    LaunchedEffect(quickVoiceState) {
-        val state = quickVoiceState
-        if (state is QuickVoiceState.Done && state.pendingConfirmationId == null) {
-            delay(6_000L)
-            if (assistantViewModel.quickVoiceState.value === state) {
-                assistantViewModel.dismissQuickVoice()
-            }
-        }
-    }
-
     LaunchedEffect(openAssistantTrigger) {
         if (openAssistantTrigger) {
             showAssistantSheet = true
             onAssistantTriggerConsumed()
         }
-    }
-
-    val quickPendingConfirm = remember(quickVoiceState, pendingConfirmations) {
-        val id = (quickVoiceState as? QuickVoiceState.Done)?.pendingConfirmationId
-        if (id != null) pendingConfirmations.firstOrNull { it.id == id } else null
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -467,81 +437,35 @@ private fun VigilRootApp(
         }
     }
 
-    val editingExisting = remember(editingTaskId, allTasks) {
-        editingTaskId?.takeIf { it > 0L }?.let { id -> allTasks.firstOrNull { it.task.id == id } }
-    }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val isExpanded = maxWidth >= 840.dp
         val isMedium = maxWidth >= 600.dp
 
         val mainContent: @Composable (Modifier) -> Unit = { mod ->
             when (selectedTab) {
-                AppTab.TASKS -> TasksScreen(
-                    allTasks = allTasks,
-                    lists = lists,
-                    selectedSmartList = selectedSmartList,
-                    selectedCustomListId = selectedCustomListId,
-                    selectedTaskId = editingTaskId?.takeIf { it > 0L },
-                    highlightedTaskId = highlightedTaskId,
-                    searchQuery = searchQuery,
-                    sortOption = sortOption,
-                    onSelectSmartList = viewModel::selectSmartList,
-                    onClearCustomList = viewModel::clearCustomListFilter,
-                    onSearchChange = viewModel::updateSearch,
-                    onSortChange = viewModel::updateSort,
-                    onTaskClick = viewModel::openTaskEditor,
-                    onToggleComplete = viewModel::toggleTaskCompleted,
-                    onToggleStar = viewModel::toggleStar,
-                    onQuickReschedule = viewModel::openRescheduleDialog,
-                    onAddTask = viewModel::openNewTaskEditor,
-                    onClearCompleted = viewModel::clearCompleted,
+                AppTab.TASKS -> TasksTabHost(
+                    viewModel = viewModel,
                     onOpenAlarmSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                     onOpenOemLockScreenGuide = {
                         pendingOemGuideToken++
                         viewModel.selectTab(AppTab.SETTINGS)
                     },
                     onRequestNotificationPermission = requestNotifPerm,
-                    settings = settings,
                     modifier = mod,
                 )
-                AppTab.LISTS -> ListsScreen(
-                    lists = lists,
-                    allTasks = allTasks,
-                    onOpenList = viewModel::openCustomList,
-                    onSaveList = viewModel::saveList,
-                    onDeleteList = viewModel::deleteList,
+                AppTab.LISTS -> ListsTabHost(
+                    viewModel = viewModel,
                     modifier = mod,
                 )
-                AppTab.FOCUS -> FocusScreen(
-                    focusSession = focusSession,
-                    focusStats = focusStats,
-                    focusPresets = focusPresets,
-                    focusHistory = focusHistory,
-                    onStartFocus = { config ->
-                        requestNotifPerm()
-                        viewModel.startFocusSession(config)
-                    },
-                    onSaveBlockedPackages = viewModel::saveBlockedPackages,
-                    onResumeActiveSession = viewModel::resumeFocusSession,
-                    onSavePreset = viewModel::saveFocusPreset,
-                    onDeletePreset = viewModel::deleteFocusPreset,
-                    modifier = mod,
-                )
-                AppTab.SETTINGS -> SettingsScreen(
-                    settings = settings,
-                    existingTasks = allTasks,
-                    onUpdateSettings = viewModel::updateSettings,
-                    onTestAlarm = { viewModel.triggerTestAlarm() },
-                    onTestPersistent = {
-                        requestNotifPerm()
-                        viewModel.triggerTestPersistentNotification()
-                    },
-                    onExportJson = viewModel::exportBackup,
-                    onImportJson = viewModel::importBackup,
-                    onImportGoogleTasks = viewModel::importGoogleTasks,
+                AppTab.FOCUS -> FocusTabHost(
+                    viewModel = viewModel,
                     onRequestNotificationPermission = requestNotifPerm,
-                    openOemGuideToken = pendingOemGuideToken,
+                    modifier = mod,
+                )
+                AppTab.SETTINGS -> SettingsTabHost(
+                    viewModel = viewModel,
+                    pendingOemGuideToken = pendingOemGuideToken,
+                    onRequestNotificationPermission = requestNotifPerm,
                     modifier = mod,
                 )
             }
@@ -665,12 +589,11 @@ private fun VigilRootApp(
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     mainContent(Modifier.fillMaxSize())
-                    QuickVoiceOverlayBar(
-                        isRecording = isQuickRecording,
-                        recordingSeconds = quickRecordingSeconds,
-                        waveLevels = quickWaveLevels,
-                        quickState = quickVoiceState,
-                        pendingConfirmation = quickPendingConfirm,
+                    QuickVoiceOverlayHost(
+                        assistantViewModel = assistantViewModel,
+                        isQuickRecording = isQuickRecording,
+                        quickRecordingSeconds = quickRecordingSeconds,
+                        quickWaveLevels = quickWaveLevels,
                         onCancelRecording = {
                             isQuickRecording = false
                             quickRecorder.stopAndDelete()
@@ -681,25 +604,7 @@ private fun VigilRootApp(
                             if (file != null) assistantViewModel.runQuickVoiceCommand(file)
                             else assistantViewModel.showQuickVoiceError("Recording was too short.")
                         },
-                        onDismiss = assistantViewModel::dismissQuickVoice,
                         onOpenChat = { showAssistantSheet = true },
-                        onConfirmPending = { id ->
-                            assistantViewModel.confirmPendingAction(id)
-                            assistantViewModel.dismissQuickVoice()
-                        },
-                        onSkipPending = { id ->
-                            assistantViewModel.dismissPendingAction(id)
-                            assistantViewModel.dismissQuickVoice()
-                        },
-                        onAnswerClarification = { msgId, option ->
-                            assistantViewModel.answerClarification(msgId, option)
-                            showAssistantSheet = true
-                        },
-                        onSkipClarification = { msgId ->
-                            assistantViewModel.skipClarification(msgId)
-                            showAssistantSheet = true
-                        },
-                        onRetry = assistantViewModel::retryQuickVoice,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -719,33 +624,10 @@ private fun VigilRootApp(
                             .fillMaxHeight(),
                     ) {
                         if (editingTaskId != null) {
-                            val editingIsNagging = if (editingExisting != null) editingExisting.task.isNagging else newTaskIsNagging
-                            if (editingIsNagging) {
-                                NaggingTaskEditorContent(
-                                    existing = editingExisting,
-                                    lists = lists,
-                                    settings = settings,
-                                    defaultPriority = newTaskDefaultPriority,
-                                    onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = false) },
-                                    onDelete = viewModel::deleteTask,
-                                    onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
-                                    onClose = viewModel::closeTaskEditor,
-                                )
-                            } else {
-                                val editingIsReminder = if (editingExisting != null) editingExisting.task.isReminder else newTaskIsReminder
-                                TaskEditorContent(
-                                    existing = editingExisting,
-                                    lists = lists,
-                                    settings = settings,
-                                    defaultPriority = newTaskDefaultPriority,
-                                    forceReminder = editingIsReminder,
-                                    onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = false) },
-                                    onDelete = viewModel::deleteTask,
-                                    onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
-                                    onClose = viewModel::closeTaskEditor,
-                                    onSwitchToNagging = viewModel::switchNewTaskEditorToNagging,
-                                )
-                            }
+                            TaskEditorHost(
+                                viewModel = viewModel,
+                                closeAfterSave = false,
+                            )
                         } else {
                             Column(
                                 modifier = Modifier
@@ -868,12 +750,11 @@ private fun VigilRootApp(
                 ) { innerPadding ->
                     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                         mainContent(Modifier.fillMaxSize())
-                        QuickVoiceOverlayBar(
-                            isRecording = isQuickRecording,
-                            recordingSeconds = quickRecordingSeconds,
-                            waveLevels = quickWaveLevels,
-                            quickState = quickVoiceState,
-                            pendingConfirmation = quickPendingConfirm,
+                        QuickVoiceOverlayHost(
+                            assistantViewModel = assistantViewModel,
+                            isQuickRecording = isQuickRecording,
+                            quickRecordingSeconds = quickRecordingSeconds,
+                            quickWaveLevels = quickWaveLevels,
                             onCancelRecording = {
                                 isQuickRecording = false
                                 quickRecorder.stopAndDelete()
@@ -884,25 +765,7 @@ private fun VigilRootApp(
                                 if (file != null) assistantViewModel.runQuickVoiceCommand(file)
                                 else assistantViewModel.showQuickVoiceError("Recording was too short.")
                             },
-                            onDismiss = assistantViewModel::dismissQuickVoice,
                             onOpenChat = { showAssistantSheet = true },
-                            onConfirmPending = { id ->
-                                assistantViewModel.confirmPendingAction(id)
-                                assistantViewModel.dismissQuickVoice()
-                            },
-                            onSkipPending = { id ->
-                                assistantViewModel.dismissPendingAction(id)
-                                assistantViewModel.dismissQuickVoice()
-                            },
-                            onAnswerClarification = { msgId, option ->
-                                assistantViewModel.answerClarification(msgId, option)
-                                showAssistantSheet = true
-                            },
-                            onSkipClarification = { msgId ->
-                                assistantViewModel.skipClarification(msgId)
-                                showAssistantSheet = true
-                            },
-                            onRetry = assistantViewModel::retryQuickVoice,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(start = 16.dp, end = 16.dp, bottom = 76.dp),
@@ -927,43 +790,195 @@ private fun VigilRootApp(
         // Modal Bottom Sheet editor for Phone & Medium screens (Expanded uses side pane)
         if (!isExpanded && editingTaskId != null) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            val editingIsNagging = if (editingExisting != null) editingExisting.task.isNagging else newTaskIsNagging
             ModalBottomSheet(
                 onDismissRequest = viewModel::closeTaskEditor,
                 sheetState = sheetState,
                 containerColor = MaterialTheme.colorScheme.surface,
             ) {
-                if (editingIsNagging) {
-                    NaggingTaskEditorContent(
-                        existing = editingExisting,
-                        lists = lists,
-                        settings = settings,
-                        defaultPriority = newTaskDefaultPriority,
-                        onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = true) },
-                        onDelete = viewModel::deleteTask,
-                        onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
-                        onClose = viewModel::closeTaskEditor,
-                    )
-                } else {
-                    val editingIsReminder = if (editingExisting != null) editingExisting.task.isReminder else newTaskIsReminder
-                    TaskEditorContent(
-                        existing = editingExisting,
-                        lists = lists,
-                        settings = settings,
-                        defaultPriority = newTaskDefaultPriority,
-                        forceReminder = editingIsReminder,
-                        onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = true) },
-                        onDelete = viewModel::deleteTask,
-                        onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
-                        onClose = viewModel::closeTaskEditor,
-                        onSwitchToNagging = viewModel::switchNewTaskEditorToNagging,
-                    )
-                }
+                TaskEditorHost(
+                    viewModel = viewModel,
+                    closeAfterSave = true,
+                )
             }
         }
     }
 
     // Quick "How many minutes from now?" Reschedule / Snooze dialog
+    RescheduleDialogHost(viewModel = viewModel)
+
+    if (showAssistantSheet) {
+        VigilAssistantSheet(
+            viewModel = assistantViewModel,
+            onDismiss = { showAssistantSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun TasksTabHost(
+    viewModel: VigilViewModel,
+    onOpenAlarmSettings: () -> Unit,
+    onOpenOemLockScreenGuide: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
+    val lists by viewModel.lists.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val selectedSmartList by viewModel.selectedSmartList.collectAsStateWithLifecycle()
+    val selectedCustomListId by viewModel.selectedCustomListId.collectAsStateWithLifecycle()
+    val editingTaskId by viewModel.editingTaskId.collectAsStateWithLifecycle()
+    val highlightedTaskId by viewModel.highlightedTaskId.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
+
+    TasksScreen(
+        allTasks = allTasks,
+        lists = lists,
+        selectedSmartList = selectedSmartList,
+        selectedCustomListId = selectedCustomListId,
+        selectedTaskId = editingTaskId?.takeIf { it > 0L },
+        highlightedTaskId = highlightedTaskId,
+        searchQuery = searchQuery,
+        sortOption = sortOption,
+        onSelectSmartList = viewModel::selectSmartList,
+        onClearCustomList = viewModel::clearCustomListFilter,
+        onSearchChange = viewModel::updateSearch,
+        onSortChange = viewModel::updateSort,
+        onTaskClick = viewModel::openTaskEditor,
+        onToggleComplete = viewModel::toggleTaskCompleted,
+        onToggleStar = viewModel::toggleStar,
+        onQuickReschedule = viewModel::openRescheduleDialog,
+        onAddTask = viewModel::openNewTaskEditor,
+        onClearCompleted = viewModel::clearCompleted,
+        onOpenAlarmSettings = onOpenAlarmSettings,
+        onOpenOemLockScreenGuide = onOpenOemLockScreenGuide,
+        onRequestNotificationPermission = onRequestNotificationPermission,
+        settings = settings,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ListsTabHost(
+    viewModel: VigilViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val lists by viewModel.lists.collectAsStateWithLifecycle()
+    val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
+    ListsScreen(
+        lists = lists,
+        allTasks = allTasks,
+        onOpenList = viewModel::openCustomList,
+        onSaveList = viewModel::saveList,
+        onDeleteList = viewModel::deleteList,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun FocusTabHost(
+    viewModel: VigilViewModel,
+    onRequestNotificationPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focusSession by viewModel.focusSession.collectAsStateWithLifecycle()
+    val focusStats by viewModel.focusStats.collectAsStateWithLifecycle()
+    val focusPresets by viewModel.focusPresets.collectAsStateWithLifecycle()
+    val focusHistory by viewModel.focusHistory.collectAsStateWithLifecycle()
+    FocusScreen(
+        focusSession = focusSession,
+        focusStats = focusStats,
+        focusPresets = focusPresets,
+        focusHistory = focusHistory,
+        onStartFocus = { config ->
+            onRequestNotificationPermission()
+            viewModel.startFocusSession(config)
+        },
+        onSaveBlockedPackages = viewModel::saveBlockedPackages,
+        onResumeActiveSession = viewModel::resumeFocusSession,
+        onSavePreset = viewModel::saveFocusPreset,
+        onDeletePreset = viewModel::deleteFocusPreset,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SettingsTabHost(
+    viewModel: VigilViewModel,
+    pendingOemGuideToken: Int,
+    onRequestNotificationPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
+    SettingsScreen(
+        settings = settings,
+        existingTasks = allTasks,
+        onUpdateSettings = viewModel::updateSettings,
+        onTestAlarm = { viewModel.triggerTestAlarm() },
+        onTestPersistent = {
+            onRequestNotificationPermission()
+            viewModel.triggerTestPersistentNotification()
+        },
+        onExportJson = viewModel::exportBackup,
+        onImportJson = viewModel::importBackup,
+        onImportGoogleTasks = viewModel::importGoogleTasks,
+        onRequestNotificationPermission = onRequestNotificationPermission,
+        openOemGuideToken = pendingOemGuideToken,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun TaskEditorHost(
+    viewModel: VigilViewModel,
+    closeAfterSave: Boolean,
+) {
+    val editingTaskId by viewModel.editingTaskId.collectAsStateWithLifecycle()
+    val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
+    val lists by viewModel.lists.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val newTaskDefaultPriority by viewModel.newTaskDefaultPriority.collectAsStateWithLifecycle()
+    val newTaskIsNagging by viewModel.newTaskIsNagging.collectAsStateWithLifecycle()
+    val newTaskIsReminder by viewModel.newTaskIsReminder.collectAsStateWithLifecycle()
+
+    val editingExisting = remember(editingTaskId, allTasks) {
+        editingTaskId?.takeIf { it > 0L }?.let { id -> allTasks.firstOrNull { it.task.id == id } }
+    }
+    val editingIsNagging = if (editingExisting != null) editingExisting.task.isNagging else newTaskIsNagging
+    if (editingIsNagging) {
+        NaggingTaskEditorContent(
+            existing = editingExisting,
+            lists = lists,
+            settings = settings,
+            defaultPriority = newTaskDefaultPriority,
+            onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = closeAfterSave) },
+            onDelete = viewModel::deleteTask,
+            onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
+            onClose = viewModel::closeTaskEditor,
+        )
+    } else {
+        val editingIsReminder = if (editingExisting != null) editingExisting.task.isReminder else newTaskIsReminder
+        TaskEditorContent(
+            existing = editingExisting,
+            lists = lists,
+            settings = settings,
+            defaultPriority = newTaskDefaultPriority,
+            forceReminder = editingIsReminder,
+            onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = closeAfterSave) },
+            onDelete = viewModel::deleteTask,
+            onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
+            onClose = viewModel::closeTaskEditor,
+            onSwitchToNagging = viewModel::switchNewTaskEditorToNagging,
+        )
+    }
+}
+
+@Composable
+private fun RescheduleDialogHost(viewModel: VigilViewModel) {
+    val rescheduleTarget by viewModel.rescheduleTarget.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     rescheduleTarget?.let { task ->
         CustomMinutesSnoozeDialog(
             initialMinutes = settings.defaultSnoozeMinutes,
@@ -972,13 +987,69 @@ private fun VigilRootApp(
             onDismiss = viewModel::closeRescheduleDialog,
         )
     }
+}
 
-    if (showAssistantSheet) {
-        VigilAssistantSheet(
-            viewModel = assistantViewModel,
-            onDismiss = { showAssistantSheet = false },
-        )
+@Composable
+private fun QuickVoiceOverlayHost(
+    assistantViewModel: AssistantViewModel,
+    isQuickRecording: Boolean,
+    quickRecordingSeconds: Int,
+    quickWaveLevels: List<Float>,
+    onCancelRecording: () -> Unit,
+    onFinishRecording: () -> Unit,
+    onOpenChat: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val quickVoiceState by assistantViewModel.quickVoiceState.collectAsStateWithLifecycle()
+    val pendingConfirmations by assistantViewModel.pendingConfirmations.collectAsStateWithLifecycle()
+    val canUndo by assistantViewModel.canUndo.collectAsStateWithLifecycle()
+
+    LaunchedEffect(quickVoiceState) {
+        val state = quickVoiceState
+        if (state is QuickVoiceState.Done && state.pendingConfirmationId == null) {
+            delay(6_000L)
+            if (assistantViewModel.quickVoiceState.value === state) {
+                assistantViewModel.dismissQuickVoice()
+            }
+        }
     }
+
+    val quickPendingConfirm = remember(quickVoiceState, pendingConfirmations) {
+        val id = (quickVoiceState as? QuickVoiceState.Done)?.pendingConfirmationId
+        if (id != null) pendingConfirmations.firstOrNull { it.id == id } else null
+    }
+
+    QuickVoiceOverlayBar(
+        isRecording = isQuickRecording,
+        recordingSeconds = quickRecordingSeconds,
+        waveLevels = quickWaveLevels,
+        quickState = quickVoiceState,
+        pendingConfirmation = quickPendingConfirm,
+        onCancelRecording = onCancelRecording,
+        onFinishRecording = onFinishRecording,
+        onDismiss = assistantViewModel::dismissQuickVoice,
+        onOpenChat = onOpenChat,
+        onConfirmPending = { id ->
+            assistantViewModel.confirmPendingAction(id)
+            assistantViewModel.dismissQuickVoice()
+        },
+        onSkipPending = { id ->
+            assistantViewModel.dismissPendingAction(id)
+            assistantViewModel.dismissQuickVoice()
+        },
+        onAnswerClarification = { msgId, option ->
+            assistantViewModel.answerClarification(msgId, option)
+            onOpenChat()
+        },
+        onSkipClarification = { msgId ->
+            assistantViewModel.skipClarification(msgId)
+            onOpenChat()
+        },
+        onRetry = assistantViewModel::retryQuickVoice,
+        canUndo = canUndo,
+        onUndo = assistantViewModel::undoLastAction,
+        modifier = modifier,
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

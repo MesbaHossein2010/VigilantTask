@@ -34,12 +34,14 @@ import androidx.compose.material.icons.rounded.Umbrella
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.Immutable
 
 enum class TaskIconGroup {
     TASK,
     REMINDER,
 }
 
+@Immutable
 data class TaskIconOption(
     val key: String,
     val label: String,
@@ -203,13 +205,17 @@ object TaskIconCatalog {
         0xFF64748BL, // Slate
     )
 
+    private val iconByKey: Map<String, TaskIconOption> = allIcons.associateBy { it.key }
+    private val iconKeyByLabel: Map<String, String> = allIcons.associate {
+        it.label.lowercase().replace("-", "") to it.key
+    }
+
     fun optionsFor(isReminder: Boolean): List<TaskIconOption> =
         if (isReminder) reminderIcons + taskIcons else taskIcons + reminderIcons
 
     fun byKey(key: String?): TaskIconOption? {
         if (key.isNullOrBlank()) return null
-        val normalized = key.trim().lowercase()
-        return allIcons.firstOrNull { it.key == normalized }
+        return iconByKey[key.trim().lowercase()]
     }
 
     private val synonymMap: Map<String, String> = mapOf(
@@ -236,7 +242,8 @@ object TaskIconCatalog {
         "pill" to "meds", "pills" to "meds", "medicine" to "meds", "medication" to "meds", "vitamin" to "meds", "vitamins" to "meds", "supplement" to "meds", "prescription" to "meds", "dose" to "meds",
         "match" to "trophy", "game" to "trophy", "sports" to "trophy", "tournament" to "trophy", "race" to "trophy", "award" to "trophy", "win" to "trophy",
         "concert" to "music", "song" to "music", "album" to "music", "podcast" to "music", "audio" to "music", "playlist" to "music", "piano" to "music", "guitar" to "music",
-        "show" to "movie", "tv" to "movie", "film" to "movie", "cinema" to "movie", "netflix" to "movie", "stream" to "movie", "theater" to "movie", "video" to "movie",
+        "show" to "movie",
+        "tv" to "movie", "film" to "movie", "cinema" to "movie", "netflix" to "movie", "stream" to "movie", "theater" to "movie", "video" to "movie",
         "morning" to "sun", "wake" to "sun", "wakeup" to "sun", "sunrise" to "sun", "sunny" to "sun", "daylight" to "sun", "outdoor" to "sun", "midday" to "sun", "noon" to "sun", "afternoon" to "sun",
         "night" to "moon", "sleep" to "moon", "bedtime" to "moon", "evening" to "moon", "midnight" to "moon", "bed" to "moon", "winddown" to "moon",
         "present" to "gift", "holiday" to "gift", "delivery" to "gift", "package" to "gift", "surprise" to "gift", "box" to "gift",
@@ -246,6 +253,8 @@ object TaskIconCatalog {
         "break" to "coffee", "tea" to "coffee", "cafe" to "coffee", "espresso" to "coffee", "pause" to "coffee", "recharge" to "coffee",
         "global" to "globe", "world" to "globe", "earth" to "globe", "international" to "globe", "timezone" to "globe", "launch" to "globe", "news" to "globe",
     )
+
+    private val tokenSplitRegex = Regex("[^a-z0-9]+")
 
     /**
      * Resolves an AI-provided icon key tolerantly: supports exact keys, common prefixes
@@ -261,13 +270,14 @@ object TaskIconCatalog {
             .replace("-", "")
             .replace(" ", "")
         if (cleaned.isEmpty() || cleaned == "auto" || cleaned == "none" || cleaned == "null") return null
-        allIcons.firstOrNull { it.key == cleaned }?.let { return it.key }
-        allIcons.firstOrNull { it.label.lowercase().replace("-", "") == cleaned }?.let { return it.key }
+        iconByKey[cleaned]?.let { return it.key }
+        iconKeyByLabel[cleaned]?.let { return it }
         synonymMap[cleaned]?.let { return it }
         // Substring fallback for phrases like "birthday_cake" or "grocery_shop"
-        val rawTokens = raw.trim().lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        val rawTokens = raw.trim().lowercase().split(tokenSplitRegex)
         for (tok in rawTokens) {
-            allIcons.firstOrNull { it.key == tok }?.let { return it.key }
+            if (tok.isEmpty()) continue
+            iconByKey[tok]?.let { return it.key }
             synonymMap[tok]?.let { return it }
         }
         return null

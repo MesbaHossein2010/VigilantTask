@@ -81,17 +81,34 @@ object WidgetConfigStore {
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun saveAppThemeSnapshotIfChanged(
+        context: Context,
+        themeModeName: String,
+        dynamicColor: Boolean,
+        appPaletteName: String = "CLASSIC",
+    ): Boolean {
+        val sp = prefs(context)
+        val prevTheme = sp.getString(KEY_APP_THEME_MODE, null)
+        val prevPalette = sp.getString(KEY_APP_PALETTE, null)
+        val prevDynamic = if (sp.contains(KEY_APP_DYNAMIC_COLOR)) sp.getBoolean(KEY_APP_DYNAMIC_COLOR, false) else null
+        if (prevTheme == themeModeName && prevPalette == appPaletteName && prevDynamic == dynamicColor) {
+            return false
+        }
+        sp.edit()
+            .putString(KEY_APP_THEME_MODE, themeModeName)
+            .putString(KEY_APP_PALETTE, appPaletteName)
+            .putBoolean(KEY_APP_DYNAMIC_COLOR, dynamicColor)
+            .apply()
+        return true
+    }
+
     fun saveAppThemeSnapshot(
         context: Context,
         themeModeName: String,
         dynamicColor: Boolean,
         appPaletteName: String = "CLASSIC",
     ) {
-        prefs(context).edit()
-            .putString(KEY_APP_THEME_MODE, themeModeName)
-            .putString(KEY_APP_PALETTE, appPaletteName)
-            .putBoolean(KEY_APP_DYNAMIC_COLOR, dynamicColor)
-            .apply()
+        saveAppThemeSnapshotIfChanged(context, themeModeName, dynamicColor, appPaletteName)
     }
 
     fun getAppThemeMode(context: Context): String =

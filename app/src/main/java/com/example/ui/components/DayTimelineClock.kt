@@ -416,14 +416,19 @@ fun DayTimelineClock(
         }
     }
 
-    val remainingTasks = remember(markers) {
-        markers.count { !it.isPast && !it.isReminder && !it.details.task.isCompleted }
-    }
-    val remainingReminders = remember(markers) {
-        markers.count { !it.isPast && it.isReminder && !it.details.task.isCompleted }
-    }
-    val passedCount = remember(markers) {
-        markers.count { it.isPast }
+    var remainingTasks = 0
+    var remainingReminders = 0
+    var passedCount = 0
+    var activeCount = 0
+    markers.forEach { m ->
+        if (m.isPast) {
+            passedCount++
+        } else {
+            activeCount++
+            if (!m.details.task.isCompleted) {
+                if (m.isReminder) remainingReminders++ else remainingTasks++
+            }
+        }
     }
 
     val daylightBrush = remember(colorScheme, isDark) {
@@ -611,6 +616,24 @@ fun DayTimelineClock(
             )
             val nagRadiusPx = ringRadiusPx - nagRingGapPx
             val nagStrokePx = with(density) { 5.dp.toPx() }
+            val nagTrackStrokePx = with(density) { 1.dp.toPx() }
+            val faceGap18Px = with(density) { 18.dp.toPx() }
+            val faceGap12Px = with(density) { 12.dp.toPx() }
+            val dotRingRadius = ringRadiusPx + with(density) { 11.dp.toPx() }
+            val cardinalDotRadiusPx = with(density) { 2.2.dp.toPx() }
+            val minorDotRadiusPx = with(density) { 1.1.dp.toPx() }
+            val chevSizePx = with(density) { 3.5.dp.toPx() }
+            val chevStrokePx = with(density) { 1.3.dp.toPx() }
+            val stemStrokePx = with(density) { 1.3.dp.toPx() }
+            val stemBgDotPx = with(density) { 3.5.dp.toPx() }
+            val stemDotPx = with(density) { 2.3.dp.toPx() }
+            val rayGap24Px = with(density) { 24.dp.toPx() }
+            val rayGap8Px = with(density) { 8.dp.toPx() }
+            val rayTip6Px = with(density) { 6.dp.toPx() }
+            val nowRayStrokePx = with(density) { 2.dp.toPx() }
+            val nowOrbGlowPx = with(density) { 10.dp.toPx() }
+            val nowOrbBgPx = with(density) { 5.2.dp.toPx() }
+            val nowOrbDotPx = with(density) { 3.5.dp.toPx() }
             val elapsedColor = colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.17f else 0.13f)
             val dotColor = colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.32f else 0.25f)
             val majorDotColor = colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.68f else 0.55f)
@@ -618,6 +641,20 @@ fun DayTimelineClock(
             val chevronColor = colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.36f else 0.30f)
             val nowColor = semantic.critical
             val bgColor = colorScheme.background
+            val haloRadiusPx = dialSizePx * 0.50f
+            val ambientHaloBrush = remember(colorScheme, isDark, dialSizePx) {
+                val c = Offset(dialSizePx / 2f, dialSizePx / 2f)
+                Brush.radialGradient(
+                    colors = listOf(
+                        colorScheme.primary.copy(alpha = if (isDark) 0.09f else 0.05f),
+                        colorScheme.tertiary.copy(alpha = if (isDark) 0.04f else 0.015f),
+                        Color.Transparent,
+                    ),
+                    center = c,
+                    radius = haloRadiusPx,
+                )
+            }
+            val chevronPath = remember { Path() }
 
             Box(
                 modifier = Modifier
@@ -635,22 +672,14 @@ fun DayTimelineClock(
 
                     // Subtle atmospheric ambient halo behind the ring
                     drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                colorScheme.primary.copy(alpha = if (isDark) 0.09f else 0.05f),
-                                colorScheme.tertiary.copy(alpha = if (isDark) 0.04f else 0.015f),
-                                Color.Transparent,
-                            ),
-                            center = center,
-                            radius = size.minDimension * 0.50f,
-                        ),
-                        radius = size.minDimension * 0.50f,
+                        brush = ambientHaloBrush,
+                        radius = haloRadiusPx,
                         center = center,
                     )
 
                     // Inner clockface disc comfortably inside the inner orbit
-                    val faceBaseRadius = if (showInnerNagRing) nagRadiusPx else ringRadiusPx - with(density) { 18.dp.toPx() }
-                    val faceRadius = (faceBaseRadius - with(density) { 12.dp.toPx() }).coerceAtLeast(0f)
+                    val faceBaseRadius = if (showInnerNagRing) nagRadiusPx else ringRadiusPx - faceGap18Px
+                    val faceRadius = (faceBaseRadius - faceGap12Px).coerceAtLeast(0f)
                     drawCircle(
                         color = colorScheme.surfaceContainerLow.copy(alpha = if (isDark) 0.42f else 0.62f),
                         radius = faceRadius,
@@ -726,7 +755,7 @@ fun DayTimelineClock(
                             useCenter = false,
                             topLeft = nagTopLeft,
                             size = nagArcSize,
-                            style = Stroke(width = with(density) { 1.dp.toPx() }),
+                            style = Stroke(width = nagTrackStrokePx),
                         )
                         naggingArcs.forEach { seg ->
                             drawArc(
@@ -742,7 +771,6 @@ fun DayTimelineClock(
                     }
 
                     // Minimalist hour dots + subtle clockwise direction chevrons at 03, 09, 15, 21
-                    val dotRingRadius = ringRadiusPx + with(density) { 11.dp.toPx() }
                     for (hour in 0 until 24) {
                         val rad = minuteToClockAngleDeg(hour * 60f) * PI / 180.0
                         val isCardinal = hour % 6 == 0
@@ -752,33 +780,29 @@ fun DayTimelineClock(
                         )
                         drawCircle(
                             color = if (isCardinal) majorDotColor else dotColor,
-                            radius = with(density) { if (isCardinal) 2.2.dp.toPx() else 1.1.dp.toPx() },
+                            radius = if (isCardinal) cardinalDotRadiusPx else minorDotRadiusPx,
                             center = dotPos,
                         )
                     }
 
-                    val chevSize = with(density) { 3.5.dp.toPx() }
-                    listOf(3f, 9f, 15f, 21f).forEach { hr ->
-                        val angleDeg = minuteToClockAngleDeg(hr * 60f)
-                        val rad = angleDeg * PI / 180.0
+                    chevronPath.reset()
+                    for (hr in intArrayOf(3, 9, 15, 21)) {
+                        val rad = minuteToClockAngleDeg(hr * 60f) * PI / 180.0
                         val cx = center.x + (dotRingRadius * cos(rad)).toFloat()
                         val cy = center.y + (dotRingRadius * sin(rad)).toFloat()
-                        // Clockwise tangent vector is (-sin, cos)
                         val tx = (-sin(rad)).toFloat()
                         val ty = (cos(rad)).toFloat()
                         val nx = (cos(rad)).toFloat()
                         val ny = (sin(rad)).toFloat()
-                        val path = Path().apply {
-                            moveTo(cx - tx * chevSize + nx * chevSize * 0.7f, cy - ty * chevSize + ny * chevSize * 0.7f)
-                            lineTo(cx + tx * chevSize, cy + ty * chevSize)
-                            lineTo(cx - tx * chevSize - nx * chevSize * 0.7f, cy - ty * chevSize - ny * chevSize * 0.7f)
-                        }
-                        drawPath(
-                            path = path,
-                            color = chevronColor,
-                            style = Stroke(width = with(density) { 1.3.dp.toPx() }, cap = StrokeCap.Round),
-                        )
+                        chevronPath.moveTo(cx - tx * chevSizePx + nx * chevSizePx * 0.7f, cy - ty * chevSizePx + ny * chevSizePx * 0.7f)
+                        chevronPath.lineTo(cx + tx * chevSizePx, cy + ty * chevSizePx)
+                        chevronPath.lineTo(cx - tx * chevSizePx - nx * chevSizePx * 0.7f, cy - ty * chevSizePx - ny * chevSizePx * 0.7f)
                     }
+                    drawPath(
+                        path = chevronPath,
+                        color = chevronColor,
+                        style = Stroke(width = chevStrokePx, cap = StrokeCap.Round),
+                    )
 
                     // Thin connector stems & exact-time pinpoint dots for every nudged marker
                     markers.forEach { marker ->
@@ -789,7 +813,7 @@ fun DayTimelineClock(
                                 center.x + (ringRadiusPx * cos(trueRad)).toFloat(),
                                 center.y + (ringRadiusPx * sin(trueRad)).toFloat(),
                             )
-                            val placedR = ringRadiusPx + with(density) { marker.trackOffsetDp.dp.toPx() }
+                            val placedR = ringRadiusPx + marker.trackOffsetDp * density.density
                             val markerPoint = Offset(
                                 center.x + (placedR * cos(placedRad)).toFloat(),
                                 center.y + (placedR * sin(placedRad)).toFloat(),
@@ -798,23 +822,22 @@ fun DayTimelineClock(
                                 color = if (marker.isPast) stemColor.copy(alpha = 0.45f) else marker.accentColor.copy(alpha = 0.65f),
                                 start = anchorPoint,
                                 end = markerPoint,
-                                strokeWidth = with(density) { 1.3.dp.toPx() },
+                                strokeWidth = stemStrokePx,
                                 cap = StrokeCap.Round,
                             )
                             drawCircle(
                                 color = bgColor,
-                                radius = with(density) { 3.5.dp.toPx() },
+                                radius = stemBgDotPx,
                                 center = anchorPoint,
                             )
                             drawCircle(
                                 color = if (marker.isPast) colorScheme.onSurfaceVariant.copy(alpha = 0.5f) else marker.accentColor,
-                                radius = with(density) { 2.3.dp.toPx() },
+                                radius = stemDotPx,
                                 center = anchorPoint,
                             )
                         }
                     }
 
-                    val preRadiusPx = ringRadiusPx * 0.83f
                     preReminderBeads.forEach { bead ->
                         val rad = bead.angleDeg * PI / 180.0
                         val cosA = cos(rad).toFloat()
@@ -823,7 +846,7 @@ fun DayTimelineClock(
                             color = if (bead.isPast) stemColor.copy(alpha = 0.3f) else bead.color.copy(alpha = 0.45f),
                             start = Offset(center.x + preRadiusPx * cosA, center.y + preRadiusPx * sinA),
                             end = Offset(center.x + ringRadiusPx * cosA, center.y + ringRadiusPx * sinA),
-                            strokeWidth = with(density) { 1.dp.toPx() },
+                            strokeWidth = nagTrackStrokePx,
                             cap = StrokeCap.Round,
                         )
                     }
@@ -833,33 +856,37 @@ fun DayTimelineClock(
                         val rad = nowAngleDeg * PI / 180.0
                         val cosA = cos(rad).toFloat()
                         val sinA = sin(rad).toFloat()
-                        val rayStartR = (if (showInnerNagRing) nagRadiusPx else ringRadiusPx - with(density) { 24.dp.toPx() }) - with(density) { 8.dp.toPx() }
-                        val rayEndR = ringRadiusPx + with(density) { 6.dp.toPx() }
+                        val rayStartR = (if (showInnerNagRing) nagRadiusPx else ringRadiusPx - rayGap24Px) - rayGap8Px
+                        val rayMidR = (rayStartR + ringRadiusPx) * 0.5f
+                        val rayEndR = ringRadiusPx + rayTip6Px
                         drawLine(
-                            brush = Brush.linearGradient(
-                                colors = listOf(Color.Transparent, nowColor.copy(alpha = 0.80f)),
-                                start = Offset(center.x + rayStartR * cosA, center.y + rayStartR * sinA),
-                                end = Offset(center.x + rayEndR * cosA, center.y + rayEndR * sinA),
-                            ),
+                            color = nowColor.copy(alpha = 0.25f),
                             start = Offset(center.x + rayStartR * cosA, center.y + rayStartR * sinA),
+                            end = Offset(center.x + rayMidR * cosA, center.y + rayMidR * sinA),
+                            strokeWidth = nowRayStrokePx,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = nowColor.copy(alpha = 0.80f),
+                            start = Offset(center.x + rayMidR * cosA, center.y + rayMidR * sinA),
                             end = Offset(center.x + rayEndR * cosA, center.y + rayEndR * sinA),
-                            strokeWidth = with(density) { 2.dp.toPx() },
+                            strokeWidth = nowRayStrokePx,
                             cap = StrokeCap.Round,
                         )
                         val dotCenter = Offset(center.x + ringRadiusPx * cosA, center.y + ringRadiusPx * sinA)
                         drawCircle(
                             color = nowColor.copy(alpha = 0.24f),
-                            radius = with(density) { 10.dp.toPx() },
+                            radius = nowOrbGlowPx,
                             center = dotCenter,
                         )
                         drawCircle(
                             color = bgColor,
-                            radius = with(density) { 5.2.dp.toPx() },
+                            radius = nowOrbBgPx,
                             center = dotCenter,
                         )
                         drawCircle(
                             color = nowColor,
-                            radius = with(density) { 3.5.dp.toPx() },
+                            radius = nowOrbDotPx,
                             center = dotCenter,
                         )
                     }
@@ -939,7 +966,6 @@ fun DayTimelineClock(
                         maxLines = 1,
                     )
                     Spacer(modifier = Modifier.height(5.dp))
-                    val activeCount = markers.count { !it.isPast }
                     Surface(
                         shape = RoundedCornerShape(99.dp),
                         color = when {
@@ -1167,7 +1193,6 @@ fun DayTimelineClock(
                         Box(
                             modifier = Modifier
                                 .size(markerVisualSize)
-                                .alpha(if (marker.isPast) 0.54f else 1f)
                                 .clip(markerShape)
                                 .background(baseFill)
                                 .border(

@@ -124,6 +124,22 @@ interface VigilDao {
     @Query("DELETE FROM task_lists")
     suspend fun clearAllLists()
 
+    @Transaction
+    suspend fun restoreSnapshot(
+        targetLists: List<TaskListEntity>,
+        targetTasks: List<TaskEntity>,
+        targetSubtasks: List<SubtaskEntity>,
+    ) {
+        clearAllSubtasks()
+        clearAllTasks()
+        clearAllLists()
+        targetLists.forEach { insertList(it) }
+        targetTasks.forEach { insertTask(it) }
+        if (targetSubtasks.isNotEmpty()) {
+            insertSubtasks(targetSubtasks)
+        }
+    }
+
     // Focus Presets
     @Query("SELECT * FROM focus_presets ORDER BY updatedAt DESC, id DESC")
     fun observeFocusPresets(): Flow<List<FocusPresetEntity>>

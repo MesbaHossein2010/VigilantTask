@@ -66,6 +66,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -100,6 +101,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.R
 import com.example.alarm.VigilNotificationHelper
 import com.example.data.local.AlarmSettings
@@ -129,6 +131,25 @@ private enum class TaskFlapKey {
     NAGGING,
     COMPLETED,
 }
+
+private data class PermissionBannerSnapshot(
+    val hasNotifPerm: Boolean,
+    val canExact: Boolean,
+    val canFsi: Boolean,
+    val batteryOk: Boolean,
+    val oemBannerDismissed: Boolean,
+) {
+    val needsAttention: Boolean get() = !hasNotifPerm || !canExact || !canFsi || !batteryOk
+}
+
+private data class GroupedTasksSnapshot(
+    val overdue: List<TaskWithDetails>,
+    val today: List<TaskWithDetails>,
+    val tomorrow: List<TaskWithDetails>,
+    val upcoming: List<TaskWithDetails>,
+    val nagging: List<TaskWithDetails>,
+    val completed: List<TaskWithDetails>,
+)
 
 @Composable
 fun TasksScreen(
@@ -204,53 +225,68 @@ fun TasksScreen(
         )
     }
 
+    val oemPopupRelevant = remember { com.example.util.OemAutoStartHelper.needsOemLockScreenPopupPermission() }
+    fun readPermSnapshot(): PermissionBannerSnapshot = PermissionBannerSnapshot(
+        hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context),
+        canExact = VigilNotificationHelper.canScheduleExactAlarms(context),
+        canFsi = VigilNotificationHelper.canUseFullScreenIntent(context),
+        batteryOk = VigilNotificationHelper.isIgnoringBatteryOptimizations(context) ||
+            com.example.util.OemAutoStartHelper.isBatteryConfirmed(context),
+        oemBannerDismissed = !oemPopupRelevant ||
+            com.example.util.OemAutoStartHelper.isLockScreenBannerDismissed(context) ||
+            com.example.util.OemAutoStartHelper.isLockScreenConfirmed(context),
+    )
+    var permSnapshot by remember { mutableStateOf(readPermSnapshot()) }
+
     DisposableEffect(lifecycleOwner, context) {
-        VigilNotificationHelper.refreshActiveNotifications(context)
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 now = System.currentTimeMillis()
-                VigilNotificationHelper.refreshActiveNotifications(context)
+                permSnapshot = readPermSnapshot()
+                scope.launch {
+                    VigilNotificationHelper.refreshActiveNotificationsAsync(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000L)
-            now = System.currentTimeMillis()
-            VigilNotificationHelper.refreshActiveNotifications(context)
+    LaunchedEffect(lifecycleOwner, context) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            VigilNotificationHelper.refreshActiveNotificationsAsync(context)
+            while (true) {
+                val cur = System.currentTimeMillis()
+                now = cur
+                val msToNextMinute = (60_000L - (cur % 60_000L)).coerceAtLeast(1_000L) + 50L
+                delay(msToNextMinute)
+                now = System.currentTimeMillis()
+                VigilNotificationHelper.refreshActiveNotificationsAsync(context)
+            }
         }
     }
 
-    val dateEyebrow = remember(now) {
-        SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(now)).uppercase()
+    val dayKey = remember(now) { TimeFormatters.startOfTodayMillis(now) }
+    val dateEyebrow = remember(dayKey) {
+        SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(dayKey)).uppercase()
     }
-    val todayShort = remember(now) {
-        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(now))
+    val todayShort = remember(dayKey) {
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(dayKey))
     }
-    val tomorrowShort = remember(now) {
+    val tomorrowShort = remember(dayKey) {
         val cal = Calendar.getInstance().apply {
-            timeInMillis = now
+            timeInMillis = dayKey
             add(Calendar.DAY_OF_YEAR, 1)
         }
         SimpleDateFormat("MMM d", Locale.getDefault()).format(cal.time)
     }
 
-    val hasNotifPerm = VigilNotificationHelper.hasNotificationPermission(context)
-    val canExact = VigilNotificationHelper.canScheduleExactAlarms(context)
-    val canFsi = VigilNotificationHelper.canUseFullScreenIntent(context)
-    val batteryOk = VigilNotificationHelper.isIgnoringBatteryOptimizations(context) ||
-        com.example.util.OemAutoStartHelper.isBatteryConfirmed(context)
-    val needsPermissionAttention = !hasNotifPerm || !canExact || !canFsi || !batteryOk
-    val oemPopupRelevant = remember { com.example.util.OemAutoStartHelper.needsOemLockScreenPopupPermission() }
-    var oemPopupBannerDismissed by remember(now) {
-        mutableStateOf(
-            com.example.util.OemAutoStartHelper.isLockScreenBannerDismissed(context) ||
-                com.example.util.OemAutoStartHelper.isLockScreenConfirmed(context),
-        )
-    }
+    val hasNotifPerm = permSnapshot.hasNotifPerm
+    val canExact = permSnapshot.canExact
+    val canFsi = permSnapshot.canFsi
+    val batteryOk = permSnapshot.batteryOk
+    val needsPermissionAttention = permSnapshot.needsAttention
+    val oemPopupBannerDismissed = permSnapshot.oemBannerDismissed
 
     // Minimal top-level quick filter bar (unified Tasks model — no separate Alarms concept)
     val quickFilters = remember {
@@ -312,43 +348,52 @@ fun TasksScreen(
     val endOfToday = remember(now) { TimeFormatters.endOfTodayMillis(now) }
     val endOfTomorrow = remember(now) { TimeFormatters.endOfTomorrowMillis(now) }
 
-    val overdueTasks = remember(filteredAll, now, startOfToday, endOfToday, activeNotifiedTaskIds) {
-        filteredAll.filter {
-            val t = it.task
+    val groupedTasks = remember(filteredAll, now, startOfToday, endOfToday, endOfTomorrow, activeNotifiedTaskIds) {
+        val overdue = ArrayList<TaskWithDetails>()
+        val today = ArrayList<TaskWithDetails>()
+        val tomorrow = ArrayList<TaskWithDetails>()
+        val upcoming = ArrayList<TaskWithDetails>()
+        val nagging = ArrayList<TaskWithDetails>()
+        val completed = ArrayList<TaskWithDetails>()
+        filteredAll.forEach { details ->
+            val t = details.task
+            if (t.isCompleted) {
+                completed.add(details)
+                return@forEach
+            }
+            if (t.isNagging) {
+                if (t.nagMissed) {
+                    if (!t.isReminder) overdue.add(details)
+                } else {
+                    nagging.add(details)
+                }
+                return@forEach
+            }
             val trig = t.effectiveTriggerMillis
             val isNotifiedToday = t.id in activeNotifiedTaskIds && trig != null && trig in startOfToday..endOfToday
-            val expiredNag = t.isNagging && t.nagMissed
-            !t.isCompleted && !t.isReminder && (expiredNag || (!t.isNagging && trig != null && trig < now && !isNotifiedToday))
-        }
-    }
-    val todayTasks = remember(filteredAll, now, startOfToday, endOfToday, activeNotifiedTaskIds) {
-        filteredAll.filter {
-            val t = it.task
-            val trig = t.effectiveTriggerMillis
-            val isNotifiedToday = t.id in activeNotifiedTaskIds && trig != null && trig in startOfToday..endOfToday
-            // Pure Reminders stay inline in Today (even after trigger time until acknowledged) instead of piling up in Overdue
             val reminderTodayOrEarlier = t.isReminder && trig != null && trig <= endOfToday
-            !t.isCompleted && !t.isNagging && (trig == null || trig in now..endOfToday || isNotifiedToday || reminderTodayOrEarlier)
+            when {
+                !t.isReminder && trig != null && trig < now && !isNotifiedToday -> overdue.add(details)
+                trig == null || trig in now..endOfToday || isNotifiedToday || reminderTodayOrEarlier -> today.add(details)
+                trig <= endOfTomorrow -> tomorrow.add(details)
+                else -> upcoming.add(details)
+            }
         }
+        GroupedTasksSnapshot(
+            overdue = overdue,
+            today = today,
+            tomorrow = tomorrow,
+            upcoming = upcoming,
+            nagging = nagging,
+            completed = completed,
+        )
     }
-    val tomorrowTasks = remember(filteredAll, endOfToday, endOfTomorrow) {
-        filteredAll.filter {
-            val trig = it.task.effectiveTriggerMillis
-            !it.task.isCompleted && !it.task.isNagging && trig != null && trig > endOfToday && trig <= endOfTomorrow
-        }
-    }
-    val upcomingTasks = remember(filteredAll, endOfTomorrow) {
-        filteredAll.filter {
-            val trig = it.task.effectiveTriggerMillis
-            !it.task.isCompleted && !it.task.isNagging && trig != null && trig > endOfTomorrow
-        }
-    }
-    val naggingTasks = remember(filteredAll) {
-        filteredAll.filter { !it.task.isCompleted && it.task.isNagging && !it.task.nagMissed }
-    }
-    val completedTasks = remember(filteredAll) {
-        filteredAll.filter { it.task.isCompleted }
-    }
+    val overdueTasks = groupedTasks.overdue
+    val todayTasks = groupedTasks.today
+    val tomorrowTasks = groupedTasks.tomorrow
+    val upcomingTasks = groupedTasks.upcoming
+    val naggingTasks = groupedTasks.nagging
+    val completedTasks = groupedTasks.completed
 
     // Scroll & pulse highlight when user taps a notification (never auto-opens the editor)
     LaunchedEffect(highlightedTaskId) {
@@ -405,11 +450,26 @@ fun TasksScreen(
         tomorrowTasks.isNotEmpty() || upcomingTasks.isNotEmpty() || naggingTasks.isNotEmpty()
     val forceExpandForSearch = searchQuery.isNotBlank()
 
-    val highPriorityCount = remember(allTasks) {
-        allTasks.count { !it.task.isCompleted && it.task.priorityLevel >= TaskPriority.HIGH.level }
+    val badgeCounts = remember(allTasks) {
+        var hp = 0
+        var starred = 0
+        allTasks.forEach { details ->
+            val t = details.task
+            if (!t.isCompleted) {
+                if (t.priorityLevel >= TaskPriority.HIGH.level) hp++
+                if (t.isStarred) starred++
+            }
+        }
+        hp to starred
     }
-    val starredCount = remember(allTasks) {
-        allTasks.count { !it.task.isCompleted && it.task.isStarred }
+    val highPriorityCount = badgeCounts.first
+    val starredCount = badgeCounts.second
+
+    val showTimelinePage by remember {
+        derivedStateOf { canReturnToTimeline && pageProgress.value < 0.999f }
+    }
+    val showFlapsPage by remember {
+        derivedStateOf { !canReturnToTimeline || pageProgress.value > 0.001f }
     }
 
     // True 2-page vertical snap: Page 0 = full-screen Circle, Page 1 = full-screen Tasks & Flaps
@@ -420,7 +480,6 @@ fun TasksScreen(
     ) {
         val viewportHeight = maxHeight
         val pageHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val progress = pageProgress.value
 
         val flapsNestedScroll = remember(pageHeightPx, canReturnToTimeline) {
             object : NestedScrollConnection {
@@ -460,13 +519,14 @@ fun TasksScreen(
         }
 
         // Page 0: Full-screen serene 24h Circular Day Timeline (tiny swipe up switches completely to Flaps)
-        if (canReturnToTimeline && progress < 0.999f) {
+        if (showTimelinePage) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationY = -progress * pageHeightPx
-                        alpha = (1f - progress * 0.35f).coerceIn(0f, 1f)
+                        val p = pageProgress.value
+                        translationY = -p * pageHeightPx
+                        alpha = (1f - p * 0.35f).coerceIn(0f, 1f)
                     }
                     .draggable(
                         orientation = Orientation.Vertical,
@@ -499,12 +559,13 @@ fun TasksScreen(
         }
 
         // Page 1: Full-screen Tasks Header, Filters, Banners & Collapsible Flaps
-        if (progress > 0.001f || !canReturnToTimeline) {
+        if (showFlapsPage) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationY = (1f - progress) * pageHeightPx
+                        val p = pageProgress.value
+                        translationY = (1f - p) * pageHeightPx
                     }
                     .nestedScroll(flapsNestedScroll),
             ) {
@@ -814,7 +875,7 @@ fun TasksScreen(
                                 TextButton(
                                     onClick = {
                                         com.example.util.OemAutoStartHelper.setLockScreenBannerDismissed(context, true)
-                                        oemPopupBannerDismissed = true
+                                        permSnapshot = permSnapshot.copy(oemBannerDismissed = true)
                                     },
                                     modifier = Modifier.testTag("oem_popup_banner_dismiss"),
                                 ) {
@@ -872,10 +933,10 @@ fun TasksScreen(
                                 isSelected = selectedTaskId == details.task.id,
                                 isHighlighted = highlightedTaskId == details.task.id,
                                 isNotified = details.task.id in activeNotifiedTaskIds,
-                                onClick = { onTaskClick(details.task.id) },
-                                onToggleComplete = { onToggleComplete(details.task) },
-                                onToggleStar = { onToggleStar(details.task) },
-                                onQuickReschedule = { onQuickReschedule(details.task) },
+                                onClick = onTaskClick,
+                                onToggleComplete = onToggleComplete,
+                                onToggleStar = onToggleStar,
+                                onQuickReschedule = onQuickReschedule,
                                 nowMillis = now,
                             )
                         }
@@ -907,10 +968,10 @@ fun TasksScreen(
                                 isSelected = selectedTaskId == details.task.id,
                                 isHighlighted = highlightedTaskId == details.task.id,
                                 isNotified = details.task.id in activeNotifiedTaskIds,
-                                onClick = { onTaskClick(details.task.id) },
-                                onToggleComplete = { onToggleComplete(details.task) },
-                                onToggleStar = { onToggleStar(details.task) },
-                                onQuickReschedule = { onQuickReschedule(details.task) },
+                                onClick = onTaskClick,
+                                onToggleComplete = onToggleComplete,
+                                onToggleStar = onToggleStar,
+                                onQuickReschedule = onQuickReschedule,
                                 nowMillis = now,
                             )
                         }
@@ -941,10 +1002,10 @@ fun TasksScreen(
                                 isSelected = selectedTaskId == details.task.id,
                                 isHighlighted = highlightedTaskId == details.task.id,
                                 isNotified = details.task.id in activeNotifiedTaskIds,
-                                onClick = { onTaskClick(details.task.id) },
-                                onToggleComplete = { onToggleComplete(details.task) },
-                                onToggleStar = { onToggleStar(details.task) },
-                                onQuickReschedule = { onQuickReschedule(details.task) },
+                                onClick = onTaskClick,
+                                onToggleComplete = onToggleComplete,
+                                onToggleStar = onToggleStar,
+                                onQuickReschedule = onQuickReschedule,
                                 nowMillis = now,
                             )
                         }
@@ -975,10 +1036,10 @@ fun TasksScreen(
                                 isSelected = selectedTaskId == details.task.id,
                                 isHighlighted = highlightedTaskId == details.task.id,
                                 isNotified = details.task.id in activeNotifiedTaskIds,
-                                onClick = { onTaskClick(details.task.id) },
-                                onToggleComplete = { onToggleComplete(details.task) },
-                                onToggleStar = { onToggleStar(details.task) },
-                                onQuickReschedule = { onQuickReschedule(details.task) },
+                                onClick = onTaskClick,
+                                onToggleComplete = onToggleComplete,
+                                onToggleStar = onToggleStar,
+                                onQuickReschedule = onQuickReschedule,
                                 nowMillis = now,
                             )
                         }
@@ -1010,10 +1071,10 @@ fun TasksScreen(
                                 isSelected = selectedTaskId == details.task.id,
                                 isHighlighted = highlightedTaskId == details.task.id,
                                 isNotified = details.task.id in activeNotifiedTaskIds,
-                                onClick = { onTaskClick(details.task.id) },
-                                onToggleComplete = { onToggleComplete(details.task) },
-                                onToggleStar = { onToggleStar(details.task) },
-                                onQuickReschedule = { onQuickReschedule(details.task) },
+                                onClick = onTaskClick,
+                                onToggleComplete = onToggleComplete,
+                                onToggleStar = onToggleStar,
+                                onQuickReschedule = onQuickReschedule,
                                 nowMillis = now,
                             )
                         }
@@ -1045,10 +1106,10 @@ fun TasksScreen(
                                 list = listsById[details.task.listId],
                                 isSelected = selectedTaskId == details.task.id,
                                 isHighlighted = highlightedTaskId == details.task.id,
-                                onClick = { onTaskClick(details.task.id) },
-                                onToggleComplete = { onToggleComplete(details.task) },
-                                onToggleStar = { onToggleStar(details.task) },
-                                onQuickReschedule = { onQuickReschedule(details.task) },
+                                onClick = onTaskClick,
+                                onToggleComplete = onToggleComplete,
+                                onToggleStar = onToggleStar,
+                                onQuickReschedule = onQuickReschedule,
                                 nowMillis = now,
                             )
                         }

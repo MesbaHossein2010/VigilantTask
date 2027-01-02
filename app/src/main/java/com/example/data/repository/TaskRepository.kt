@@ -579,4 +579,28 @@ class TaskRepository(
             skippedCount = drafts.size - selectedDrafts.size,
         )
     }
+
+    suspend fun restoreState(targetTasks: List<TaskWithDetails>, targetLists: List<TaskListEntity>) {
+        val currentTasks = dao.getAllTasksSync()
+        currentTasks.forEach {
+            AlarmScheduler.cancelTask(context, it.id, it.preReminderMinutes)
+            VigilNotificationHelper.cancelTaskNotifications(context, it.id, it.preReminderMinutes)
+        }
+        val tasks = targetTasks.map { it.task }
+        val subtasks = targetTasks.flatMap { dt ->
+            dt.subtasks.map { sub -> sub.copy(taskId = dt.task.id) }
+        }
+        dao.restoreSnapshot(
+            targetLists = targetLists,
+            targetTasks = tasks,
+            targetSubtasks = subtasks,
+        )
+        val settings = currentSettings()
+        tasks.forEach { task ->
+            if (!task.isCompleted) {
+                AlarmScheduler.scheduleTask(context, task, settings)
+            }
+        }
+        WidgetUpdater.updateAllWidgets(context)
+    }
 }

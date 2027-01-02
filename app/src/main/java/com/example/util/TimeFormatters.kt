@@ -7,25 +7,28 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object TimeFormatters {
-    private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
-    private val time24Format = SimpleDateFormat("HH:mm", Locale.getDefault())
-    private val dayMonthFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
-    private val fullDateFormat = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+    private val timeFormatLocal = ThreadLocal.withInitial { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+    private val time24FormatLocal = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    private val dayMonthFormatLocal = ThreadLocal.withInitial { SimpleDateFormat("EEE, MMM d", Locale.getDefault()) }
+    private val fullDateFormatLocal = ThreadLocal.withInitial { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
 
-    fun formatClockTime(millis: Long): String = timeFormat.format(Date(millis))
+    private val scratchCalA = ThreadLocal.withInitial { Calendar.getInstance() }
+    private val scratchCalB = ThreadLocal.withInitial { Calendar.getInstance() }
 
-    fun formatCompact24(millis: Long): String = time24Format.format(Date(millis))
+    fun formatClockTime(millis: Long): String = timeFormatLocal.get()!!.format(Date(millis))
+
+    fun formatCompact24(millis: Long): String = time24FormatLocal.get()!!.format(Date(millis))
 
     fun formatDateLabel(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
-        val target = Calendar.getInstance().apply { timeInMillis = millis }
-        val now = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val target = scratchCalA.get()!!.apply { timeInMillis = millis }
+        val now = scratchCalB.get()!!.apply { timeInMillis = nowMillis }
 
         return when {
             isSameDay(target, now) -> "Today"
             isTomorrow(target, now) -> "Tomorrow"
             isYesterday(target, now) -> "Yesterday"
-            target.get(Calendar.YEAR) == now.get(Calendar.YEAR) -> dayMonthFormat.format(Date(millis))
-            else -> fullDateFormat.format(Date(millis))
+            target.get(Calendar.YEAR) == now.get(Calendar.YEAR) -> dayMonthFormatLocal.get()!!.format(Date(millis))
+            else -> fullDateFormatLocal.get()!!.format(Date(millis))
         }
     }
 
@@ -94,17 +97,21 @@ object TimeFormatters {
             a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
 
     private fun isTomorrow(target: Calendar, now: Calendar): Boolean {
-        val copy = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
-        return isSameDay(target, copy)
+        now.add(Calendar.DAY_OF_YEAR, 1)
+        val same = isSameDay(target, now)
+        now.add(Calendar.DAY_OF_YEAR, -1)
+        return same
     }
 
     private fun isYesterday(target: Calendar, now: Calendar): Boolean {
-        val copy = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
-        return isSameDay(target, copy)
+        now.add(Calendar.DAY_OF_YEAR, -1)
+        val same = isSameDay(target, now)
+        now.add(Calendar.DAY_OF_YEAR, 1)
+        return same
     }
 
     fun startOfTodayMillis(nowMillis: Long = System.currentTimeMillis()): Long {
-        return Calendar.getInstance().apply {
+        return scratchCalA.get()!!.apply {
             timeInMillis = nowMillis
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
@@ -114,7 +121,7 @@ object TimeFormatters {
     }
 
     fun endOfTodayMillis(nowMillis: Long = System.currentTimeMillis()): Long {
-        return Calendar.getInstance().apply {
+        return scratchCalA.get()!!.apply {
             timeInMillis = nowMillis
             set(Calendar.HOUR_OF_DAY, 23)
             set(Calendar.MINUTE, 59)
@@ -124,7 +131,7 @@ object TimeFormatters {
     }
 
     fun endOfTomorrowMillis(nowMillis: Long = System.currentTimeMillis()): Long {
-        return Calendar.getInstance().apply {
+        return scratchCalA.get()!!.apply {
             timeInMillis = nowMillis
             add(Calendar.DAY_OF_YEAR, 1)
             set(Calendar.HOUR_OF_DAY, 23)
@@ -135,8 +142,8 @@ object TimeFormatters {
     }
 
     fun isToday(millis: Long, nowMillis: Long = System.currentTimeMillis()): Boolean {
-        val t = Calendar.getInstance().apply { timeInMillis = millis }
-        val n = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val t = scratchCalA.get()!!.apply { timeInMillis = millis }
+        val n = scratchCalB.get()!!.apply { timeInMillis = nowMillis }
         return isSameDay(t, n)
     }
 

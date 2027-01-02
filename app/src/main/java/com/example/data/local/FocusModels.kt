@@ -1,5 +1,7 @@
 package com.example.data.local
 
+import androidx.compose.runtime.Immutable
+
 enum class FocusMode(
     val label: String,
     val description: String,
@@ -65,6 +67,7 @@ enum class UnlockChallengeType(
     }
 }
 
+@Immutable
 data class FocusSessionState(
     val isActive: Boolean = false,
     val activePresetId: Long? = null,
@@ -117,6 +120,7 @@ object FocusLimits {
     const val MIN_CUSTOM_PLEDGE_CHARS = 100
 }
 
+@Immutable
 data class FocusStats(
     val completedSessions: Int = 0,
     val totalFocusedMinutes: Int = 0,

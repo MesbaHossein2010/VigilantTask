@@ -11,10 +11,12 @@ import com.example.data.local.AlarmSettings
 import com.example.data.local.AppPalette
 import com.example.data.local.DeliveryMode
 import com.example.data.local.DismissMode
+import com.example.data.local.NaggingMode
 import com.example.data.local.RecurrenceType
 import com.example.data.local.SubtaskEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskListEntity
+import com.example.data.local.TaskWithDetails
 import com.example.data.local.ThemeMode
 import com.example.data.local.TimeoutAction
 import com.example.data.local.VibrationPattern
@@ -45,6 +47,67 @@ import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "AssistantViewModel"
+
+private val FALSE_SUCCESS_LEAD_REGEX = Regex(
+    """^\s*(?:done|updated|converted|changed|moved|rescheduled|deleted|removed|renamed|created|added|completed|reopened|snoozed|started|applied|set|saved|switched|all set)\b""",
+    RegexOption.IGNORE_CASE,
+)
+private val FALSE_SUCCESS_CLAIM_REGEX = Regex(
+    """\b(?:i(?:'ve| have)?\s+(?:updated|converted|changed|moved|rescheduled|deleted|removed|renamed|created|added|completed|reopened|snoozed|started|applied|set|switched|turned)|turned\s+(?:it|that|this)\s+into|no longer a task|has been (?:updated|converted|changed|moved|rescheduled|deleted|removed|renamed|created|completed|snoozed))\b""",
+    RegexOption.IGNORE_CASE,
+)
+private val HONEST_NEGATION_REGEX = Regex(
+    """\b(?:can't|cannot|couldn't|could not|unable|won't|didn't|did not|not supported|no changes|don't support|doesn't support|sorry|unfortunately|failed|missing|ambiguous)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Ensures Vigil AI NEVER tells the user an action succeeded when actions failed, produced warnings,
+ * or produced zero valid actions for an action-claiming reply.
+ */
+internal fun reconcileReplyWithOutcomes(
+    rawReply: String,
+    appliedBadges: List<AppliedActionBadge>,
+    pendingConfirmCount: Int,
+    hasClarification: Boolean,
+): String {
+    val cleanReply = rawReply.trim()
+    val failed = appliedBadges.filter { !it.succeeded }
+    val succeeded = appliedBadges.filter { it.succeeded }
+
+    if (failed.isNotEmpty()) {
+        val errorSummary = failed.joinToString("; ") { it.label }
+        return if (succeeded.isEmpty() && pendingConfirmCount == 0) {
+            "Couldn't apply that in Vigil: $errorSummary."
+        } else {
+            val alreadyNotesFailure = cleanReply.contains("couldn't", ignoreCase = true) ||
+                cleanReply.contains("unable", ignoreCase = true) ||
+                cleanReply.contains("failed", ignoreCase = true)
+            if (alreadyNotesFailure) {
+                cleanReply
+            } else {
+                val base = cleanReply.ifBlank { "Applied some changes." }
+                "$base\n\nNote — couldn't apply: $errorSummary."
+            }
+        }
+    }
+
+    if (appliedBadges.isEmpty() && pendingConfirmCount == 0 && !hasClarification && cleanReply.isNotBlank()) {
+        val looksLikeFalseSuccess = !HONEST_NEGATION_REGEX.containsMatchIn(cleanReply) &&
+            (FALSE_SUCCESS_LEAD_REGEX.containsMatchIn(cleanReply) || FALSE_SUCCESS_CLAIM_REGEX.containsMatchIn(cleanReply))
+        if (looksLikeFalseSuccess) {
+            return "No changes were applied in Vigil because no executable action was emitted for that request. Try rephrasing with the exact item, list, or setting name."
+        }
+    }
+
+    return cleanReply.ifBlank {
+        when {
+            succeeded.isNotEmpty() -> "Applied ${succeeded.size} change${if (succeeded.size == 1) "" else "s"}."
+            pendingConfirmCount > 0 -> "Please confirm the pending change below."
+            else -> "Done."
+        }
+    }
+}
 
 sealed interface QuickVoiceState {
     data object Idle : QuickVoiceState
@@ -104,6 +167,77 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _quickVoiceState = MutableStateFlow<QuickVoiceState>(QuickVoiceState.Idle)
     val quickVoiceState: StateFlow<QuickVoiceState> = _quickVoiceState.asStateFlow()
+
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    private data class AiUndoSnapshot(
+        val tasks: List<TaskWithDetails>,
+        val lists: List<TaskListEntity>,
+        val settings: AlarmSettings,
+    )
+
+    private var lastActionSnapshot: AiUndoSnapshot? = null
+
+    private suspend fun captureUndoSnapshot(): AiUndoSnapshot = AiUndoSnapshot(
+        tasks = repository.allTasksWithDetails.first(),
+        lists = repository.allLists.first(),
+        settings = settingsRepo.getSettings(),
+    )
+
+    private suspend fun commitUndoIfChanged(preSnapshot: AiUndoSnapshot) {
+        val postTasks = repository.allTasksWithDetails.first()
+        val postLists = repository.allLists.first()
+        val postSettings = settingsRepo.getSettings()
+        if (postTasks != preSnapshot.tasks || postLists != preSnapshot.lists || postSettings != preSnapshot.settings) {
+            lastActionSnapshot = preSnapshot
+            _canUndo.value = true
+        }
+    }
+
+    fun undoLastAction() {
+        if (_status.value is AssistantStatus.Thinking || _status.value is AssistantStatus.Applying) return
+        val snap = lastActionSnapshot ?: return
+        lastActionSnapshot = null
+        _canUndo.value = false
+        viewModelScope.launch {
+            val currentSettings = settingsRepo.getSettings()
+            repository.restoreState(snap.tasks, snap.lists)
+            if (currentSettings != snap.settings) {
+                settingsRepo.update { snap.settings }
+                if (currentSettings.strictAlarmGuard != snap.settings.strictAlarmGuard) {
+                    VigilGuardBridge.setGuardAlarmSetting(app, snap.settings.strictAlarmGuard)
+                }
+                if (currentSettings.themeMode != snap.settings.themeMode ||
+                    currentSettings.dynamicColor != snap.settings.dynamicColor ||
+                    currentSettings.appPalette != snap.settings.appPalette
+                ) {
+                    WidgetConfigStore.saveAppThemeSnapshot(
+                        app,
+                        snap.settings.themeMode.name,
+                        snap.settings.dynamicColor,
+                        snap.settings.appPalette.name,
+                    )
+                    WidgetUpdater.updateAllWidgets(app)
+                }
+            }
+            val badge = AppliedActionBadge("Restored previous state", true)
+            _messages.update {
+                it + AssistantMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = MessageRole.ASSISTANT,
+                    text = "Undid the last AI action and restored your previous state.",
+                    appliedActions = listOf(badge),
+                )
+            }
+            if (_quickVoiceState.value is QuickVoiceState.Done) {
+                _quickVoiceState.value = QuickVoiceState.Done(
+                    reply = "Undid the last AI action and restored your previous state.",
+                    badges = listOf(badge),
+                )
+            }
+        }
+    }
 
     val hasApiKey: StateFlow<Boolean> = GeminiApiKeyStore.observeHasKey(app)
     val activeProvider: StateFlow<AiProvider> = GeminiApiKeyStore.observeProvider(app)
@@ -337,6 +471,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             val focusPresets = app.dao.getFocusPresetsSync()
             val since60d = System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L
             val focusHistory = app.dao.getFocusSessionRecordsSince(since60d)
+            val preSnapshot = AiUndoSnapshot(tasks = tasks, lists = lists, settings = settings)
             val turn = engine.runTurn(
                 userPrompt = transcript,
                 imageUri = null,
@@ -370,14 +505,21 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     applied.add(executeAction(action, settings))
                 }
             }
+            commitUndoIfChanged(preSnapshot)
             if (queued.isNotEmpty()) {
                 _pendingConfirmations.update { it + queued }
             }
+            val finalReply = reconcileReplyWithOutcomes(
+                rawReply = turn.reply,
+                appliedBadges = applied,
+                pendingConfirmCount = queued.size,
+                hasClarification = turn.clarification != null,
+            )
             _messages.update {
                 it + AssistantMessage(
                     id = messageId,
                     role = MessageRole.ASSISTANT,
-                    text = turn.reply,
+                    text = finalReply,
                     appliedActions = applied,
                     clarification = turn.clarification,
                     webSources = turn.webSources,
@@ -389,7 +531,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             lastFailedQuickVoiceTranscript = null
             lastFailedPrompt = null
             _quickVoiceState.value = QuickVoiceState.Done(
-                reply = turn.reply,
+                reply = finalReply,
                 badges = applied,
                 pendingConfirmationId = queued.firstOrNull()?.id,
                 messageId = messageId,
@@ -496,6 +638,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         lastFailedImageUri = null
         lastFailedVoiceBytes = null
         _canRetryVoiceTranscribe.value = false
+        lastActionSnapshot = null
+        _canUndo.value = false
         viewModelScope.launch { AiChatHistoryStore.clear(app) }
     }
 
@@ -565,6 +709,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 val since60d = System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L
                 val focusHistory = app.dao.getFocusSessionRecordsSince(since60d)
 
+                val preSnapshot = AiUndoSnapshot(tasks = tasks, lists = lists, settings = settings)
                 val turn = engine.runTurn(
                     userPrompt = prompt,
                     imageUri = imageUri,
@@ -601,15 +746,23 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
+                commitUndoIfChanged(preSnapshot)
+
                 if (queued.isNotEmpty()) {
                     _pendingConfirmations.update { it + queued }
                 }
+                val finalReply = reconcileReplyWithOutcomes(
+                    rawReply = turn.reply,
+                    appliedBadges = applied,
+                    pendingConfirmCount = queued.size,
+                    hasClarification = turn.clarification != null,
+                )
 
                 _messages.update {
                     it + AssistantMessage(
                         id = messageId,
                         role = MessageRole.ASSISTANT,
-                        text = turn.reply,
+                        text = finalReply,
                         appliedActions = applied,
                         clarification = turn.clarification,
                         webSources = turn.webSources,
@@ -669,8 +822,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val target = _pendingConfirmations.value.firstOrNull { it.id == confirmationId } ?: return
         _pendingConfirmations.update { list -> list.filterNot { it.id == confirmationId } }
         viewModelScope.launch {
-            val settings = settingsRepo.getSettings()
-            val badge = executeAction(target.action, settings)
+            val preSnapshot = captureUndoSnapshot()
+            val badge = executeAction(target.action, preSnapshot.settings)
+            commitUndoIfChanged(preSnapshot)
             _messages.update { list ->
                 list.map { msg ->
                     if (msg.id == target.messageId) {
@@ -732,12 +886,79 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         VigilDiagnostics.log(TAG, "CreateTask saved: hasDue=${dueMillis != null} exact=$resolvedExact")
                     }
                     val nowMillis = System.currentTimeMillis()
+                    val resolvedCustomSteps = if (action.isNagging && action.customNagSteps.isNotEmpty()) {
+                        resolveCustomNagSteps(action.customNagSteps, nowMillis)
+                            ?: return AppliedActionBadge(
+                                label = "Couldn't read Super Manual nag time for \"${action.title}\"",
+                                succeeded = false,
+                            )
+                    } else emptyList()
+                    val customJson = if (resolvedCustomSteps.isNotEmpty()) {
+                        NagCurveHelper.serializeCustomSteps(resolvedCustomSteps)
+                    } else ""
+
+                    val parsedExp = if (action.isNagging && action.expirationIso != null) {
+                        resolveSchedule(
+                            dueInMinutes = null,
+                            dueIso = action.expirationIso,
+                            hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":") || action.expirationIso.contains(" "),
+                        ).first ?: run {
+                            VigilDiagnostics.warn(TAG, "CreateTask unparsed expirationIso=${action.expirationIso}")
+                            return AppliedActionBadge("Couldn't read expiration for \"${action.title}\"", false)
+                        }
+                    } else null
+
+                    val provisionalExpForStart = parsedExp ?: dueMillis ?: resolvedCustomSteps.maxOfOrNull { it.first }?.let { it + 60_000L }
+                    val hasStartInput = action.isNagging && (action.windowStartInMinutes != null || !action.windowStartIso.isNullOrBlank())
+                    val parsedWindowStart = if (hasStartInput) {
+                        resolveWindowStartMillis(
+                            startInMinutes = action.windowStartInMinutes,
+                            startIso = action.windowStartIso,
+                            expMillis = provisionalExpForStart,
+                            nowMillis = nowMillis,
+                        ) ?: run {
+                            VigilDiagnostics.warn(TAG, "CreateTask unparsed windowStartIso=${action.windowStartIso} startMin=${action.windowStartInMinutes}")
+                            return AppliedActionBadge("Couldn't read start time for \"${action.title}\"", false)
+                        }
+                    } else null
+
+                    val effectiveWindowStart = if (action.isNagging) {
+                        val candidate = parsedWindowStart
+                            ?: resolvedCustomSteps.minOfOrNull { it.first }
+                            ?: nowMillis
+                        if (resolvedCustomSteps.isNotEmpty()) {
+                            minOf(candidate, resolvedCustomSteps.minOf { it.first })
+                        } else candidate
+                    } else null
+
+                    val expMillis = if (action.isNagging) {
+                        val baseExp = when {
+                            parsedExp != null -> parsedExp
+                            action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                (effectiveWindowStart ?: nowMillis) + action.windowDurationMinutes.toLong() * 60_000L
+                            dueMillis != null -> dueMillis
+                            resolvedCustomSteps.isNotEmpty() -> resolvedCustomSteps.maxOf { it.first } + 60_000L
+                            else -> null
+                        }
+                        if (baseExp != null && resolvedCustomSteps.isNotEmpty() && resolvedCustomSteps.maxOf { it.first } >= baseExp) {
+                            resolvedCustomSteps.maxOf { it.first } + 60_000L
+                        } else baseExp
+                    } else null
+
+                    if (action.isNagging && parsedWindowStart != null && expMillis != null && parsedWindowStart >= expMillis) {
+                        VigilDiagnostics.warn(TAG, "CreateTask invalid window: start=$parsedWindowStart >= exp=$expMillis")
+                        return AppliedActionBadge(
+                            label = "Start time (${TimeFormatters.formatDateTimeCompact(parsedWindowStart, nowMillis)}) must be before expiration (${TimeFormatters.formatDateTimeCompact(expMillis, nowMillis)}) for \"${action.title}\"",
+                            succeeded = false,
+                        )
+                    }
+
                     val delivery = action.deliveryMode ?: if (action.isNagging) {
                         DeliveryMode.PERSISTENT
                     } else {
                         DeliveryMode.defaultForPriority(action.priority)
                     }
-                    val soundKey = if (delivery == DeliveryMode.FULL_SCREEN_ALARM) {
+                    val soundKey = action.soundKey ?: if (delivery == DeliveryMode.FULL_SCREEN_ALARM) {
                         settings.defaultAlarmSoundKey
                     } else {
                         settings.defaultNotifSoundKey
@@ -752,41 +973,31 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             .joinToString(",")
                     } else ""
                     val resolvedVol = (action.alarmVolumePercent ?: 60).coerceIn(5, 100)
-                    val parsedWindowStart = if (action.isNagging) {
-                        action.windowStartIso?.let { iso ->
-                            resolveSchedule(
-                                dueInMinutes = null,
-                                dueIso = iso,
-                                hasExactTime = iso.contains("T") || iso.contains(":"),
-                            ).first
-                        }
-                    } else null
-                    val effectiveWindowStart = if (action.isNagging) (parsedWindowStart ?: nowMillis) else null
-                    val expMillis = if (action.isNagging) {
-                        when {
-                            action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
-                                (effectiveWindowStart ?: nowMillis) + action.windowDurationMinutes.toLong() * 60_000L
-                            action.expirationIso != null ->
-                                resolveSchedule(
-                                    dueInMinutes = null,
-                                    dueIso = action.expirationIso,
-                                    hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":"),
-                                ).first
-                            else -> null
-                        }
-                    } else null
-                    val nextNag = if (action.isNagging) {
-                        TimeFormatters.computeNextNagTriggerMillis(
-                            nowMillis = nowMillis,
-                            windowStartMillis = effectiveWindowStart,
-                            expirationTimeMillis = expMillis,
-                            recurrence = action.recurrence,
-                            recurrenceIntervalDays = action.recurrenceIntervalDays,
-                        )
-                    } else null
                     val effectiveReminder = !action.isNagging && action.isReminder
                     val effectiveRenotify = !action.isNagging && !effectiveReminder && action.isRenotifyOverdue
                     val effectiveRenotifyMins = action.renotifyIntervalMinutes.coerceIn(1, 1440)
+                    val curveMode = action.naggingMode ?: NaggingMode.ACCELERATING
+                    val curveSplit = if (action.nagTotalCount != null && action.nagSimpleEnd == null && action.nagPinnedEnd == null) {
+                        NagCurveHelper.rescaleSplit(
+                            NagCurveHelper.DEFAULT_TOTAL_COUNT,
+                            NagCurveHelper.DEFAULT_SIMPLE_END,
+                            NagCurveHelper.DEFAULT_PINNED_END,
+                            action.nagTotalCount,
+                        )
+                    } else {
+                        val total = action.nagTotalCount ?: NagCurveHelper.DEFAULT_TOTAL_COUNT
+                        val defaultScaled = NagCurveHelper.rescaleSplit(
+                            NagCurveHelper.DEFAULT_TOTAL_COUNT,
+                            NagCurveHelper.DEFAULT_SIMPLE_END,
+                            NagCurveHelper.DEFAULT_PINNED_END,
+                            total,
+                        )
+                        NagCurveHelper.sanitizeSplit(
+                            totalCount = total,
+                            simpleEnd = action.nagSimpleEnd ?: defaultScaled.simpleEnd,
+                            pinnedEnd = action.nagPinnedEnd ?: defaultScaled.pinnedEnd,
+                        )
+                    }
                     val entity = TaskEntity(
                         listId = listId,
                         title = action.title,
@@ -799,12 +1010,19 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         preRemindersCsv = if (action.isNagging) "" else preCsv,
                         soundKey = soundKey,
                         alarmVolumePercent = resolvedVol,
+                        customAlarmTimeoutSec = action.customAlarmTimeoutSec,
+                        customDismissModeName = action.customDismissMode?.name,
                         recurrenceName = action.recurrence.name,
-                        recurrenceIntervalDays = action.recurrenceIntervalDays,
+                        recurrenceIntervalDays = action.recurrenceIntervalDays.coerceIn(1, 365),
                         isNagging = action.isNagging,
+                        naggingMode = curveMode.name,
                         nagWindowStartMillis = effectiveWindowStart,
                         expirationTimeMillis = expMillis,
-                        nextNagAtMillis = nextNag,
+                        nagTotalCount = curveSplit.totalCount,
+                        nagSimpleEnd = curveSplit.simpleEnd,
+                        nagPinnedEnd = curveSplit.pinnedEnd,
+                        customNagScheduleJson = customJson,
+                        nextNagAtMillis = null,
                         nagMissed = false,
                         isRenotifyOverdue = effectiveRenotify,
                         renotifyIntervalMinutes = effectiveRenotifyMins,
@@ -820,10 +1038,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                     repository.saveTask(entity, subs)
+                    val resolvedStart = effectiveWindowStart
                     val whenLabel = when {
-                        action.isNagging && parsedWindowStart != null && parsedWindowStart > nowMillis + 5_000L && expMillis != null -> {
-                            val dur = TimeFormatters.formatIntervalFromMillis((expMillis - parsedWindowStart).coerceAtLeast(60_000L))
-                            "Opens ${TimeFormatters.formatDateTimeCompact(parsedWindowStart, nowMillis)} ($dur)"
+                        action.isNagging && parsedWindowStart != null && resolvedStart != null && expMillis != null -> {
+                            val dur = TimeFormatters.formatIntervalFromMillis((expMillis - resolvedStart).coerceAtLeast(60_000L))
+                            "Starts ${TimeFormatters.formatDateTimeCompact(resolvedStart, nowMillis)} ($dur)"
                         }
                         action.isNagging && expMillis != null ->
                             "Nagging until ${TimeFormatters.formatDateTimeCompact(expMillis, nowMillis)}"
@@ -832,10 +1051,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         else -> "Scheduled"
                     }
                     val prioLabel = if (effectiveReminder) "Reminder" else action.priority.name.lowercase().replaceFirstChar { it.uppercase() }
-                    val deliveryLabel = when (delivery) {
-                        DeliveryMode.PERSISTENT -> "Pinned"
-                        DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
-                        DeliveryMode.STANDARD -> "Standard"
+                    val deliveryLabel = when {
+                        customJson.isNotBlank() -> "Super Manual (${resolvedCustomSteps.size} nags)"
+                        delivery == DeliveryMode.PERSISTENT -> "Pinned"
+                        delivery == DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
+                        else -> "Standard"
                     }
                     val repeatSuffix = if (action.isNagging && action.recurrence != RecurrenceType.NONE) {
                         " · ${action.recurrence.label}"
@@ -878,26 +1098,41 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val nowMillis = System.currentTimeMillis()
                     val nextNagging = action.isNagging ?: old.isNagging
                     val convertedToNagging = !old.isNagging && nextNagging
+                    val nextReminder = if (nextNagging) false else (action.isReminder ?: old.isReminder)
+                    val requestedSubtaskEdit = action.subtasks != null ||
+                        action.addSubtasks.isNotEmpty() ||
+                        action.completeSubtasks.isNotEmpty() ||
+                        action.reopenSubtasks.isNotEmpty()
+                    if ((nextNagging || nextReminder) && requestedSubtaskEdit && !convertedToNagging && action.isReminder == null) {
+                        val kindName = if (nextNagging) "nagging tasks" else "reminders"
+                        return AppliedActionBadge("Subtasks aren't supported on $kindName (\"${old.title}\")", false)
+                    }
+
                     val nextDelivery = when {
                         action.deliveryMode != null -> action.deliveryMode.name
                         convertedToNagging && old.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> DeliveryMode.PERSISTENT.name
                         else -> old.deliveryModeName
                     }
-                    val parsedWindowStart = if (nextNagging && action.windowStartIso != null) {
-                        resolveSchedule(
-                            dueInMinutes = null,
-                            dueIso = action.windowStartIso,
-                            hasExactTime = action.windowStartIso.contains("T") || action.windowStartIso.contains(":"),
-                        ).first ?: run {
-                            VigilDiagnostics.warn(TAG, "UpdateTask unparsed windowStartIso=${action.windowStartIso}")
-                            return AppliedActionBadge("Couldn't read window start for \"${old.title}\"", false)
-                        }
+
+                    val hasExplicitCurveEdit = action.naggingMode != null ||
+                        action.nagTotalCount != null ||
+                        action.nagSimpleEnd != null ||
+                        action.nagPinnedEnd != null
+                    val clearCustom = action.clearCustomNagSchedule || (hasExplicitCurveEdit && action.customNagSteps == null)
+
+                    val resolvedCustomSteps: List<Pair<Long, DeliveryMode>>? = if (nextNagging && !clearCustom && action.customNagSteps != null) {
+                        resolveCustomNagSteps(action.customNagSteps, nowMillis)
+                            ?: return AppliedActionBadge(
+                                label = "Couldn't read Super Manual nag time for \"${old.title}\"",
+                                succeeded = false,
+                            )
                     } else null
+
                     val parsedExp = if (nextNagging && action.expirationIso != null) {
                         resolveSchedule(
                             dueInMinutes = null,
                             dueIso = action.expirationIso,
-                            hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":"),
+                            hasExactTime = action.expirationIso.contains("T") || action.expirationIso.contains(":") || action.expirationIso.contains(" "),
                         ).first ?: run {
                             VigilDiagnostics.warn(TAG, "UpdateTask unparsed expirationIso=${action.expirationIso}")
                             return AppliedActionBadge("Couldn't read expiration for \"${old.title}\"", false)
@@ -905,12 +1140,30 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     } else null
 
                     val oldStart = old.nagWindowStartMillis
-                    val oldExp = old.expirationTimeMillis
+                    val oldExp = old.expirationTimeMillis ?: if (convertedToNagging) old.dueTimeMillis else null
                     val oldDurationMs = if (old.isNagging && oldStart != null && oldExp != null && oldExp > oldStart) {
                         (oldExp - oldStart).coerceAtLeast(60_000L)
                     } else null
 
                     val dueBasedTargetMillis = if (nextNagging && parsedDuePair != null) parsedDuePair.first else null
+                    val expHintForStart = parsedExp
+                        ?: dueBasedTargetMillis
+                        ?: resolvedCustomSteps?.maxOfOrNull { it.first }?.let { it + 60_000L }
+                        ?: oldExp
+
+                    val hasStartInput = nextNagging && (action.windowStartInMinutes != null || !action.windowStartIso.isNullOrBlank())
+                    val parsedWindowStart = if (hasStartInput) {
+                        resolveWindowStartMillis(
+                            startInMinutes = action.windowStartInMinutes,
+                            startIso = action.windowStartIso,
+                            expMillis = expHintForStart,
+                            nowMillis = nowMillis,
+                        ) ?: run {
+                            VigilDiagnostics.warn(TAG, "UpdateTask unparsed windowStartIso=${action.windowStartIso} startMin=${action.windowStartInMinutes}")
+                            return AppliedActionBadge("Couldn't read window start for \"${old.title}\"", false)
+                        }
+                    } else null
+
                     val nextWindowStart: Long?
                     val nextExpMillis: Long?
                     val windowShiftDeltaMs: Long?
@@ -928,22 +1181,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 parsedExp != null -> parsedExp
                                 else -> oldExp
                             }
-                            windowShiftDeltaMs = if (oldStart != null) nowMillis - oldStart else null
+                            windowShiftDeltaMs = null
                         }
                         parsedWindowStart != null && parsedExp != null -> {
                             nextWindowStart = parsedWindowStart
                             nextExpMillis = parsedExp
-                            windowShiftDeltaMs = if (oldStart != null) parsedWindowStart - oldStart else null
+                            windowShiftDeltaMs = null
+                        }
+                        parsedWindowStart != null && dueBasedTargetMillis != null -> {
+                            nextWindowStart = parsedWindowStart
+                            nextExpMillis = dueBasedTargetMillis
+                            windowShiftDeltaMs = null
                         }
                         parsedWindowStart != null -> {
                             nextWindowStart = parsedWindowStart
                             nextExpMillis = when {
                                 action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
                                     parsedWindowStart + action.windowDurationMinutes.toLong() * 60_000L
-                                oldDurationMs != null -> parsedWindowStart + oldDurationMs
-                                else -> oldExp
+                                oldExp != null -> oldExp
+                                else -> null
                             }
-                            windowShiftDeltaMs = if (oldStart != null) parsedWindowStart - oldStart else null
+                            windowShiftDeltaMs = null
                         }
                         parsedExp != null -> {
                             val delta = if (oldExp != null) parsedExp - oldExp else null
@@ -951,14 +1209,14 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             nextWindowStart = when {
                                 action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
                                     parsedExp - action.windowDurationMinutes.toLong() * 60_000L
+                                oldStart != null && oldStart < parsedExp -> oldStart
                                 oldStart != null && delta != null -> oldStart + delta
                                 oldStart != null -> oldStart
                                 else -> nowMillis
                             }
-                            windowShiftDeltaMs = delta
+                            windowShiftDeltaMs = if (nextWindowStart != oldStart && delta != null) delta else null
                         }
                         dueBasedTargetMillis != null -> {
-                            // AI used dueIso/dueInMinutes on a nagging task — shift the entire window to the new deadline
                             val delta = when {
                                 oldExp != null -> dueBasedTargetMillis - oldExp
                                 oldStart != null -> dueBasedTargetMillis - oldStart
@@ -981,26 +1239,66 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             windowShiftDeltaMs = null
                         }
                         else -> {
-                            nextWindowStart = if (old.isNagging && oldStart != null) oldStart else nowMillis
-                            nextExpMillis = oldExp
+                            val fallbackStart = when {
+                                old.isNagging && oldStart != null -> oldStart
+                                !resolvedCustomSteps.isNullOrEmpty() -> minOf(nowMillis, resolvedCustomSteps.minOf { it.first })
+                                else -> nowMillis
+                            }
+                            nextWindowStart = fallbackStart
+                            nextExpMillis = when {
+                                oldExp != null -> oldExp
+                                !resolvedCustomSteps.isNullOrEmpty() -> resolvedCustomSteps.maxOf { it.first } + 60_000L
+                                else -> null
+                            }
                             windowShiftDeltaMs = null
                         }
                     }
 
-                    val nextCustomJson = if (nextNagging && old.customNagScheduleJson.isNotBlank() && windowShiftDeltaMs != null && windowShiftDeltaMs != 0L) {
-                        shiftCustomNagScheduleJson(old.customNagScheduleJson, windowShiftDeltaMs)
-                    } else if (nextNagging) {
-                        old.customNagScheduleJson
+                    if (nextNagging && nextWindowStart != null && nextExpMillis != null && nextWindowStart >= nextExpMillis) {
+                        VigilDiagnostics.warn(TAG, "UpdateTask invalid window: start=$nextWindowStart >= exp=$nextExpMillis")
+                        return AppliedActionBadge(
+                            label = "Start time (${TimeFormatters.formatDateTimeCompact(nextWindowStart, nowMillis)}) must be before expiration (${TimeFormatters.formatDateTimeCompact(nextExpMillis, nowMillis)}) for \"${old.title}\"",
+                            succeeded = false,
+                        )
+                    }
+
+                    val nextCustomJson = when {
+                        !nextNagging || clearCustom -> ""
+                        resolvedCustomSteps != null -> NagCurveHelper.serializeCustomSteps(resolvedCustomSteps)
+                        old.customNagScheduleJson.isNotBlank() && windowShiftDeltaMs != null && windowShiftDeltaMs != 0L ->
+                            shiftCustomNagScheduleJson(old.customNagScheduleJson, windowShiftDeltaMs)
+                        else -> old.customNagScheduleJson
+                    }
+                    val customCountAfter = NagCurveHelper.parseCustomSteps(nextCustomJson).size
+
+                    val nextNagMode = action.naggingMode?.name ?: old.naggingMode
+                    val nextCurveSplit = if (action.nagTotalCount != null && action.nagSimpleEnd == null && action.nagPinnedEnd == null) {
+                        NagCurveHelper.rescaleSplit(
+                            old.nagTotalCount,
+                            old.nagSimpleEnd,
+                            old.nagPinnedEnd,
+                            action.nagTotalCount,
+                        )
                     } else {
-                        ""
+                        NagCurveHelper.sanitizeSplit(
+                            totalCount = action.nagTotalCount ?: old.nagTotalCount,
+                            simpleEnd = action.nagSimpleEnd ?: old.nagSimpleEnd,
+                            pinnedEnd = action.nagPinnedEnd ?: old.nagPinnedEnd,
+                        )
                     }
 
                     val nextRecurrence = action.recurrence ?: old.recurrence
+                    val nextIntervalDays = (action.recurrenceIntervalDays ?: old.recurrenceIntervalDays).coerceIn(1, 365)
                     val nextNagMissed = if (nextNagging && (nextExpMillis == null || nextExpMillis > nowMillis)) false else old.nagMissed
                     val nagScheduleChanged = !old.isNagging ||
                         nextWindowStart != old.nagWindowStartMillis ||
                         nextExpMillis != old.expirationTimeMillis ||
                         nextRecurrence != old.recurrence ||
+                        nextIntervalDays != old.recurrenceIntervalDays ||
+                        nextNagMode != old.naggingMode ||
+                        nextCurveSplit.totalCount != old.nagTotalCount ||
+                        nextCurveSplit.simpleEnd != old.nagSimpleEnd ||
+                        nextCurveSplit.pinnedEnd != old.nagPinnedEnd ||
                         nextNagMissed != old.nagMissed ||
                         nextCustomJson != old.customNagScheduleJson
                     val nextNagAt = when {
@@ -1010,17 +1308,60 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             windowStartMillis = nextWindowStart,
                             expirationTimeMillis = nextExpMillis,
                             recurrence = nextRecurrence,
-                            recurrenceIntervalDays = old.recurrenceIntervalDays,
+                            recurrenceIntervalDays = nextIntervalDays,
                         )
                         else -> old.nextNagAtMillis
                     }
-                    val nextReminder = if (nextNagging) false else (action.isReminder ?: old.isReminder)
                     val nextRenotify = if (nextNagging || nextReminder) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
                     val nextRenotifyMins = (action.renotifyIntervalMinutes ?: old.renotifyIntervalMinutes).coerceIn(1, 1440)
                     val resolvedIconKey = action.iconKey ?: old.iconKey
                     val resolvedIconColorHex = action.iconColorHex
                         ?: old.iconColorHex
                         ?: action.iconKey?.let { com.example.data.local.TaskIconCatalog.byKey(it)?.suggestedColorHex }
+                    val resolvedSoundKey = action.soundKey ?: old.soundKey
+
+                    var nextSubtasks = existing.subtasks
+                    if (!nextNagging && !nextReminder) {
+                        if (action.subtasks != null) {
+                            val prevByTitle = existing.subtasks.associateBy { it.title.trim().lowercase(Locale.US) }
+                            nextSubtasks = action.subtasks.mapIndexed { idx, sTitle ->
+                                val cleanTitle = sTitle.trim()
+                                SubtaskEntity(
+                                    taskId = old.id,
+                                    title = cleanTitle,
+                                    isCompleted = prevByTitle[cleanTitle.lowercase(Locale.US)]?.isCompleted ?: false,
+                                    sortOrder = idx,
+                                )
+                            }
+                        }
+                        if (action.addSubtasks.isNotEmpty()) {
+                            val current = nextSubtasks.toMutableList()
+                            action.addSubtasks.forEach { rawAdd ->
+                                val cleanAdd = rawAdd.trim()
+                                if (cleanAdd.isNotEmpty() && current.none { it.title.equals(cleanAdd, ignoreCase = true) }) {
+                                    current.add(
+                                        SubtaskEntity(
+                                            taskId = old.id,
+                                            title = cleanAdd,
+                                            isCompleted = false,
+                                            sortOrder = current.size,
+                                        )
+                                    )
+                                }
+                            }
+                            nextSubtasks = current
+                        }
+                        if (action.completeSubtasks.isNotEmpty()) {
+                            nextSubtasks = applySubtaskToggle(nextSubtasks, action.completeSubtasks, markCompleted = true)
+                        }
+                        if (action.reopenSubtasks.isNotEmpty()) {
+                            nextSubtasks = applySubtaskToggle(nextSubtasks, action.reopenSubtasks, markCompleted = false)
+                        }
+                    } else {
+                        nextSubtasks = emptyList()
+                    }
+                    val subtasksChanged = nextSubtasks != existing.subtasks
+
                     val updated = old.copy(
                         listId = newListId,
                         title = action.title ?: old.title,
@@ -1032,12 +1373,22 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         priorityLevel = action.priority?.level ?: old.priorityLevel,
                         deliveryModeName = nextDelivery,
                         preRemindersCsv = if (nextNagging) "" else (action.preReminderMinutes?.joinToString(",") ?: old.preRemindersCsv),
+                        soundKey = resolvedSoundKey,
+                        customSoundUri = if (action.soundKey != null) null else old.customSoundUri,
+                        customSoundLabel = if (action.soundKey != null) null else old.customSoundLabel,
                         alarmVolumePercent = action.alarmVolumePercent?.coerceIn(5, 100) ?: old.alarmVolumePercent,
+                        customAlarmTimeoutSec = action.customAlarmTimeoutSec ?: old.customAlarmTimeoutSec,
+                        customDismissModeName = action.customDismissMode?.name ?: old.customDismissModeName,
                         recurrenceName = nextRecurrence.name,
+                        recurrenceIntervalDays = nextIntervalDays,
                         isStarred = action.isStarred ?: old.isStarred,
                         isNagging = nextNagging,
+                        naggingMode = nextNagMode,
                         nagWindowStartMillis = nextWindowStart,
                         expirationTimeMillis = nextExpMillis,
+                        nagTotalCount = nextCurveSplit.totalCount,
+                        nagSimpleEnd = nextCurveSplit.simpleEnd,
+                        nagPinnedEnd = nextCurveSplit.pinnedEnd,
                         nextNagAtMillis = nextNagAt,
                         customNagScheduleJson = nextCustomJson,
                         nagMissed = nextNagMissed,
@@ -1047,14 +1398,14 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         iconKey = resolvedIconKey,
                         iconColorHex = resolvedIconColorHex,
                     )
-                    if (updated == old) {
+                    if (updated == old && !subtasksChanged) {
                         VigilDiagnostics.warn(TAG, "UpdateTask no-op: id=${old.id} title=${old.title}")
                         return AppliedActionBadge(label = "No changes applied to \"${old.title}\"", succeeded = false)
                     }
-                    repository.saveTask(updated, existing.subtasks)
+                    repository.saveTask(updated, nextSubtasks)
                     VigilDiagnostics.log(
                         TAG,
-                        "UpdateTask saved id=${updated.id} icon=${updated.iconKey.ifBlank { "-" }} color=${updated.iconColorHex?.let { com.example.data.local.TaskIconCatalog.toHexRgb(it) } ?: "-"} due=${updated.dueTimeMillis} winStart=${updated.nagWindowStartMillis} exp=${updated.expirationTimeMillis} customShifted=${nextCustomJson != old.customNagScheduleJson}",
+                        "UpdateTask saved id=${updated.id} icon=${updated.iconKey.ifBlank { "-" }} color=${updated.iconColorHex?.let { com.example.data.local.TaskIconCatalog.toHexRgb(it) } ?: "-"} due=${updated.dueTimeMillis} winStart=${updated.nagWindowStartMillis} exp=${updated.expirationTimeMillis} manual=$customCountAfter subs=${nextSubtasks.size}",
                     )
                     val extras = buildList {
                         if (!updated.isNagging && (updated.dueTimeMillis != old.dueTimeMillis || updated.hasExactTime != old.hasExactTime)) {
@@ -1066,13 +1417,24 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         if (updated.isNagging && (updated.expirationTimeMillis != old.expirationTimeMillis || updated.nagWindowStartMillis != old.nagWindowStartMillis)) {
                             val expText = updated.expirationTimeMillis?.let { TimeFormatters.formatDateTimeCompact(it, nowMillis) }
-                            val startText = updated.nagWindowStartMillis?.takeIf { it > nowMillis + 60_000L }
+                            val startChanged = updated.nagWindowStartMillis != old.nagWindowStartMillis
+                            val startText = updated.nagWindowStartMillis
+                                ?.takeIf { startChanged || it > nowMillis + 60_000L }
                                 ?.let { TimeFormatters.formatDateTimeCompact(it, nowMillis) }
                             when {
                                 startText != null && expText != null -> add("$startText → $expText")
                                 expText != null -> add("Until $expText")
-                                startText != null -> add("Opens $startText")
+                                startText != null -> add("Starts $startText")
                             }
+                        }
+                        if (nextCustomJson != old.customNagScheduleJson) {
+                            if (nextCustomJson.isNotBlank()) {
+                                add("Super Manual ($customCountAfter nags)")
+                            } else if (old.customNagScheduleJson.isNotBlank()) {
+                                add("Curve mode")
+                            }
+                        } else if (updated.isNagging && hasExplicitCurveEdit) {
+                            add("${NaggingMode.fromName(updated.naggingMode).shortLabel} (${updated.nagTotalCount} nags)")
                         }
                         if (action.priority != null && updated.priorityLevel != old.priorityLevel) {
                             add("${updated.priority.label} priority")
@@ -1088,13 +1450,24 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                             )
                         }
+                        if (action.soundKey != null) {
+                            add("Sound: ${VigilSoundCatalog.byKey(updated.soundKey).label}")
+                        }
                         if (action.alarmVolumePercent != null) add("${updated.alarmVolumePercent}% vol")
-                        if (action.isNagging != null) add(if (updated.isNagging) "Nagging" else "Regular")
+                        if (action.isReminder != null && updated.isReminder != old.isReminder) {
+                            add(if (updated.isReminder) "Converted to Reminder" else "Converted to Task")
+                        }
+                        if (action.isNagging != null && updated.isNagging != old.isNagging) {
+                            add(if (updated.isNagging) "Nagging" else "Regular")
+                        }
                         if (updated.isNagging && action.recurrence != null) add(updated.recurrence.label)
                         if (action.isRenotifyOverdue == true || (updated.isRenotifyOverdue && action.renotifyIntervalMinutes != null)) {
                             add("Re-notify ${TimeFormatters.formatIntervalCompact(updated.renotifyIntervalMinutes)}")
                         } else if (action.isRenotifyOverdue == false) {
                             add("Re-notify off")
+                        }
+                        if (subtasksChanged) {
+                            add("${nextSubtasks.count { it.isCompleted }}/${nextSubtasks.size} subtasks")
                         }
                         if (action.iconKey != null && updated.iconKey.isNotBlank()) {
                             add("Icon: ${com.example.data.local.TaskIconCatalog.shortLabel(updated.iconKey)}")
@@ -1135,20 +1508,28 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val old = existing.task
                     val nowMillis = System.currentTimeMillis()
                     if (old.isNagging) {
-                        val parsedStart = action.windowStartIso?.let { iso ->
-                            resolveSchedule(null, iso, iso.contains("T") || iso.contains(":")).first
-                        }
                         val parsedExp = action.expirationIso?.let { iso ->
-                            resolveSchedule(null, iso, iso.contains("T") || iso.contains(":")).first
+                            resolveSchedule(null, iso, iso.contains("T") || iso.contains(":") || iso.contains(" ")).first
+                                ?: return AppliedActionBadge("Couldn't read expiration for \"${old.title}\"", false)
                         }
                         val parsedDue = if (action.dueInMinutes != null || action.dueIso != null) {
                             resolveSchedule(action.dueInMinutes, action.dueIso, action.hasExactTime).first
+                                ?: return AppliedActionBadge("Couldn't read new date/time for \"${old.title}\"", false)
                         } else null
                         val oldStart = old.nagWindowStartMillis
                         val oldExp = old.expirationTimeMillis
                         val oldDur = if (oldStart != null && oldExp != null && oldExp > oldStart) {
                             (oldExp - oldStart).coerceAtLeast(60_000L)
                         } else 24L * 3_600_000L
+
+                        val parsedStart = if (action.windowStartInMinutes != null || !action.windowStartIso.isNullOrBlank()) {
+                            resolveWindowStartMillis(
+                                startInMinutes = action.windowStartInMinutes,
+                                startIso = action.windowStartIso,
+                                expMillis = parsedExp ?: parsedDue ?: oldExp,
+                                nowMillis = nowMillis,
+                            ) ?: return AppliedActionBadge("Couldn't read start time for \"${old.title}\"", false)
+                        } else null
 
                         val nextStart: Long?
                         val nextExp: Long?
@@ -1186,6 +1567,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                                 nextExp = parsedDue
                                 nextStart = when {
+                                    action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
+                                        parsedDue - action.windowDurationMinutes.toLong() * 60_000L
                                     oldStart != null && deltaMs != null -> oldStart + deltaMs
                                     else -> (parsedDue - oldDur).coerceAtLeast(nowMillis)
                                 }
@@ -1194,6 +1577,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 VigilDiagnostics.warn(TAG, "RescheduleTask nagging unparsed: id=${old.id} dueIso=${action.dueIso} exp=${action.expirationIso}")
                                 return AppliedActionBadge("Couldn't read new date/time for \"${old.title}\"", false)
                             }
+                        }
+                        if (nextStart != null && nextExp != null && nextStart >= nextExp) {
+                            return AppliedActionBadge(
+                                label = "Start time must be before expiration for \"${old.title}\"",
+                                succeeded = false,
+                            )
                         }
                         val nextCustomJson = if (old.customNagScheduleJson.isNotBlank() && deltaMs != null && deltaMs != 0L) {
                             shiftCustomNagScheduleJson(old.customNagScheduleJson, deltaMs)
@@ -1284,6 +1673,66 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                         AppliedActionBadge(label = "Created list: ${action.name}", succeeded = true)
                     }
+                }
+
+                is AssistantAction.RenameList -> {
+                    val existingLists = repository.allLists.first()
+                    val match = existingLists.firstOrNull {
+                        it.name.equals(action.oldName.trim(), ignoreCase = true)
+                    } ?: return AppliedActionBadge(
+                        label = "Couldn't find list \"${action.oldName}\"",
+                        succeeded = false,
+                    )
+                    val cleanNew = action.newName.trim()
+                    if (cleanNew.isBlank()) {
+                        return AppliedActionBadge("New list name cannot be blank", false)
+                    }
+                    val conflict = existingLists.firstOrNull {
+                        it.id != match.id && it.name.equals(cleanNew, ignoreCase = true)
+                    }
+                    if (conflict != null) {
+                        return AppliedActionBadge("List \"${conflict.name}\" already exists", false)
+                    }
+                    repository.updateList(
+                        match.copy(
+                            name = cleanNew,
+                            colorHex = action.colorHex ?: match.colorHex,
+                        )
+                    )
+                    AppliedActionBadge(
+                        label = "Renamed list: ${match.name} → $cleanNew",
+                        succeeded = true,
+                    )
+                }
+
+                is AssistantAction.DeleteList -> {
+                    val existingLists = repository.allLists.first()
+                    val match = existingLists.firstOrNull {
+                        it.name.equals(action.name.trim(), ignoreCase = true)
+                    } ?: return AppliedActionBadge(
+                        label = "Couldn't find list \"${action.name}\"",
+                        succeeded = false,
+                    )
+                    if (existingLists.size <= 1) {
+                        return AppliedActionBadge(
+                            label = "Cannot delete your only remaining list (\"${match.name}\")",
+                            succeeded = false,
+                        )
+                    }
+                    val moveTarget = if (!action.moveToListName.isNullOrBlank()) {
+                        existingLists.firstOrNull {
+                            it.id != match.id && it.name.equals(action.moveToListName.trim(), ignoreCase = true)
+                        } ?: return AppliedActionBadge(
+                            label = "Couldn't find destination list \"${action.moveToListName}\"",
+                            succeeded = false,
+                        )
+                    } else null
+                    repository.deleteList(match, moveTasksToListId = moveTarget?.id)
+                    val moveSuffix = moveTarget?.let { " · moved tasks to ${it.name}" } ?: ""
+                    AppliedActionBadge(
+                        label = "Deleted list: ${match.name}$moveSuffix",
+                        succeeded = true,
+                    )
                 }
 
                 is AssistantAction.UpdateSetting -> applySetting(action.settingKey, action.settingValue)
@@ -1459,20 +1908,32 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 "defaultAlarmSoundKey" -> {
-                    val valid = VigilSoundCatalog.bundledSounds.any { it.key == value }
-                    if (valid) s.copy(defaultAlarmSoundKey = value) else {
+                    val resolved = VigilSoundCatalog.resolveKeyFlexible(value)
+                    if (resolved != null) s.copy(defaultAlarmSoundKey = resolved) else {
                         matched = false; s
                     }
                 }
                 "defaultNotifSoundKey" -> {
-                    val valid = VigilSoundCatalog.bundledSounds.any { it.key == value }
-                    if (valid) s.copy(defaultNotifSoundKey = value) else {
+                    val resolved = VigilSoundCatalog.resolveKeyFlexible(value)
+                    if (resolved != null) s.copy(defaultNotifSoundKey = resolved) else {
                         matched = false; s
                     }
                 }
                 "defaultSnoozeMinutes" -> s.copy(
                     defaultSnoozeMinutes = (value.toIntOrNull() ?: s.defaultSnoozeMinutes).coerceIn(1, 240)
                 )
+                "snoozePresets" -> {
+                    val parsed = value.split(",")
+                        .mapNotNull { it.trim().toIntOrNull() }
+                        .filter { it in 1..240 }
+                        .distinct()
+                        .sorted()
+                    if (parsed.isNotEmpty()) {
+                        s.copy(snoozePresets = parsed)
+                    } else {
+                        matched = false; s
+                    }
+                }
                 "alarmTimeoutSeconds" -> s.copy(
                     alarmTimeoutSeconds = (value.toIntOrNull() ?: s.alarmTimeoutSeconds).coerceIn(0, 600)
                 )
@@ -1499,6 +1960,15 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     stickyNotifications = value.toBooleanStrictOrNull() ?: s.stickyNotifications
                 )
                 "repostOnSwipe" -> s.copy(repostOnSwipe = value.toBooleanStrictOrNull() ?: s.repostOnSwipe)
+                "nagQuietHoursEnabled" -> s.copy(
+                    nagQuietHoursEnabled = value.toBooleanStrictOrNull() ?: s.nagQuietHoursEnabled
+                )
+                "nagQuietStartHour" -> s.copy(
+                    nagQuietStartHour = (value.toIntOrNull() ?: s.nagQuietStartHour).coerceIn(0, 23)
+                )
+                "nagQuietEndHour" -> s.copy(
+                    nagQuietEndHour = (value.toIntOrNull() ?: s.nagQuietEndHour).coerceIn(0, 23)
+                )
                 "defaultDeliveryMode" -> s.copy(
                     defaultDeliveryMode = DeliveryMode.fromName(value.uppercase(Locale.US))
                 )
@@ -1517,6 +1987,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         .sortedDescending()
                     s.copy(defaultPreReminders = parsed)
                 }
+                "assistantClarifyEnabled" -> s.copy(
+                    assistantClarifyEnabled = value.toBooleanStrictOrNull() ?: s.assistantClarifyEnabled
+                )
+                "assistantWebSearchEnabled" -> s.copy(
+                    assistantWebSearchEnabled = value.toBooleanStrictOrNull() ?: s.assistantWebSearchEnabled
+                )
                 else -> {
                     matched = false
                     s
@@ -1524,7 +2000,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         if (!matched) {
-            return AppliedActionBadge(label = "Unknown setting: $key", succeeded = false)
+            return AppliedActionBadge(label = "Unsupported setting: $key", succeeded = false)
         }
         val updated = settingsRepo.getSettings()
         if (prev.strictAlarmGuard != updated.strictAlarmGuard) {
@@ -1549,24 +2025,95 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         dueInMinutes: Int?,
         dueIso: String?,
         hasExactTime: Boolean,
+        defaultToStartOfDay: Boolean = false,
+        rollPastTimeToTomorrow: Boolean = true,
     ): Pair<Long?, Boolean> {
         if (dueInMinutes != null && dueInMinutes > 0) {
             return (System.currentTimeMillis() + dueInMinutes.toLong() * 60_000L) to true
         }
         val clean = dueIso?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
             ?: return null to false
-        return parseLocalIsoToMillis(clean, hasExactTime)
+        return parseLocalIsoToMillis(
+            iso = clean,
+            hasExactTime = hasExactTime,
+            defaultToStartOfDay = defaultToStartOfDay,
+            rollPastTimeToTomorrow = rollPastTimeToTomorrow,
+        )
     }
 
-    private fun parseLocalIsoToMillis(iso: String, hasExactTime: Boolean): Pair<Long?, Boolean> {
+    private fun resolveWindowStartMillis(
+        startInMinutes: Int?,
+        startIso: String?,
+        expMillis: Long?,
+        nowMillis: Long,
+    ): Long? {
+        if (startInMinutes != null) {
+            return if (startInMinutes <= 0) nowMillis else nowMillis + startInMinutes.toLong() * 60_000L
+        }
+        val clean = startIso?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: return null
+        val rolled = parseLocalIsoToMillis(
+            iso = clean,
+            hasExactTime = true,
+            defaultToStartOfDay = true,
+            rollPastTimeToTomorrow = true,
+        ).first ?: return null
+        if (expMillis != null && rolled >= expMillis) {
+            val sameDay = parseLocalIsoToMillis(
+                iso = clean,
+                hasExactTime = true,
+                defaultToStartOfDay = true,
+                rollPastTimeToTomorrow = false,
+            ).first
+            if (sameDay != null && sameDay < expMillis) {
+                return sameDay
+            }
+        }
+        return rolled
+    }
+
+    private fun resolveCustomNagSteps(
+        steps: List<CustomNagStepInput>,
+        nowMillis: Long,
+    ): List<Pair<Long, DeliveryMode>>? {
+        if (steps.isEmpty()) return emptyList()
+        val resolved = mutableListOf<Pair<Long, DeliveryMode>>()
+        for (step in steps) {
+            val ts = when {
+                step.inMinutes != null ->
+                    if (step.inMinutes <= 0) nowMillis + 60_000L else nowMillis + step.inMinutes.toLong() * 60_000L
+                !step.timeIso.isNullOrBlank() ->
+                    parseLocalIsoToMillis(
+                        iso = step.timeIso,
+                        hasExactTime = true,
+                        defaultToStartOfDay = false,
+                        rollPastTimeToTomorrow = true,
+                    ).first ?: return null
+                else -> return null
+            }
+            resolved.add(ts to step.deliveryMode)
+        }
+        return resolved.sortedBy { it.first }.take(NagCurveHelper.MAX_TOTAL_COUNT)
+    }
+
+    private fun parseLocalIsoToMillis(
+        iso: String,
+        hasExactTime: Boolean,
+        defaultToStartOfDay: Boolean = false,
+        rollPastTimeToTomorrow: Boolean = true,
+    ): Pair<Long?, Boolean> {
         val clean = iso.trim()
         val lower = clean.lowercase(Locale.US)
         val now = System.currentTimeMillis()
 
-        // Handle keyword/relative strings defensively in case the model puts one in dueIso
-        if (lower == "now") return now to true
-        if (lower == "today") return endOfDayMillis(offsetDays = 0) to false
-        if (lower == "tomorrow") return endOfDayMillis(offsetDays = 1) to false
+        // Handle keyword/relative strings defensively in case the model puts one in an ISO field
+        if (lower == "now" || lower == "immediately") return now to true
+        if (lower == "today") {
+            return (if (defaultToStartOfDay) startOfDayMillis(0) else endOfDayMillis(0)) to false
+        }
+        if (lower == "tomorrow") {
+            return (if (defaultToStartOfDay) startOfDayMillis(1) else endOfDayMillis(1)) to false
+        }
         val relMatch = Regex("""(?:in\s+)?(\d+)\s*(min|mins|minute|minutes|m|hr|hrs|hour|hours|h)(?:\s+from\s+now)?""").matchEntire(lower)
         if (relMatch != null) {
             val amount = relMatch.groupValues[1].toLongOrNull() ?: 0L
@@ -1587,7 +2134,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     set(Calendar.MINUTE, tCal.get(Calendar.MINUTE))
                     set(Calendar.SECOND, 0)
                     set(Calendar.MILLISECOND, 0)
-                    if (timeInMillis < now - 5L * 60_000L) add(Calendar.DAY_OF_YEAR, 1)
+                    if (rollPastTimeToTomorrow && timeInMillis < now - 5L * 60_000L) {
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }
                 }
                 return cal.timeInMillis to true
             } catch (_: Exception) {
@@ -1595,10 +2144,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        // Try ISO-8601 with optional timezone/milliseconds, then standard local formats
+        // Try ISO-8601 with optional timezone/milliseconds (including ±HH:mm, ±HHmm, ±HH, Z), then standard local formats
         val tzFormats = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXX",
             "yyyy-MM-dd'T'HH:mm:ss.SSSX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXX",
             "yyyy-MM-dd'T'HH:mm:ssX",
+            "yyyy-MM-dd'T'HH:mmXXX",
+            "yyyy-MM-dd'T'HH:mmXX",
             "yyyy-MM-dd'T'HH:mmX",
         )
         for (pattern in tzFormats) {
@@ -1624,27 +2179,36 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 "yyyy-MM-dd HH:mm",
                 "yyyy-MM-dd h:mm a",
                 "yyyy-MM-dd h:mma",
+                "yyyy/MM/dd HH:mm:ss",
+                "yyyy/MM/dd HH:mm",
                 "yyyy-MM-dd",
+                "yyyy/MM/dd",
             )
         } else {
-            listOf("yyyy-MM-dd", "yyyy-MM-dd HH:mm")
+            listOf("yyyy-MM-dd", "yyyy/MM/dd", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm")
         }
         for (pattern in formats) {
             try {
                 val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
                 val date = fmt.parse(normalized) ?: continue
-                if (pattern == "yyyy-MM-dd") {
-                    // Date-only tasks stay in "Today" all day instead of turning overdue after 9:00 AM.
+                if (pattern == "yyyy-MM-dd" || pattern == "yyyy/MM/dd") {
                     val cal = Calendar.getInstance().apply {
                         time = date
-                        set(Calendar.HOUR_OF_DAY, 23)
-                        set(Calendar.MINUTE, 59)
-                        set(Calendar.SECOND, 59)
-                        set(Calendar.MILLISECOND, 0)
+                        if (defaultToStartOfDay) {
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        } else {
+                            set(Calendar.HOUR_OF_DAY, 23)
+                            set(Calendar.MINUTE, 59)
+                            set(Calendar.SECOND, 59)
+                            set(Calendar.MILLISECOND, 0)
+                        }
                     }
                     return cal.timeInMillis to false
                 }
-                return date.time to hasExactTime
+                return date.time to true
             } catch (_: Exception) {
                 // Try next format
             }
@@ -1666,10 +2230,17 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
                         set(Calendar.YEAR, currentYear)
                     }
-                    set(Calendar.HOUR_OF_DAY, 23)
-                    set(Calendar.MINUTE, 59)
-                    set(Calendar.SECOND, 59)
-                    set(Calendar.MILLISECOND, 0)
+                    if (defaultToStartOfDay) {
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    } else {
+                        set(Calendar.HOUR_OF_DAY, 23)
+                        set(Calendar.MINUTE, 59)
+                        set(Calendar.SECOND, 59)
+                        set(Calendar.MILLISECOND, 0)
+                    }
                 }
                 return cal.timeInMillis to false
             } catch (_: Exception) {
@@ -1683,7 +2254,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun resolveTaskDetails(
         taskId: Long,
         fallbackTitle: String?,
-    ): com.example.data.local.TaskWithDetails? {
+    ): TaskWithDetails? {
         if (taskId > 0L) {
             repository.getTaskWithDetails(taskId)?.let { return it }
         }
@@ -1697,6 +2268,22 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         return if (partial.size == 1) partial.first() else null
     }
 
+    private fun applySubtaskToggle(
+        subtasks: List<SubtaskEntity>,
+        targets: List<String>,
+        markCompleted: Boolean,
+    ): List<SubtaskEntity> {
+        if (targets.isEmpty() || subtasks.isEmpty()) return subtasks
+        val needles = targets.map { it.trim() }.filter { it.isNotEmpty() }
+        return subtasks.map { sub ->
+            val matched = needles.any { needle ->
+                sub.title.equals(needle, ignoreCase = true) ||
+                    sub.title.contains(needle, ignoreCase = true)
+            }
+            if (matched) sub.copy(isCompleted = markCompleted) else sub
+        }
+    }
+
     private fun shiftCustomNagScheduleJson(rawJson: String, deltaMillis: Long): String {
         val steps = NagCurveHelper.parseCustomSteps(rawJson)
         if (steps.isEmpty()) return rawJson
@@ -1704,6 +2291,14 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             steps.map { (it.triggerAtMillis + deltaMillis) to it.deliveryMode }
         )
     }
+
+    private fun startOfDayMillis(offsetDays: Int): Long = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, offsetDays)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
 
     private fun endOfDayMillis(offsetDays: Int): Long = Calendar.getInstance().apply {
         add(Calendar.DAY_OF_YEAR, offsetDays)

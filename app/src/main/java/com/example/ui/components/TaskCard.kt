@@ -1,9 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,10 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -42,12 +36,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -55,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.DeliveryMode
 import com.example.data.local.RecurrenceType
 import com.example.data.local.TaskEntity
@@ -86,93 +81,92 @@ fun TaskCard(
     isSelected: Boolean = false,
     isHighlighted: Boolean = false,
     isNotified: Boolean = false,
-    onClick: () -> Unit,
-    onToggleComplete: () -> Unit,
-    onToggleStar: () -> Unit,
-    onQuickReschedule: () -> Unit,
+    onClick: (Long) -> Unit,
+    onToggleComplete: (TaskEntity) -> Unit,
+    onToggleStar: (TaskEntity) -> Unit,
+    onQuickReschedule: (TaskEntity) -> Unit,
     modifier: Modifier = Modifier,
     nowMillis: Long = System.currentTimeMillis(),
 ) {
     val task = item.task
     val semantic = VigilThemeTokens.colors
+    val colorScheme = MaterialTheme.colorScheme
     val pColor = priorityColor(task.priority)
     val customIconOption = TaskIconCatalog.byKey(task.iconKey)
     val accentColor = when {
         task.iconColorHex != null -> Color(task.iconColorHex)
         customIconOption != null -> Color(customIconOption.suggestedColorHex)
-        task.isReminder -> MaterialTheme.colorScheme.tertiary
+        task.isReminder -> colorScheme.tertiary
         else -> pColor
     }
-    val now = nowMillis
     val trigger = task.effectiveTriggerMillis
-    val isOverdue = !task.isCompleted && !task.isReminder && trigger != null && trigger < now
+    val isOverdue = !task.isCompleted && !task.isReminder && trigger != null && trigger < nowMillis
     val isPinnedCard = !task.isCompleted && (isNotified || task.deliveryMode == DeliveryMode.PERSISTENT)
 
-    val cardBg by animateColorAsState(
-        targetValue = when {
-            isHighlighted -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            task.isCompleted -> MaterialTheme.colorScheme.surfaceContainerLow
-            else -> MaterialTheme.colorScheme.surface
-        },
-        label = "card_bg",
-    )
+    val cardBg = when {
+        isHighlighted -> colorScheme.primaryContainer.copy(alpha = 0.72f)
+        isSelected -> colorScheme.primaryContainer.copy(alpha = 0.55f)
+        task.isCompleted -> colorScheme.surfaceContainerLow
+        else -> colorScheme.surface
+    }
 
     val borderStroke = when {
-        isHighlighted -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        isHighlighted -> BorderStroke(2.dp, colorScheme.primary)
+        isSelected -> BorderStroke(1.5.dp, colorScheme.primary)
         isNotified && !task.isCompleted -> BorderStroke(1.5.dp, semantic.medium.copy(alpha = 0.7f))
         isOverdue -> BorderStroke(1.dp, semantic.critical.copy(alpha = 0.45f))
         task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM && !task.isCompleted ->
             BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
         isPinnedCard && task.isReminder -> BorderStroke(1.2.dp, accentColor.copy(alpha = 0.45f))
-        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        else -> BorderStroke(1.dp, colorScheme.outlineVariant)
+    }
+
+    val stripColor = when {
+        task.isCompleted -> colorScheme.outline.copy(alpha = 0.65f)
+        task.isReminder -> accentColor
+        else -> pColor
+    }
+
+    val preReminders = remember(task.preRemindersCsv) {
+        if (task.isNagging) emptyList() else task.preReminderMinutes
     }
 
     Surface(
-        onClick = onClick,
+        onClick = { onClick(task.id) },
         color = cardBg,
         shape = RoundedCornerShape(18.dp),
         border = borderStroke,
         tonalElevation = if (isSelected) 3.dp else 1.dp,
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (task.isCompleted) 0.72f else 1f)
             .testTag("task_card_${task.id}"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Min),
+                .drawBehind {
+                    drawRect(
+                        color = stripColor,
+                        size = Size(width = 5.dp.toPx(), height = size.height),
+                    )
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Precision priority / reminder color edge strip
-            Box(
-                modifier = Modifier
-                    .width(5.dp)
-                    .fillMaxHeight()
-                    .background(
-                        when {
-                            task.isCompleted -> MaterialTheme.colorScheme.outline
-                            task.isReminder -> accentColor
-                            else -> pColor
-                        }
-                    )
-            )
+            Spacer(modifier = Modifier.width(5.dp))
 
             // Tactile 48.dp leading target: Icon badge for Reminders, Checkbox circle for Tasks
             if (task.isReminder) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clickable(enabled = !task.isCompleted, onClick = onToggleComplete)
+                        .clickable(enabled = !task.isCompleted) { onToggleComplete(task) }
                         .semantics {
                             contentDescription = if (task.isCompleted) "Passed reminder" else "Acknowledge reminder"
                         }
                         .testTag("reminder_badge_${task.id}"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val badgeColor = if (task.isCompleted) MaterialTheme.colorScheme.outline else accentColor
+                    val badgeColor = if (task.isCompleted) colorScheme.outline else accentColor
                     Box(
                         modifier = Modifier
                             .size(30.dp)
@@ -197,25 +191,16 @@ fun TaskCard(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clickable(onClick = onToggleComplete)
+                        .clickable { onToggleComplete(task) }
                         .semantics {
                             contentDescription = if (task.isCompleted) "Mark task incomplete" else "Mark task complete"
                         }
                         .testTag("task_check_${task.id}"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val checkScale by animateFloatAsState(
-                        targetValue = if (task.isCompleted) 1.12f else 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "check_scale",
-                    )
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
-                            .scale(checkScale)
+                            .size(if (task.isCompleted) 26.dp else 24.dp)
                             .clip(CircleShape)
                             .background(if (task.isCompleted) semantic.success else Color.Transparent)
                             .border(
@@ -243,61 +228,62 @@ fun TaskCard(
                     .weight(1f)
                     .padding(vertical = 12.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (!task.isReminder && customIconOption != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(accentColor.copy(alpha = if (task.isCompleted) 0.14f else 0.22f))
-                                .border(
-                                    width = 1.dp,
-                                    color = accentColor.copy(alpha = if (task.isCompleted) 0.25f else 0.55f),
-                                    shape = CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = customIconOption.icon,
-                                contentDescription = customIconOption.label,
-                                tint = if (task.isCompleted) MaterialTheme.colorScheme.outline else accentColor,
-                                modifier = Modifier.size(13.dp),
+                if (customIconOption != null && !task.isReminder || list != null || task.isReminder) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!task.isReminder && customIconOption != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor.copy(alpha = if (task.isCompleted) 0.14f else 0.22f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = accentColor.copy(alpha = if (task.isCompleted) 0.25f else 0.55f),
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = customIconOption.icon,
+                                    contentDescription = customIconOption.label,
+                                    tint = if (task.isCompleted) colorScheme.outline else accentColor,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                        if (list != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(Color(list.colorHex), CircleShape)
+                            )
+                            Text(
+                                text = if (task.isReminder) "REMINDER · ${list.name.uppercase()}" else list.name.uppercase(),
+                                style = MonoTimeStyle.copy(fontSize = 10.sp),
+                                color = if (task.isReminder && !task.isCompleted) accentColor else colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        } else if (task.isReminder) {
+                            Text(
+                                text = "REMINDER",
+                                style = MonoTimeStyle.copy(fontSize = 10.sp),
+                                color = if (task.isCompleted) colorScheme.onSurfaceVariant else accentColor,
+                                maxLines = 1,
                             )
                         }
                     }
-                    if (list != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .background(Color(list.colorHex), CircleShape)
-                        )
-                        Text(
-                            text = if (task.isReminder) "REMINDER · ${list.name.uppercase()}" else list.name.uppercase(),
-                            style = MonoTimeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp)),
-                            color = if (task.isReminder && !task.isCompleted) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    } else if (task.isReminder) {
-                        Text(
-                            text = "REMINDER",
-                            style = MonoTimeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp)),
-                            color = if (task.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else accentColor,
-                            maxLines = 1,
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                 }
-
-                Spacer(modifier = Modifier.height(2.dp))
 
                 Text(
                     text = task.title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         textDecoration = if (task.isCompleted && !task.isReminder) TextDecoration.LineThrough else TextDecoration.None,
                     ),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (task.isCompleted) colorScheme.onSurfaceVariant else colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -307,14 +293,14 @@ fun TaskCard(
                     Text(
                         text = task.notes,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
                 val hasMetadata = trigger != null ||
-                    (!task.isNagging && task.preReminderMinutes.isNotEmpty()) ||
+                    preReminders.isNotEmpty() ||
                     (!task.isNagging && item.subtasks.isNotEmpty()) ||
                     task.recurrence != RecurrenceType.NONE ||
                     task.deliveryMode != DeliveryMode.STANDARD ||
@@ -325,18 +311,18 @@ fun TaskCard(
                     (isNotified && !task.isCompleted)
 
                 val isNagResting = task.isNagging && !task.isCompleted && !task.nagMissed &&
-                    task.nagWindowStartMillis != null && task.nagWindowStartMillis > now + 5_000L
+                    task.nagWindowStartMillis != null && task.nagWindowStartMillis > nowMillis + 5_000L
                 val showNagProgressBar = task.isNagging && !task.isCompleted && !task.nagMissed &&
                     !isNagResting && task.expirationTimeMillis != null
                 val nagProgress = if (showNagProgressBar) {
-                    TimeFormatters.nagWindowProgress(now, task.nagWindowStartMillis, task.expirationTimeMillis)
+                    TimeFormatters.nagWindowProgress(nowMillis, task.nagWindowStartMillis, task.expirationTimeMillis)
                 } else 0f
                 val nagAccentColor = when {
                     task.nagMissed -> semantic.critical
-                    isNagResting -> MaterialTheme.colorScheme.secondary
+                    isNagResting -> colorScheme.secondary
                     nagProgress >= 0.85f -> semantic.critical
                     nagProgress >= 0.50f -> semantic.medium
-                    else -> MaterialTheme.colorScheme.primary
+                    else -> colorScheme.primary
                 }
 
                 if (showNagProgressBar) {
@@ -346,7 +332,7 @@ fun TaskCard(
                             .fillMaxWidth()
                             .height(4.dp)
                             .clip(RoundedCornerShape(99.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .background(colorScheme.surfaceVariant),
                     ) {
                         Box(
                             modifier = Modifier
@@ -360,28 +346,28 @@ fun TaskCard(
 
                 if (task.isNagging && !task.isCompleted && !task.nagMissed) {
                     val nextNagLine = when {
-                        isNagResting && task.nextNagAtMillis != null && task.nextNagAtMillis > now -> {
-                            val whenText = if (TimeFormatters.isToday(task.nextNagAtMillis, now)) {
+                        isNagResting && task.nextNagAtMillis != null && task.nextNagAtMillis > nowMillis -> {
+                            val whenText = if (TimeFormatters.isToday(task.nextNagAtMillis, nowMillis)) {
                                 TimeFormatters.formatClockTime(task.nextNagAtMillis)
                             } else {
-                                TimeFormatters.formatDateTimeCompact(task.nextNagAtMillis, now)
+                                TimeFormatters.formatDateTimeCompact(task.nextNagAtMillis, nowMillis)
                             }
-                            "First nag · $whenText (${TimeFormatters.formatCountdown(task.nextNagAtMillis, now)})"
+                            "First nag · $whenText (${TimeFormatters.formatCountdown(task.nextNagAtMillis, nowMillis)})"
                         }
-                        task.nextNagAtMillis != null && task.nextNagAtMillis > now -> {
-                            val whenText = if (TimeFormatters.isToday(task.nextNagAtMillis, now)) {
+                        task.nextNagAtMillis != null && task.nextNagAtMillis > nowMillis -> {
+                            val whenText = if (TimeFormatters.isToday(task.nextNagAtMillis, nowMillis)) {
                                 TimeFormatters.formatClockTime(task.nextNagAtMillis)
                             } else {
-                                TimeFormatters.formatDateTimeCompact(task.nextNagAtMillis, now)
+                                TimeFormatters.formatDateTimeCompact(task.nextNagAtMillis, nowMillis)
                             }
-                            "Next nag · $whenText (${TimeFormatters.formatCountdown(task.nextNagAtMillis, now)})"
+                            "Next nag · $whenText (${TimeFormatters.formatCountdown(task.nextNagAtMillis, nowMillis)})"
                         }
                         task.nextNagAtMillis != null -> "Next nag · Firing soon"
-                        task.expirationTimeMillis != null && task.expirationTimeMillis > now -> {
-                            val expText = if (TimeFormatters.isToday(task.expirationTimeMillis, now)) {
+                        task.expirationTimeMillis != null && task.expirationTimeMillis > nowMillis -> {
+                            val expText = if (TimeFormatters.isToday(task.expirationTimeMillis, nowMillis)) {
                                 TimeFormatters.formatClockTime(task.expirationTimeMillis)
                             } else {
-                                TimeFormatters.formatDateTimeCompact(task.expirationTimeMillis, now)
+                                TimeFormatters.formatDateTimeCompact(task.expirationTimeMillis, nowMillis)
                             }
                             "Final alert · $expText"
                         }
@@ -401,9 +387,7 @@ fun TaskCard(
                             )
                             Text(
                                 text = nextNagLine,
-                                style = MonoTimeStyle.copy(
-                                    fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp),
-                                ),
+                                style = MonoTimeStyle.copy(fontSize = 11.sp),
                                 color = nagAccentColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -422,8 +406,8 @@ fun TaskCard(
                             MetaBadge(
                                 icon = TaskIconCatalog.resolveIcon(task.iconKey, isReminder = true),
                                 text = "Passed",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                bg = MaterialTheme.colorScheme.surfaceVariant,
+                                tint = colorScheme.onSurfaceVariant,
+                                bg = colorScheme.surfaceVariant,
                             )
                         }
                         if (isNotified && !task.isCompleted) {
@@ -446,31 +430,31 @@ fun TaskCard(
                                     task.dueTimeMillis,
                                     task.hasExactTime,
                                     task.snoozedUntilMillis,
-                                    now,
+                                    nowMillis,
                                 ),
                                 tint = when {
                                     isOverdue -> semantic.critical
                                     task.snoozedUntilMillis != null -> semantic.medium
                                     task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> pColor
-                                    else -> MaterialTheme.colorScheme.primary
+                                    else -> colorScheme.primary
                                 },
                                 bg = when {
                                     isOverdue -> semantic.critical.copy(alpha = 0.13f)
                                     task.snoozedUntilMillis != null -> semantic.medium.copy(alpha = 0.15f)
                                     task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM -> pColor.copy(alpha = 0.12f)
-                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                    else -> colorScheme.surfaceVariant
                                 },
                             )
                         }
 
-                        if (!task.isNagging && task.preReminderMinutes.isNotEmpty() && !task.isCompleted) {
+                        if (preReminders.isNotEmpty() && !task.isCompleted) {
                             MetaBadge(
                                 icon = Icons.Rounded.Schedule,
-                                text = task.preReminderMinutes.joinToString("·") {
+                                text = preReminders.joinToString("·") {
                                     if (it >= 60 && it % 60 == 0) "${it / 60}h" else "${it}m"
                                 } + " pre",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                tint = colorScheme.onSurfaceVariant,
+                                bg = colorScheme.surfaceVariant.copy(alpha = 0.7f),
                             )
                         }
 
@@ -479,26 +463,17 @@ fun TaskCard(
                             MetaBadge(
                                 icon = Icons.Rounded.Checklist,
                                 text = "$doneCount/${item.subtasks.size}",
-                                tint = if (doneCount == item.subtasks.size) semantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                                bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                tint = if (doneCount == item.subtasks.size) semantic.success else colorScheme.onSurfaceVariant,
+                                bg = colorScheme.surfaceVariant.copy(alpha = 0.7f),
                             )
                         }
 
                         if (task.recurrence != RecurrenceType.NONE && task.streakCount > 0) {
-                            val streakScale by animateFloatAsState(
-                                targetValue = if (task.isCompleted) 1.08f else 1f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                ),
-                                label = "streak_scale",
-                            )
                             MetaBadge(
                                 icon = Icons.Rounded.Star,
                                 text = "${task.streakCount} streak",
                                 tint = semantic.medium,
                                 bg = semantic.medium.copy(alpha = 0.16f),
-                                modifier = Modifier.scale(streakScale),
                             )
                         }
 
@@ -506,14 +481,14 @@ fun TaskCard(
                             val statusText = when {
                                 task.nagMissed -> "Expired"
                                 isNagResting -> {
-                                    val openLabel = TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, now)
+                                    val openLabel = TimeFormatters.formatDateTimeCompact(task.nagWindowStartMillis!!, nowMillis)
                                     val durSuffix = task.expirationTimeMillis?.let {
                                         " · ${TimeFormatters.formatIntervalFromMillis((it - task.nagWindowStartMillis).coerceAtLeast(60_000L))} window"
                                     }.orEmpty()
                                     "Opens $openLabel$durSuffix"
                                 }
                                 task.expirationTimeMillis != null ->
-                                    "Nagging · ${TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, now)}"
+                                    "Nagging · ${TimeFormatters.formatRemainingWindow(task.expirationTimeMillis, nowMillis)}"
                                 else -> "Nagging · Open-ended"
                             }
                             MetaBadge(
@@ -540,8 +515,8 @@ fun TaskCard(
                             MetaBadge(
                                 icon = Icons.Rounded.Repeat,
                                 text = repeatText,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                bg = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                                tint = colorScheme.tertiary,
+                                bg = colorScheme.tertiaryContainer.copy(alpha = 0.45f),
                             )
                         }
 
@@ -549,8 +524,8 @@ fun TaskCard(
                             MetaBadge(
                                 icon = Icons.Rounded.MusicNote,
                                 text = VigilSoundCatalog.displayLabel(task.soundKey, task.customSoundUri, task.customSoundLabel),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                tint = colorScheme.onSurfaceVariant,
+                                bg = colorScheme.surfaceVariant.copy(alpha = 0.6f),
                             )
                         }
                     }
@@ -563,25 +538,25 @@ fun TaskCard(
                 verticalArrangement = Arrangement.Center,
             ) {
                 IconButton(
-                    onClick = onToggleStar,
+                    onClick = { onToggleStar(task) },
                     modifier = Modifier.testTag("task_star_${task.id}"),
                 ) {
                     Icon(
                         imageVector = if (task.isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
                         contentDescription = if (task.isStarred) "Unstar task" else "Star task",
-                        tint = if (task.isStarred) semantic.medium else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (task.isStarred) semantic.medium else colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp),
                     )
                 }
                 if (!task.isCompleted && trigger != null) {
                     IconButton(
-                        onClick = onQuickReschedule,
+                        onClick = { onQuickReschedule(task) },
                         modifier = Modifier.testTag("task_snooze_${task.id}"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Snooze,
                             contentDescription = "Snooze or reschedule task",
-                            tint = if (isOverdue) semantic.critical else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isOverdue) semantic.critical else colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -615,7 +590,7 @@ private fun MetaBadge(
         )
         Text(
             text = text,
-            style = MonoTimeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit(10.5f, androidx.compose.ui.unit.TextUnitType.Sp)),
+            style = MonoTimeStyle.copy(fontSize = 10.5.sp),
             color = tint,
             maxLines = 1,
         )

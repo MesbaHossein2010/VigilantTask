@@ -73,6 +73,26 @@ fun ListsScreen(
     var listPendingDelete by remember { mutableStateOf<TaskListEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
+    val activeCountsByListId = remember(allTasks) {
+        val activeMap = HashMap<Long, Int>()
+        val alarmMap = HashMap<Long, Int>()
+        val totalMap = HashMap<Long, Int>()
+        allTasks.forEach { details ->
+            val t = details.task
+            totalMap[t.listId] = (totalMap[t.listId] ?: 0) + 1
+            if (!t.isCompleted) {
+                activeMap[t.listId] = (activeMap[t.listId] ?: 0) + 1
+                if (t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) {
+                    alarmMap[t.listId] = (alarmMap[t.listId] ?: 0) + 1
+                }
+            }
+        }
+        Triple(activeMap, alarmMap, totalMap)
+    }
+    val activeMap = activeCountsByListId.first
+    val alarmMap = activeCountsByListId.second
+    val totalMap = activeCountsByListId.third
+
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -112,8 +132,8 @@ fun ListsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(lists, key = { it.id }) { list ->
-                val listTasks = allTasks.filter { it.task.listId == list.id && !it.task.isCompleted }
-                val alarmCount = listTasks.count { it.task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM }
+                val activeCount = activeMap[list.id] ?: 0
+                val alarmCount = alarmMap[list.id] ?: 0
                 val accent = Color(list.colorHex)
 
                 Surface(
@@ -158,7 +178,7 @@ fun ListsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    text = "${listTasks.size} active",
+                                    text = "$activeCount active",
                                     style = MonoTimeStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -196,7 +216,7 @@ fun ListsScreen(
                         if (lists.size > 1) {
                             IconButton(
                                 onClick = {
-                                    val taskCount = allTasks.count { it.task.listId == list.id }
+                                    val taskCount = totalMap[list.id] ?: 0
                                     if (taskCount == 0) {
                                         onDeleteList(list, null)
                                     } else {

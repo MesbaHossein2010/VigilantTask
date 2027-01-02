@@ -26,9 +26,11 @@ import com.example.data.local.TaskEntity
 import com.example.data.local.VigilSoundCatalog
 import com.example.util.NagCurveHelper
 import com.example.util.TimeFormatters
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 object VigilNotificationHelper {
     const val CHANNEL_ALARM_ID = "vigil_full_screen_alarms_v1"
@@ -82,6 +84,12 @@ object VigilNotificationHelper {
 
     fun refreshActiveNotifications(context: Context) {
         getActiveNotifiedTaskIds(context)
+    }
+
+    suspend fun refreshActiveNotificationsAsync(context: Context) {
+        withContext(Dispatchers.IO) {
+            getActiveNotifiedTaskIds(context.applicationContext)
+        }
     }
 
     fun notificationIdForTask(taskId: Long, isPreReminder: Boolean = false, preMinutes: Int = 0): Int {

@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -7,6 +8,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
 
+@Immutable
 @Entity(tableName = "task_lists")
 data class TaskListEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -18,6 +20,7 @@ data class TaskListEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+@Immutable
 @Entity(
     tableName = "tasks",
     foreignKeys = [
@@ -85,18 +88,22 @@ data class TaskEntity(
     val deliveryMode: DeliveryMode get() = DeliveryMode.fromName(deliveryModeName)
     val recurrence: RecurrenceType get() = RecurrenceType.fromName(recurrenceName)
     val preReminderMinutes: List<Int>
-        get() = preRemindersCsv
-            .split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
-            .filter { it > 0 }
-            .distinct()
-            .sortedDescending()
+        get() = if (preRemindersCsv.isBlank()) {
+            emptyList()
+        } else {
+            preRemindersCsv
+                .split(',')
+                .mapNotNull { it.trim().toIntOrNull()?.takeIf { m -> m > 0 } }
+                .distinct()
+                .sortedDescending()
+        }
 
     /** The actual next trigger timestamp for the main alert/alarm (honoring snooze). */
     val effectiveTriggerMillis: Long?
         get() = snoozedUntilMillis ?: dueTimeMillis
 }
 
+@Immutable
 @Entity(
     tableName = "subtasks",
     foreignKeys = [
@@ -117,6 +124,7 @@ data class SubtaskEntity(
     val sortOrder: Int = 0,
 )
 
+@Immutable
 data class TaskWithDetails(
     @Embedded val task: TaskEntity,
     @Relation(
@@ -126,6 +134,7 @@ data class TaskWithDetails(
     val subtasks: List<SubtaskEntity> = emptyList(),
 )
 
+@Immutable
 @Entity(tableName = "focus_presets")
 data class FocusPresetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -154,11 +163,15 @@ data class FocusPresetEntity(
     val challengeType: UnlockChallengeType get() = UnlockChallengeType.fromName(challengeTypeName)
     val mathDifficulty: MathDifficulty get() = MathDifficulty.fromName(mathDifficultyName)
     val blockedPackagesSet: Set<String>
-        get() = blockedPackagesCsv
-            .split(",")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
+        get() = if (blockedPackagesCsv.isBlank()) {
+            emptySet()
+        } else {
+            blockedPackagesCsv
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }
 
     fun toSessionConfig(): FocusSessionState = FocusSessionState(
         isActive = false,
@@ -215,6 +228,7 @@ data class FocusPresetEntity(
     }
 }
 
+@Immutable
 @Entity(
     tableName = "focus_sessions",
     indices = [Index("startedAtMillis"), Index("presetId")],

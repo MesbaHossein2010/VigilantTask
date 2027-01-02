@@ -190,15 +190,18 @@ fun FocusScreen(
         strictGuard = preset.strictGuard
     }
 
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(focusSession.isActive) {
-        while (focusSession.isActive) {
-            nowMillis = System.currentTimeMillis()
-            delay(500L)
+    var nowSnapshot by remember(focusSession.isActive, focusSession.endTimeMillis) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(focusSession.isActive, focusSession.endTimeMillis) {
+        val remaining = focusSession.endTimeMillis - System.currentTimeMillis()
+        if (focusSession.isActive && remaining > 0L) {
+            delay(remaining + 50L)
+            nowSnapshot = System.currentTimeMillis()
         }
     }
 
-    val isCurrentlyActive = focusSession.isActive && focusSession.endTimeMillis > nowMillis
+    val isCurrentlyActive = focusSession.isActive && focusSession.endTimeMillis > nowSnapshot
 
     val buildConfig: () -> FocusSessionState = {
         FocusSessionState(
@@ -434,53 +437,10 @@ fun FocusScreen(
             }
 
             if (isCurrentlyActive) {
-                val accent = MaterialTheme.colorScheme.secondary
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "ACTIVE · ${focusSession.label.uppercase()}",
-                                    style = MonoTimeStyle,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                            }
-                            Text(
-                                text = formatCountdown(focusSession.remainingMillis(nowMillis)),
-                                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
-                        Button(
-                            onClick = onResumeActiveSession,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("focus_return_active_button"),
-                        ) {
-                            Text("Resume")
-                        }
-                    }
-                }
+                ActiveFocusBanner(
+                    focusSession = focusSession,
+                    onResumeActiveSession = onResumeActiveSession,
+                )
             }
 
             when (activeTab) {
@@ -663,5 +623,68 @@ fun FocusScreen(
                 editingPreset = null
             },
         )
+    }
+}
+
+@Composable
+private fun ActiveFocusBanner(
+    focusSession: FocusSessionState,
+    onResumeActiveSession: () -> Unit,
+) {
+    var nowMillis by remember(focusSession.isActive, focusSession.endTimeMillis) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(focusSession.isActive, focusSession.endTimeMillis) {
+        while (focusSession.isActive && System.currentTimeMillis() < focusSession.endTimeMillis) {
+            nowMillis = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val accent = MaterialTheme.colorScheme.secondary
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "ACTIVE · ${focusSession.label.uppercase()}",
+                        style = MonoTimeStyle,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                Text(
+                    text = formatCountdown(focusSession.remainingMillis(nowMillis)),
+                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+            Button(
+                onClick = onResumeActiveSession,
+                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("focus_return_active_button"),
+            ) {
+                Text("Resume")
+            }
+        }
     }
 }
