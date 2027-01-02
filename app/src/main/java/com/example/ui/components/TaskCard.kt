@@ -250,16 +250,21 @@ fun TaskCard(
                     if (!task.isReminder && customIconOption != null) {
                         Box(
                             modifier = Modifier
-                                .size(18.dp)
+                                .size(22.dp)
                                 .clip(CircleShape)
-                                .background(accentColor.copy(alpha = if (task.isCompleted) 0.14f else 0.2f)),
+                                .background(accentColor.copy(alpha = if (task.isCompleted) 0.14f else 0.22f))
+                                .border(
+                                    width = 1.dp,
+                                    color = accentColor.copy(alpha = if (task.isCompleted) 0.25f else 0.55f),
+                                    shape = CircleShape,
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = customIconOption.icon,
                                 contentDescription = customIconOption.label,
                                 tint = if (task.isCompleted) MaterialTheme.colorScheme.outline else accentColor,
-                                modifier = Modifier.size(11.dp),
+                                modifier = Modifier.size(13.dp),
                             )
                         }
                     }

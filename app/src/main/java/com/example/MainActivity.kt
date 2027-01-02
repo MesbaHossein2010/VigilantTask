@@ -502,6 +502,7 @@ private fun VigilRootApp(
                         viewModel.selectTab(AppTab.SETTINGS)
                     },
                     onRequestNotificationPermission = requestNotifPerm,
+                    settings = settings,
                     modifier = mod,
                 )
                 AppTab.LISTS -> ListsScreen(

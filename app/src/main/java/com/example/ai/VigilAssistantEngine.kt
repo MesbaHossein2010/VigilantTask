@@ -145,7 +145,7 @@ class VigilAssistantEngine(private val context: Context) {
                 put("isRenotifyOverdue", boolSchema("True on REGULAR tasks to automatically re-notify when overdue/ignored in notification shade. False if not requested or if isNagging=true or isReminder=true."))
                 put("renotifyIntervalMinutes", intSchema("Minutes between overdue re-notifications (1..1440) when isRenotifyOverdue=true (e.g. 15, 30, 60). Use 0 for default (30)."))
                 put("isReminder", boolSchema("True for pure time-based Reminders (no checkbox, never Overdue, calm Got it/Okay; birthdays, flights, events, meds check-ins, 'just remind me at 5pm'). False for regular or nagging tasks."))
-                put("iconKey", stringSchema("Optional curated icon key (e.g. cake, flight, meds, bell, work, code, fitness, money) or empty string for auto."))
+                put("iconKey", enumSchema(listOf("") + TaskIconCatalog.allIcons.map { it.key }, "Optional curated icon key (pick best match from ICON_CATALOG, or empty string for auto)."))
                 put("iconColorHex", stringSchema("Optional custom hex color like '#EC4899' for the icon badge, or empty string for auto."))
                 put("subtasks", JSONObject().apply {
                     put("type", "ARRAY")
@@ -187,7 +187,7 @@ class VigilAssistantEngine(private val context: Context) {
                 put("alarmVolumePercent", intSchema("Per-task Alert Volume 5..100 controlling alarms, nagging reminders, and notifications (soft=25, medium=55, loud=80, max=100)."))
                 put("isNagging", boolSchema("True to convert/set task as a nagging task (flexible time window; clears pre-reminders and due time); false for regular task."))
                 put("isReminder", boolSchema("True to convert to a pure Reminder (no checkbox/subtasks, never Overdue); false for regular task."))
-                put("iconKey", stringSchema("Optional curated icon key (empty string keeps/clears only when requested)."))
+                put("iconKey", enumSchema(listOf("") + TaskIconCatalog.allIcons.map { it.key }, "Curated icon key from ICON_CATALOG (empty string keeps existing icon)."))
                 put("iconColorHex", stringSchema("Optional '#RRGGBB' custom icon color for the task/reminder badge."))
                 put("windowStartIso", stringSchema("Updated nagging window start time yyyy-MM-dd'T'HH:mm or yyyy-MM-dd."))
                 put("windowDurationMinutes", intSchema("Updated nagging window length in minutes (e.g. 720 for 12h)."))
@@ -606,6 +606,43 @@ class VigilAssistantEngine(private val context: Context) {
                 webSources = sources,
                 searchError = searchErrorDetail,
             )
+        } else if (
+            firstParsed.actions.isEmpty() &&
+            firstParsed.clarification == null &&
+            looksLikeIconAssignmentClaim(effectivePrompt, firstParsed.reply)
+        ) {
+            VigilDiagnostics.warn(TAG, "Reply claimed icon assignment with actions=[]; auto-retrying once")
+            onProgressText("Applying icons…")
+            val retryAddon = "\nCRITICAL RETRY: Your previous reply claimed you assigned icons/colors, but emitted actions=[]. " +
+                "You MUST emit ONE `update_task` object inside `actions` for EACH task you want to update, with exact integer `taskId` from TASKS, valid `iconKey` from ICON_CATALOG, and `iconColorHex` (`#RRGGBB`)."
+            val retryRaw = executeStructuredTurn(
+                provider = provider,
+                apiKey = apiKey,
+                contextBlock = "$contextBlock$retryAddon",
+                effectivePrompt = effectivePrompt,
+                imageBytes = imageBytes,
+                onProgressText = onProgressText,
+            )
+            if (retryRaw.isNotBlank()) {
+                val retried = parseTurnJson(retryRaw)
+                if (retried.actions.isNotEmpty()) {
+                    retried.copy(searchQuery = "", webSources = emptyList(), searchError = null)
+                } else {
+                    retried.copy(
+                        searchQuery = "",
+                        webSources = emptyList(),
+                        searchError = null,
+                        parseWarnings = retried.parseWarnings + "The AI did not attach any task updates. Try naming the tasks or switching to a stronger model.",
+                    )
+                }
+            } else {
+                firstParsed.copy(
+                    searchQuery = "",
+                    webSources = emptyList(),
+                    searchError = null,
+                    parseWarnings = firstParsed.parseWarnings + "The AI did not attach any task updates. Try naming the tasks or switching to a stronger model.",
+                )
+            }
         } else {
             firstParsed.copy(searchQuery = "", webSources = emptyList(), searchError = null)
         }
@@ -1374,7 +1411,8 @@ class VigilAssistantEngine(private val context: Context) {
             ${TaskIconCatalog.aiCatalogPromptBlock}
 
             VIGIL HELP FACTS:
-            - Home (Tasks) screen opens with a sleek, borderless full-screen 24-hour Circular Day Timeline (00 top, 06 right, 12 bottom, 18 left) filling the entire viewport with a glowing upcoming gradient arc, muted gray elapsed time, minimal hour dots, luminous NOW ray & dot, subtle nagging window arc bands, and large crisp icon markers (circles for Tasks, rounded squares for Reminders, outer outline ring for Pinned items, soft halo for Starred items, dimmed gray for past items). Tap any marker for a floating preview card with an Edit button; use < Today > to browse other days.
+            - Home (Tasks) screen opens with a sleek, borderless full-screen 24-hour Circular Day Timeline (00 midnight top → 06 AM right → 12 PM bottom → 18 / 6 PM left, flowing clockwise) filling the entire viewport with a glowing upcoming gradient arc, muted gray elapsed time, subtle clockwise chevrons, luminous NOW ray & dot, and a top-right `?` guide button explaining the whole circle with visual examples.
+            - On the Day Timeline, the outer ring holds Tasks (large filled circles), Reminders (rounded squares), and tiny pre-reminder beads leading up to them; overlapping items nudge slightly aside with a thin connector stem pointing straight back to a tiny dot at their exact minute. The inner ring (shown only when a Nagging task falls on that day) draws translucent nagging window arcs plus every individual nag mark (small dot = Simple nag, outlined ring = Pinned nag, red diamond = Alarm nag). Tap any marker, nag dot, or pre-reminder bead to preview its exact time and edit it.
             - Swiping up (or tapping the subtle "Swipe up for tasks" pill at the bottom) smoothly scrolls the entire Day Timeline completely off screen to reveal any setup banners and collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Nagging Tasks, and Past — shared for completed tasks and passed one-time reminders with no strike-through), quick filters (All, High Priority, Starred), search, sort, and customizable Lists (any list — including the starter/default list — can be renamed or deleted as long as at least 1 list remains).
             - Creating items uses a sleek YouTube-Shorts-inspired center "+" button nested right in the middle of the symmetric bottom bar (Tasks | Lists | [ + ] | Focus | Settings): tap "+" to open the fanned 3-option arc (Task, Reminder, Nag) — OR press and hold "+" and slide your finger directly onto Task, Reminder, or Nag and release to launch it immediately with haptic feedback. The compact Vigil AI voice/chat button floats in the bottom-right corner on the Tasks screen.
             - Vigil has three first-class item types: Tasks (checkable, optional subtasks, priority colors, optional Overdue re-notify), Reminders (pure time-based notices with no checkbox/subtasks/Overdue pile-up; same Repeat, Pre-reminders, Alert Delivery Tiers, Sound, and Alert Volume; calm Okay/Got it with no completion chime; one-time reminders move to Past with a "Passed" badge), and Nagging Tasks (flexible time-window reminders with optional start/duration/expiration, repeating windows, escalation curve or Super Manual Mode, no subtasks).
@@ -1690,14 +1728,8 @@ class VigilAssistantEngine(private val context: Context) {
         } else emptyList()
 
         val isReminder = !isNagging && obj.optBoolean("isReminder", false)
-        val iconKey = (obj.optNonNullString("iconKey") ?: obj.optNonNullString("icon"))
-            ?.lowercase(Locale.US)
-            ?.takeIf { TaskIconCatalog.byKey(it) != null }.orEmpty()
-        val iconColorHex = parseOptionalHexColor(
-            obj.optNonNullString("iconColorHex")
-                ?: obj.optNonNullString("iconColor")
-                ?: obj.optNonNullString("badgeColor"),
-        )
+        val iconKey = parseIconKey(obj).orEmpty()
+        val iconColorHex = parseIconColor(obj, allowGenericColorHex = true)
         val alarmVol = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100)
         VigilDiagnostics.log(
             "Assistant",
@@ -1738,6 +1770,40 @@ class VigilAssistantEngine(private val context: Context) {
             8 -> runCatching { hexStr.toLong(16) }.getOrNull()
             else -> null
         }
+    }
+
+    private fun parseIconKey(obj: JSONObject): String? {
+        val raw = obj.optNonNullString("iconKey")
+            ?: obj.optNonNullString("icon_key")
+            ?: obj.optNonNullString("icon")
+            ?: obj.optNonNullString("iconName")
+            ?: obj.optNonNullString("icon_name")
+            ?: obj.optNonNullString("symbol")
+            ?: return null
+        val resolved = TaskIconCatalog.resolveKeyFlexible(raw)
+        if (resolved == null) {
+            VigilDiagnostics.warn(TAG, "Unrecognized AI iconKey='$raw'")
+        }
+        return resolved
+    }
+
+    private fun parseIconColor(obj: JSONObject, allowGenericColorHex: Boolean): Long? {
+        val raw = obj.optNonNullString("iconColorHex")
+            ?: obj.optNonNullString("icon_color_hex")
+            ?: obj.optNonNullString("iconColor")
+            ?: obj.optNonNullString("icon_color")
+            ?: obj.optNonNullString("badgeColor")
+            ?: obj.optNonNullString("badge_color")
+            ?: if (allowGenericColorHex) obj.optNonNullString("colorHex") ?: obj.optNonNullString("color") else null
+        return parseOptionalHexColor(raw)
+    }
+
+    private fun looksLikeIconAssignmentClaim(prompt: String, reply: String): Boolean {
+        val p = prompt.lowercase(Locale.US)
+        val r = reply.lowercase(Locale.US)
+        val promptMentionsIcons = "icon" in p || "symbol" in p || "badge" in p || "color" in p
+        if (!promptMentionsIcons) return false
+        return listOf("assigned", "updated", "added icon", "set icon", "gave each", "applied icon", "matched", "chosen icon").any { it in r }
     }
 
     private fun JSONObject.optNonNullString(key: String): String? {
@@ -1908,9 +1974,12 @@ class VigilAssistantEngine(private val context: Context) {
                 val dueIso = obj.optDueIso()
                 val dueInMinutes = obj.optPositiveInt("dueInMinutes")?.coerceAtMost(525_600)
                 val parsedPriority = parseTaskPriority(obj)
+                val parsedIconKey = parseIconKey(obj)
+                val parsedIconColor = parseIconColor(obj, allowGenericColorHex = true)
+                val rawKeys = obj.keys().asSequence().toList().joinToString(",")
                 VigilDiagnostics.log(
                     TAG,
-                    "Parsed update_task id=$id title=${fallbackTitle ?: "-"} prio=${parsedPriority?.name ?: "-"} dueIso=${dueIso ?: "-"} dueInMin=$dueInMinutes winStart=${obj.optNonNullString("windowStartIso") ?: "-"} exp=${obj.optNonNullString("expirationIso") ?: "-"}",
+                    "Parsed update_task id=$id title=${fallbackTitle ?: "-"} icon=${parsedIconKey ?: "-"} color=${parsedIconColor?.let { TaskIconCatalog.toHexRgb(it) } ?: "-"} prio=${parsedPriority?.name ?: "-"} dueIso=${dueIso ?: "-"} dueInMin=$dueInMinutes keys=[$rawKeys]",
                 )
                 AssistantAction.UpdateTask(
                     taskId = id,
@@ -1944,14 +2013,8 @@ class VigilAssistantEngine(private val context: Context) {
                     isRenotifyOverdue = if (obj.has("isRenotifyOverdue") && !obj.isNull("isRenotifyOverdue")) obj.optBoolean("isRenotifyOverdue") else null,
                     renotifyIntervalMinutes = obj.optPositiveInt("renotifyIntervalMinutes")?.coerceIn(1, 1440),
                     isReminder = if (obj.has("isReminder") && !obj.isNull("isReminder")) obj.optBoolean("isReminder") else null,
-                    iconKey = (obj.optNonNullString("iconKey") ?: obj.optNonNullString("icon"))
-                        ?.lowercase(Locale.US)
-                        ?.takeIf { TaskIconCatalog.byKey(it) != null },
-                    iconColorHex = parseOptionalHexColor(
-                        obj.optNonNullString("iconColorHex")
-                            ?: obj.optNonNullString("iconColor")
-                            ?: obj.optNonNullString("badgeColor"),
-                    ),
+                    iconKey = parsedIconKey,
+                    iconColorHex = parsedIconColor,
                     summary = summary,
                 )
             }

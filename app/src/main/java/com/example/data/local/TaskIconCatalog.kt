@@ -212,6 +212,67 @@ object TaskIconCatalog {
         return allIcons.firstOrNull { it.key == normalized }
     }
 
+    private val synonymMap: Map<String, String> = mapOf(
+        "briefcase" to "work", "office" to "work", "job" to "work", "meeting" to "work", "career" to "work", "report" to "work", "business" to "work",
+        "coding" to "code", "dev" to "code", "programming" to "code", "software" to "code", "debug" to "code", "developer" to "code", "github" to "code",
+        "school" to "study", "homework" to "study", "exam" to "study", "quiz" to "study", "course" to "study", "learn" to "study", "college" to "study", "university" to "study", "duolingo" to "study", "language" to "study", "flashcard" to "study",
+        "gym" to "fitness", "workout" to "fitness", "exercise" to "fitness", "run" to "fitness", "running" to "fitness", "lift" to "fitness", "yoga" to "fitness", "cardio" to "fitness", "training" to "fitness", "dumbbell" to "fitness", "sport" to "fitness",
+        "shop" to "shopping", "groceries" to "shopping", "grocery" to "shopping", "store" to "shopping", "buy" to "shopping", "errand" to "shopping", "errands" to "shopping", "market" to "shopping", "bag" to "shopping", "cart" to "shopping",
+        "cleaning" to "clean", "chore" to "clean", "chores" to "clean", "laundry" to "clean", "dishes" to "clean", "tidy" to "clean", "trash" to "clean", "vacuum" to "clean", "organize" to "clean", "home" to "clean", "house" to "clean",
+        "bill" to "money", "bills" to "money", "rent" to "money", "finance" to "money", "finances" to "money", "wallet" to "money", "bank" to "money", "tax" to "money", "taxes" to "money", "budget" to "money", "pay" to "money", "payment" to "money", "invoice" to "money", "expense" to "money",
+        "phone" to "call", "ring" to "call", "dial" to "call", "telephone" to "call", "mom" to "call", "dad" to "call",
+        "email" to "mail", "inbox" to "mail", "message" to "mail", "letter" to "mail", "envelope" to "mail", "reply" to "mail", "newsletter" to "mail",
+        "read" to "book", "reading" to "book", "journal" to "book", "notes" to "book", "article" to "book", "research" to "book", "library" to "book",
+        "focus" to "star", "important" to "star", "priority" to "star", "milestone" to "star", "goal" to "star", "highlight" to "star", "task" to "star",
+        "quick" to "bolt", "fast" to "bolt", "lightning" to "bolt", "urgent" to "bolt", "flash" to "bolt", "charge" to "bolt", "energy" to "bolt",
+        "fix" to "wrench", "repair" to "wrench", "maintenance" to "wrench", "diy" to "wrench", "tool" to "wrench", "build" to "wrench", "setup" to "wrench",
+        "health" to "heart", "doctor" to "heart", "dentist" to "heart", "wellness" to "heart", "therapy" to "heart", "selfcare" to "heart", "water" to "heart", "hydrate" to "heart", "hydration" to "heart", "love" to "heart", "plant" to "heart",
+        "meal" to "food", "eat" to "food", "cook" to "food", "cooking" to "food", "dinner" to "food", "lunch" to "food", "breakfast" to "food", "grocery" to "shopping", "recipe" to "food", "snack" to "food", "dining" to "food",
+        "pc" to "laptop", "computer" to "laptop", "mac" to "laptop", "backup" to "laptop", "design" to "laptop", "spreadsheet" to "laptop", "tech" to "laptop",
+        "alarm" to "bell", "reminder" to "bell", "notify" to "bell", "notification" to "bell", "alert" to "bell", "ping" to "bell",
+        "calendar" to "event", "appointment" to "event", "schedule" to "event", "booking" to "event", "conference" to "event", "webinar" to "event", "date" to "event",
+        "birthday" to "cake", "bday" to "cake", "anniversary" to "cake", "party" to "cake", "celebration" to "cake",
+        "travel" to "flight", "plane" to "flight", "airplane" to "flight", "airport" to "flight", "trip" to "flight", "vacation" to "flight", "fly" to "flight", "train" to "flight",
+        "pill" to "meds", "pills" to "meds", "medicine" to "meds", "medication" to "meds", "vitamin" to "meds", "vitamins" to "meds", "supplement" to "meds", "prescription" to "meds", "dose" to "meds",
+        "match" to "trophy", "game" to "trophy", "sports" to "trophy", "tournament" to "trophy", "race" to "trophy", "award" to "trophy", "win" to "trophy",
+        "concert" to "music", "song" to "music", "album" to "music", "podcast" to "music", "audio" to "music", "playlist" to "music", "piano" to "music", "guitar" to "music",
+        "show" to "movie", "tv" to "movie", "film" to "movie", "cinema" to "movie", "netflix" to "movie", "stream" to "movie", "theater" to "movie", "video" to "movie",
+        "morning" to "sun", "wake" to "sun", "wakeup" to "sun", "sunrise" to "sun", "sunny" to "sun", "daylight" to "sun", "outdoor" to "sun",
+        "night" to "moon", "sleep" to "moon", "bedtime" to "moon", "evening" to "moon", "midnight" to "moon", "bed" to "moon", "winddown" to "moon",
+        "present" to "gift", "holiday" to "gift", "delivery" to "gift", "package" to "gift", "surprise" to "gift", "box" to "gift",
+        "checkin" to "clock", "timer" to "clock", "standup" to "clock", "posture" to "clock", "time" to "clock", "watch" to "clock", "hour" to "clock",
+        "weather" to "umbrella", "rain" to "umbrella", "forecast" to "umbrella", "storm" to "umbrella",
+        "ride" to "car", "drive" to "car", "driving" to "car", "commute" to "car", "uber" to "car", "pickup" to "car", "parking" to "car", "fuel" to "car", "gas" to "car",
+        "break" to "coffee", "tea" to "coffee", "cafe" to "coffee", "espresso" to "coffee", "pause" to "coffee", "recharge" to "coffee",
+        "global" to "globe", "world" to "globe", "earth" to "globe", "international" to "globe", "timezone" to "globe", "launch" to "globe", "news" to "globe",
+    )
+
+    /**
+     * Resolves an AI-provided icon key tolerantly: supports exact keys, common prefixes
+     * (`ic_`, `icon_`, `task_icon_`), label matches, and natural synonyms.
+     */
+    fun resolveKeyFlexible(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().lowercase()
+            .removePrefix("taskiconcatalog.")
+            .removePrefix("icons.rounded.")
+            .removePrefix("ic_")
+            .removePrefix("icon_")
+            .replace("-", "")
+            .replace(" ", "")
+        if (cleaned.isEmpty() || cleaned == "auto" || cleaned == "none" || cleaned == "null") return null
+        allIcons.firstOrNull { it.key == cleaned }?.let { return it.key }
+        allIcons.firstOrNull { it.label.lowercase().replace("-", "") == cleaned }?.let { return it.key }
+        synonymMap[cleaned]?.let { return it }
+        // Substring fallback for phrases like "birthday_cake" or "grocery_shop"
+        val rawTokens = raw.trim().lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        for (tok in rawTokens) {
+            allIcons.firstOrNull { it.key == tok }?.let { return it.key }
+            synonymMap[tok]?.let { return it }
+        }
+        return null
+    }
+
     fun resolveIcon(key: String?, isReminder: Boolean): ImageVector {
         byKey(key)?.let { return it.icon }
         return if (isReminder) Icons.Rounded.Notifications else Icons.Rounded.Star

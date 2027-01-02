@@ -1009,6 +1009,10 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     val nextReminder = if (nextNagging) false else (action.isReminder ?: old.isReminder)
                     val nextRenotify = if (nextNagging || nextReminder) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
                     val nextRenotifyMins = (action.renotifyIntervalMinutes ?: old.renotifyIntervalMinutes).coerceIn(1, 1440)
+                    val resolvedIconKey = action.iconKey ?: old.iconKey
+                    val resolvedIconColorHex = action.iconColorHex
+                        ?: old.iconColorHex
+                        ?: action.iconKey?.let { com.example.data.local.TaskIconCatalog.byKey(it)?.suggestedColorHex }
                     val updated = old.copy(
                         listId = newListId,
                         title = action.title ?: old.title,
@@ -1032,8 +1036,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         isRenotifyOverdue = nextRenotify,
                         renotifyIntervalMinutes = nextRenotifyMins,
                         isReminder = nextReminder,
-                        iconKey = action.iconKey ?: old.iconKey,
-                        iconColorHex = action.iconColorHex ?: old.iconColorHex,
+                        iconKey = resolvedIconKey,
+                        iconColorHex = resolvedIconColorHex,
                     )
                     if (updated == old) {
                         VigilDiagnostics.warn(TAG, "UpdateTask no-op: id=${old.id} title=${old.title}")
@@ -1042,7 +1046,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     repository.saveTask(updated, existing.subtasks)
                     VigilDiagnostics.log(
                         TAG,
-                        "UpdateTask saved id=${updated.id} due=${updated.dueTimeMillis} winStart=${updated.nagWindowStartMillis} exp=${updated.expirationTimeMillis} customShifted=${nextCustomJson != old.customNagScheduleJson}",
+                        "UpdateTask saved id=${updated.id} icon=${updated.iconKey.ifBlank { "-" }} color=${updated.iconColorHex?.let { com.example.data.local.TaskIconCatalog.toHexRgb(it) } ?: "-"} due=${updated.dueTimeMillis} winStart=${updated.nagWindowStartMillis} exp=${updated.expirationTimeMillis} customShifted=${nextCustomJson != old.customNagScheduleJson}",
                     )
                     val extras = buildList {
                         if (!updated.isNagging && (updated.dueTimeMillis != old.dueTimeMillis || updated.hasExactTime != old.hasExactTime)) {
@@ -1083,6 +1087,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             add("Re-notify ${TimeFormatters.formatIntervalCompact(updated.renotifyIntervalMinutes)}")
                         } else if (action.isRenotifyOverdue == false) {
                             add("Re-notify off")
+                        }
+                        if (action.iconKey != null && updated.iconKey.isNotBlank()) {
+                            add("Icon: ${com.example.data.local.TaskIconCatalog.shortLabel(updated.iconKey)}")
+                        }
+                        if ((action.iconColorHex != null || (action.iconKey != null && updated.iconColorHex != old.iconColorHex)) && updated.iconColorHex != null) {
+                            add(com.example.data.local.TaskIconCatalog.toHexRgb(updated.iconColorHex))
                         }
                     }.joinToString(" · ")
                     val suffix = if (extras.isNotEmpty()) " · $extras" else ""

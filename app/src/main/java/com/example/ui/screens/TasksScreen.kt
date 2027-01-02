@@ -83,6 +83,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.alarm.VigilNotificationHelper
+import com.example.data.local.AlarmSettings
 import com.example.data.local.SmartList
 import com.example.data.local.SortOption
 import com.example.data.local.TaskEntity
@@ -133,6 +134,7 @@ fun TasksScreen(
     onOpenAlarmSettings: () -> Unit,
     onOpenOemLockScreenGuide: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit,
+    settings: AlarmSettings = AlarmSettings(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -519,6 +521,7 @@ fun TasksScreen(
                             listsById = listsById,
                             nowMillis = now,
                             onItemClick = onTaskClick,
+                            settings = settings,
                             viewportHeightDp = viewportHeight,
                             onScrollToTasks = {
                                 scope.launch { listState.animateScrollToItem(1) }
