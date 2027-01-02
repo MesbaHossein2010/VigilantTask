@@ -602,6 +602,7 @@ fun DayTimelineClock(
             val dialSizePx = with(density) { dialSizeDp.toPx() }
             // Leave comfortable outer room for nudged markers + labels
             val ringRadiusPx = dialSizePx * 0.365f
+            val preRadiusPx = ringRadiusPx * 0.83f
             val ringStrokePx = with(density) { 6.dp.toPx() }
             val glowStrokePx = with(density) { 12.dp.toPx() }
             val nagRingGapPx = (dialSizePx * 0.095f).coerceIn(
@@ -813,6 +814,20 @@ fun DayTimelineClock(
                         }
                     }
 
+                    val preRadiusPx = ringRadiusPx * 0.83f
+                    preReminderBeads.forEach { bead ->
+                        val rad = bead.angleDeg * PI / 180.0
+                        val cosA = cos(rad).toFloat()
+                        val sinA = sin(rad).toFloat()
+                        drawLine(
+                            color = if (bead.isPast) stemColor.copy(alpha = 0.3f) else bead.color.copy(alpha = 0.45f),
+                            start = Offset(center.x + preRadiusPx * cosA, center.y + preRadiusPx * sinA),
+                            end = Offset(center.x + ringRadiusPx * cosA, center.y + ringRadiusPx * sinA),
+                            strokeWidth = with(density) { 1.dp.toPx() },
+                            cap = StrokeCap.Round,
+                        )
+                    }
+
                     // Minimalist glowing NOW ray & pinpoint orb (only on Today)
                     if (dayOffset == 0) {
                         val rad = nowAngleDeg * PI / 180.0
@@ -954,8 +969,8 @@ fun DayTimelineClock(
                         modifier = Modifier
                             .offset {
                                 IntOffset(
-                                    x = (ringRadiusPx * cos(rad)).roundToInt(),
-                                    y = (ringRadiusPx * sin(rad)).roundToInt(),
+                                    x = (preRadiusPx * cos(rad)).roundToInt(),
+                                    y = (preRadiusPx * sin(rad)).roundToInt(),
                                 )
                             }
                             .minimumInteractiveComponentSize()

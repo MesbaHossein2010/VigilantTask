@@ -216,8 +216,8 @@ class TodayListWidgetProvider : AppWidgetProvider() {
                 val timelineHeightPx = (timelineSizeDp * density).toInt()
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                     if (config.displayMode == WidgetDisplayMode.TIMELINE_ONLY) {
-                        views.setViewLayoutHeight(R.id.widget_timeline_image, 0f, android.util.TypedValue.COMPLEX_UNIT_PX)
-                        views.setViewLayoutMargin(R.id.widget_timeline_image, RemoteViews.MARGIN_BOTTOM, 0f, android.util.TypedValue.COMPLEX_UNIT_PX)
+                        val fullTimelinePx = (maxOf(minH - 28, 220) * density)
+                        views.setViewLayoutHeight(R.id.widget_timeline_image, fullTimelinePx, android.util.TypedValue.COMPLEX_UNIT_PX)
                     } else {
                         views.setViewLayoutHeight(R.id.widget_timeline_image, timelineHeightPx.toFloat(), android.util.TypedValue.COMPLEX_UNIT_PX)
                     }

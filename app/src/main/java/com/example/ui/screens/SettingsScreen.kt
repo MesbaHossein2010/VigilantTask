@@ -1628,55 +1628,84 @@ private fun InAppUpdatesCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        // Release channel selector (Stable vs Preview/Beta)
+        // Release channel selector (Stable as primary, Unstable hidden/discreetly at the bottom)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "Update Channel",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            val isPreview = settings.updateChannel == UpdateChannel.PREVIEW
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                UpdateChannel.entries.forEach { channel ->
-                    val selected = settings.updateChannel == channel
-                    val btnModifier = Modifier
-                        .weight(1f)
-                        .testTag("update_channel_${channel.name.lowercase()}")
-                    if (selected) {
-                        Button(
-                            onClick = { },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = btnModifier,
-                        ) {
-                            Text(channel.label, maxLines = 1)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                onUpdateSettings {
-                                    it.copy(
-                                        updateChannel = channel,
-                                        updateIgnoredVersionKey = "",
-                                        updateRemindAfterMillis = 0L,
-                                    )
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = btnModifier,
-                        ) {
-                            Text(channel.label, maxLines = 1)
-                        }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Update Channel",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (isPreview) "Unstable Preview Channel active" else UpdateChannel.STABLE.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                if (isPreview) {
+                    Button(
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    updateChannel = UpdateChannel.STABLE,
+                                    updateIgnoredVersionKey = "",
+                                    updateRemindAfterMillis = 0L,
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("update_channel_stable"),
+                    ) {
+                        Text("Switch to Stable", maxLines = 1)
+                    }
+                } else {
+                    Button(
+                        onClick = { },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("update_channel_stable"),
+                    ) {
+                        Text("Stable (Active)", maxLines = 1)
                     }
                 }
             }
-            Text(
-                text = settings.updateChannel.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (settings.updateChannel == UpdateChannel.PREVIEW) {
+
+            // Discreet, small toggle at the bottom for Unstable / Preview channel so normal users don't click it by accident
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = {
+                        val nextChannel = if (isPreview) UpdateChannel.STABLE else UpdateChannel.PREVIEW
+                        onUpdateSettings {
+                            it.copy(
+                                updateChannel = nextChannel,
+                                updateIgnoredVersionKey = "",
+                                updateRemindAfterMillis = 0L,
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("toggle_preview_channel_btn"),
+                ) {
+                    Text(
+                        text = if (isPreview) "Preview Channel active (Tap to switch to Stable)" else "Switch to Unstable Channel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (isPreview) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = semantic.medium.copy(alpha = 0.12f),
@@ -1705,7 +1734,7 @@ private fun InAppUpdatesCard(
                                 color = semantic.medium,
                             )
                             Text(
-                                text = "Unstable releases may be buggy, incomplete, or not work properly. Use them only for testing. Only Stable releases send update notifications.",
+                                text = "Unstable releases may be buggy or incomplete. Only use for testing.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
