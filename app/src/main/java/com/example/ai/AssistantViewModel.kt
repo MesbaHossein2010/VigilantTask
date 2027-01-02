@@ -784,7 +784,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             recurrenceIntervalDays = action.recurrenceIntervalDays,
                         )
                     } else null
-                    val effectiveRenotify = !action.isNagging && action.isRenotifyOverdue
+                    val effectiveReminder = !action.isNagging && action.isReminder
+                    val effectiveRenotify = !action.isNagging && !effectiveReminder && action.isRenotifyOverdue
                     val effectiveRenotifyMins = action.renotifyIntervalMinutes.coerceIn(1, 1440)
                     val entity = TaskEntity(
                         listId = listId,
@@ -807,8 +808,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         nagMissed = false,
                         isRenotifyOverdue = effectiveRenotify,
                         renotifyIntervalMinutes = effectiveRenotifyMins,
+                        isReminder = effectiveReminder,
+                        iconKey = action.iconKey,
+                        iconColorHex = action.iconColorHex,
                     )
-                    val subs = if (action.isNagging) {
+                    val subs = if (action.isNagging || effectiveReminder) {
                         emptyList()
                     } else {
                         action.subtasks.mapIndexed { idx, title ->
@@ -827,7 +831,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         dueMillis != null -> TimeFormatters.formatDueSummary(dueMillis, resolvedExact)
                         else -> "Scheduled"
                     }
-                    val prioLabel = action.priority.name.lowercase().replaceFirstChar { it.uppercase() }
+                    val prioLabel = if (effectiveReminder) "Reminder" else action.priority.name.lowercase().replaceFirstChar { it.uppercase() }
                     val deliveryLabel = when (delivery) {
                         DeliveryMode.PERSISTENT -> "Pinned"
                         DeliveryMode.FULL_SCREEN_ALARM -> "Alarm (${resolvedVol}%)"
@@ -838,7 +842,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     } else ""
                     val renotifySuffix = if (effectiveRenotify) " · Re-notify ${TimeFormatters.formatIntervalCompact(effectiveRenotifyMins)}" else ""
                     AppliedActionBadge(
-                        label = "Added: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel$repeatSuffix$renotifySuffix",
+                        label = "${if (effectiveReminder) "Reminder" else "Added"}: ${action.title} · $whenLabel · $prioLabel · $deliveryLabel$repeatSuffix$renotifySuffix",
                         succeeded = true,
                     )
                 }
@@ -1002,7 +1006,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             recurrenceIntervalDays = old.recurrenceIntervalDays,
                         )
                     } else null
-                    val nextRenotify = if (nextNagging) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
+                    val nextReminder = if (nextNagging) false else (action.isReminder ?: old.isReminder)
+                    val nextRenotify = if (nextNagging || nextReminder) false else (action.isRenotifyOverdue ?: old.isRenotifyOverdue)
                     val nextRenotifyMins = (action.renotifyIntervalMinutes ?: old.renotifyIntervalMinutes).coerceIn(1, 1440)
                     val updated = old.copy(
                         listId = newListId,
@@ -1026,6 +1031,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         nagMissed = nextNagMissed,
                         isRenotifyOverdue = nextRenotify,
                         renotifyIntervalMinutes = nextRenotifyMins,
+                        isReminder = nextReminder,
+                        iconKey = action.iconKey ?: old.iconKey,
+                        iconColorHex = action.iconColorHex ?: old.iconColorHex,
                     )
                     if (updated == old) {
                         VigilDiagnostics.warn(TAG, "UpdateTask no-op: id=${old.id} title=${old.title}")
@@ -1087,12 +1095,17 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             "Couldn't find task ${action.fallbackTitle?.let { "\"$it\"" } ?: "#${action.taskId}"}",
                             false,
                         )
-                    repository.completeTask(existing.task.id, action.completed)
-                    if (action.completed && settings.taskCompletionSoundEnabled) {
-                        AlarmAudioPlayer.playCompletionChime(app, settings.taskCompletionSoundKey)
+                    if (existing.task.isReminder && action.completed) {
+                        repository.acknowledgeReminder(existing.task.id)
+                        AppliedActionBadge(label = "Acknowledged: ${existing.task.title}", succeeded = true)
+                    } else {
+                        repository.completeTask(existing.task.id, action.completed)
+                        if (action.completed && settings.taskCompletionSoundEnabled) {
+                            AlarmAudioPlayer.playCompletionChime(app, settings.taskCompletionSoundKey)
+                        }
+                        val verb = if (action.completed) "Completed" else "Reopened"
+                        AppliedActionBadge(label = "$verb: ${existing.task.title}", succeeded = true)
                     }
-                    val verb = if (action.completed) "Completed" else "Reopened"
-                    AppliedActionBadge(label = "$verb: ${existing.task.title}", succeeded = true)
                 }
 
                 is AssistantAction.RescheduleTask -> {

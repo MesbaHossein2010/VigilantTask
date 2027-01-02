@@ -73,6 +73,9 @@ object TaskBackupManager {
                     put("renotifyIntervalMinutes", task.renotifyIntervalMinutes)
                     put("snoozedUntilMillis", task.snoozedUntilMillis ?: JSONObject.NULL)
                     put("snoozeCount", task.snoozeCount)
+                    put("isReminder", task.isReminder)
+                    put("iconKey", task.iconKey)
+                    put("iconColorHex", task.iconColorHex ?: JSONObject.NULL)
                     put("createdAt", task.createdAt)
                     put("updatedAt", task.updatedAt)
                 }
@@ -182,6 +185,9 @@ object TaskBackupManager {
             val oldTaskId = obj.getLong("id")
             val mappedListId = listIdMap[obj.optLong("listId", -1L)] ?: fallbackListId
             val importedNagging = obj.optBoolean("isNagging", false)
+            val importedReminder = !importedNagging && obj.optBoolean("isReminder", false)
+            val importedIconKey = obj.optString("iconKey", "")
+            val importedIconColor = if (obj.isNull("iconColorHex")) null else obj.optLong("iconColorHex")
             val newTaskId = dao.insertTask(
                 TaskEntity(
                     listId = mappedListId,
@@ -216,10 +222,13 @@ object TaskBackupManager {
                     customNagScheduleJson = if (importedNagging) obj.optString("customNagScheduleJson", "") else "",
                     streakCount = obj.optInt("streakCount", 0),
                     lastStreakDateKey = obj.optString("lastStreakDateKey", ""),
-                    isRenotifyOverdue = if (importedNagging) false else obj.optBoolean("isRenotifyOverdue", false),
+                    isRenotifyOverdue = if (importedNagging || importedReminder) false else obj.optBoolean("isRenotifyOverdue", false),
                     renotifyIntervalMinutes = obj.optInt("renotifyIntervalMinutes", 30).coerceIn(1, 1440),
                     snoozedUntilMillis = if (obj.isNull("snoozedUntilMillis")) null else obj.getLong("snoozedUntilMillis"),
                     snoozeCount = obj.optInt("snoozeCount", 0),
+                    isReminder = importedReminder,
+                    iconKey = importedIconKey,
+                    iconColorHex = importedIconColor,
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                     updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                 )

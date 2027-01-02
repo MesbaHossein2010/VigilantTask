@@ -97,6 +97,13 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
     private val _newTaskIsNagging = MutableStateFlow(false)
     val newTaskIsNagging: StateFlow<Boolean> = _newTaskIsNagging.asStateFlow()
 
+    private val _newTaskIsReminder = MutableStateFlow(false)
+    val newTaskIsReminder: StateFlow<Boolean> = _newTaskIsReminder.asStateFlow()
+
+    // Briefly highlights and scrolls to a task card when opened from a notification tap (no editor auto-open)
+    private val _highlightedTaskId = MutableStateFlow<Long?>(null)
+    val highlightedTaskId: StateFlow<Long?> = _highlightedTaskId.asStateFlow()
+
     private val _rescheduleTarget = MutableStateFlow<TaskEntity?>(null)
     val rescheduleTarget: StateFlow<TaskEntity?> = _rescheduleTarget.asStateFlow()
 
@@ -132,28 +139,59 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
     fun openNewTaskEditor(defaultPriority: TaskPriority = TaskPriority.MEDIUM) {
         _newTaskDefaultPriority.value = defaultPriority
         _newTaskIsNagging.value = false
+        _newTaskIsReminder.value = false
+        _editingTaskId.value = 0L
+    }
+
+    fun openNewReminderEditor(defaultPriority: TaskPriority = TaskPriority.MEDIUM) {
+        _newTaskDefaultPriority.value = defaultPriority
+        _newTaskIsNagging.value = false
+        _newTaskIsReminder.value = true
         _editingTaskId.value = 0L
     }
 
     fun openNewNaggingTaskEditor(defaultPriority: TaskPriority = TaskPriority.MEDIUM) {
         _newTaskDefaultPriority.value = defaultPriority
         _newTaskIsNagging.value = true
+        _newTaskIsReminder.value = false
         _editingTaskId.value = 0L
     }
 
     fun switchNewTaskEditorToNagging() {
         _newTaskIsNagging.value = true
+        _newTaskIsReminder.value = false
         _editingTaskId.value = 0L
+    }
+
+    fun switchNewTaskEditorToReminder() {
+        _newTaskIsNagging.value = false
+        _newTaskIsReminder.value = true
+        _editingTaskId.value = 0L
+    }
+
+    fun highlightTaskFromNotification(taskId: Long) {
+        _selectedTab.value = AppTab.TASKS
+        _selectedSmartList.value = SmartList.ALL
+        _selectedCustomListId.value = null
+        _highlightedTaskId.value = taskId
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(3500L)
+            if (_highlightedTaskId.value == taskId) {
+                _highlightedTaskId.value = null
+            }
+        }
     }
 
     fun openTaskEditor(taskId: Long) {
         _newTaskIsNagging.value = false
+        _newTaskIsReminder.value = false
         _editingTaskId.value = taskId
     }
 
     fun closeTaskEditor() {
         _editingTaskId.value = null
         _newTaskIsNagging.value = false
+        _newTaskIsReminder.value = false
     }
 
     fun openRescheduleDialog(task: TaskEntity) {
@@ -175,10 +213,13 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
             val msg = when {
                 task.isNagging ->
                     "Nagging task set · ${task.nagTotalCount} reminders"
+                task.isReminder && task.dueTimeMillis != null ->
+                    "Reminder set for ${TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime)}"
                 task.effectiveTriggerMillis != null && task.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM ->
                     "Alarm set for ${TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime, task.snoozedUntilMillis)}"
                 task.dueTimeMillis != null ->
                     "Scheduled for ${TimeFormatters.formatDueSummary(task.dueTimeMillis, task.hasExactTime)}"
+                task.isReminder -> "Reminder saved"
                 else -> "Task saved"
             }
             _messages.emit(SnackbarMessage.Info(msg))
@@ -187,6 +228,15 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleTaskCompleted(task: TaskEntity) {
         viewModelScope.launch {
+            if (task.isReminder && !task.isCompleted) {
+                val rolledId = repository.acknowledgeReminder(task.id)
+                _messages.emit(
+                    SnackbarMessage.Info(
+                        if (rolledId != null) "Moved to next repeat" else "Moved \"${task.title}\" to Past"
+                    )
+                )
+                return@launch
+            }
             val newState = !task.isCompleted
             val nextId = repository.completeTask(task.id, newState)
             if (newState) {
@@ -243,7 +293,7 @@ class VigilViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCompleted() {
         viewModelScope.launch {
             repository.clearCompleted()
-            _messages.emit(SnackbarMessage.Info("Completed tasks cleared"))
+            _messages.emit(SnackbarMessage.Info("Past items cleared"))
         }
     }
 

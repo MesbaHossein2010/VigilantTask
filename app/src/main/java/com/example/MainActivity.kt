@@ -51,10 +51,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FabPosition
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -95,6 +97,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AssistantViewModel
 import com.example.ai.QuickVoiceState
@@ -269,7 +272,7 @@ class MainActivity : ComponentActivity() {
             ?: intent.getLongExtra("extra_task_id", -1L).takeIf { it > 0L }
         if (taskId != null) {
             viewModel.selectTab(AppTab.TASKS)
-            viewModel.openTaskEditor(taskId)
+            viewModel.highlightTaskFromNotification(taskId)
             intent.removeExtra(VigilNotificationHelper.EXTRA_TASK_ID)
             intent.removeExtra("extra_task_id")
         }
@@ -299,6 +302,8 @@ private fun VigilRootApp(
     val editingTaskId by viewModel.editingTaskId.collectAsStateWithLifecycle()
     val newTaskDefaultPriority by viewModel.newTaskDefaultPriority.collectAsStateWithLifecycle()
     val newTaskIsNagging by viewModel.newTaskIsNagging.collectAsStateWithLifecycle()
+    val newTaskIsReminder by viewModel.newTaskIsReminder.collectAsStateWithLifecycle()
+    val highlightedTaskId by viewModel.highlightedTaskId.collectAsStateWithLifecycle()
     val rescheduleTarget by viewModel.rescheduleTarget.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -473,6 +478,7 @@ private fun VigilRootApp(
                     selectedSmartList = selectedSmartList,
                     selectedCustomListId = selectedCustomListId,
                     selectedTaskId = editingTaskId?.takeIf { it > 0L },
+                    highlightedTaskId = highlightedTaskId,
                     searchQuery = searchQuery,
                     sortOption = sortOption,
                     onSelectSmartList = viewModel::selectSmartList,
@@ -573,6 +579,30 @@ private fun VigilRootApp(
                                             imageVector = Icons.Rounded.Add,
                                             contentDescription = "Add task",
                                             tint = MaterialTheme.colorScheme.onSecondary,
+                                        )
+                                    }
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.28f),
+                                        thickness = 1.dp,
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .background(MaterialTheme.colorScheme.tertiary)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "New reminder",
+                                                onClick = { viewModel.openNewReminderEditor() },
+                                            )
+                                            .testTag("fab_add_reminder_rail"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Notifications,
+                                            contentDescription = "New reminder",
+                                            tint = MaterialTheme.colorScheme.onTertiary,
+                                            modifier = Modifier.size(21.dp),
                                         )
                                     }
                                     HorizontalDivider(
@@ -696,11 +726,13 @@ private fun VigilRootApp(
                                     onClose = viewModel::closeTaskEditor,
                                 )
                             } else {
+                                val editingIsReminder = if (editingExisting != null) editingExisting.task.isReminder else newTaskIsReminder
                                 TaskEditorContent(
                                     existing = editingExisting,
                                     lists = lists,
                                     settings = settings,
                                     defaultPriority = newTaskDefaultPriority,
+                                    forceReminder = editingIsReminder,
                                     onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = false) },
                                     onDelete = viewModel::deleteTask,
                                     onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },
@@ -769,11 +801,15 @@ private fun VigilRootApp(
                         }
                     }
                 },
+                floatingActionButtonPosition = FabPosition.Center,
                 floatingActionButton = {
                     if (selectedTab == AppTab.TASKS) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
                         ) {
                             if (!aiButtonDismissed) {
                                 VigilAiFab(
@@ -784,24 +820,26 @@ private fun VigilRootApp(
                                 )
                             }
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.secondary,
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.height(48.dp),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                         modifier = Modifier
+                                            .weight(1f)
                                             .fillMaxHeight()
-                                            .widthIn(min = 48.dp)
                                             .clickable(
                                                 role = Role.Button,
                                                 onClickLabel = "New task",
                                                 onClick = { viewModel.openNewTaskEditor(TaskPriority.MEDIUM) },
                                             )
-                                            .padding(start = 11.dp, end = 10.dp)
+                                            .padding(horizontal = 6.dp)
                                             .testTag("fab_add_task"),
                                     ) {
                                         Icon(
@@ -812,7 +850,10 @@ private fun VigilRootApp(
                                         )
                                         Text(
                                             text = "Task",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
                                             color = MaterialTheme.colorScheme.onSecondary,
                                             maxLines = 1,
                                             softWrap = false,
@@ -826,17 +867,56 @@ private fun VigilRootApp(
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                         modifier = Modifier
+                                            .weight(1.18f)
                                             .fillMaxHeight()
-                                            .widthIn(min = 48.dp)
+                                            .background(MaterialTheme.colorScheme.tertiary)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "New reminder",
+                                                onClick = { viewModel.openNewReminderEditor() },
+                                            )
+                                            .padding(horizontal = 6.dp)
+                                            .semantics { contentDescription = "New reminder" }
+                                            .testTag("fab_add_reminder"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Notifications,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onTertiary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Reminder",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onTertiary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .fillMaxHeight()
+                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)),
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                        modifier = Modifier
+                                            .weight(0.92f)
+                                            .fillMaxHeight()
                                             .background(VigilThemeTokens.colors.critical)
                                             .clickable(
                                                 role = Role.Button,
                                                 onClickLabel = "New nagging task",
                                                 onClick = { viewModel.openNewNaggingTaskEditor(TaskPriority.MEDIUM) },
                                             )
-                                            .padding(start = 10.dp, end = 12.dp)
+                                            .padding(horizontal = 6.dp)
                                             .semantics { contentDescription = "New nagging task" }
                                             .testTag("fab_add_nagging_task"),
                                     ) {
@@ -848,7 +928,10 @@ private fun VigilRootApp(
                                         )
                                         Text(
                                             text = "Nag",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
                                             color = Color.White,
                                             maxLines = 1,
                                             softWrap = false,
@@ -926,11 +1009,13 @@ private fun VigilRootApp(
                         onClose = viewModel::closeTaskEditor,
                     )
                 } else {
+                    val editingIsReminder = if (editingExisting != null) editingExisting.task.isReminder else newTaskIsReminder
                     TaskEditorContent(
                         existing = editingExisting,
                         lists = lists,
                         settings = settings,
                         defaultPriority = newTaskDefaultPriority,
+                        forceReminder = editingIsReminder,
                         onSave = { task, subs -> viewModel.saveTask(task, subs, closeAfter = true) },
                         onDelete = viewModel::deleteTask,
                         onTestAlarm = { id -> viewModel.triggerTestAlarm(id) },

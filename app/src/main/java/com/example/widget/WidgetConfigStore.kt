@@ -39,6 +39,17 @@ enum class WidgetCornerShape(val label: String, val description: String) {
     }
 }
 
+enum class WidgetDisplayMode(val label: String, val description: String) {
+    TASKS_ONLY("Tasks", "Classic scrollable task list"),
+    TIMELINE_ONLY("Timeline", "24-hour circular day clock"),
+    BOTH("Both", "Timeline clock above task list");
+
+    companion object {
+        fun fromName(name: String?): WidgetDisplayMode =
+            entries.firstOrNull { it.name == name } ?: TASKS_ONLY
+    }
+}
+
 data class WidgetConfig(
     val appWidgetId: Int,
     val selectedListIds: Set<Long> = emptySet(), // empty = All lists
@@ -56,6 +67,7 @@ data class WidgetConfig(
     val showListTag: Boolean = true,
     val showOnlyAlarms: Boolean = false,
     val customTitle: String = "",
+    val displayMode: WidgetDisplayMode = WidgetDisplayMode.TASKS_ONLY,
 )
 
 object WidgetConfigStore {
@@ -109,6 +121,7 @@ object WidgetConfigStore {
             .putBoolean("${p}show_list_tag", config.showListTag)
             .putBoolean("${p}only_alarms", config.showOnlyAlarms)
             .putString("${p}title", config.customTitle)
+            .putString("${p}display_mode", config.displayMode.name)
             .apply()
     }
 
@@ -137,6 +150,7 @@ object WidgetConfigStore {
             showListTag = sp.getBoolean("${p}show_list_tag", true),
             showOnlyAlarms = sp.getBoolean("${p}only_alarms", false),
             customTitle = sp.getString("${p}title", "") ?: "",
+            displayMode = WidgetDisplayMode.fromName(sp.getString("${p}display_mode", WidgetDisplayMode.TASKS_ONLY.name)),
         )
     }
 
@@ -147,7 +161,7 @@ object WidgetConfigStore {
             "lists", "follow_theme", "bg", "accent", "opacity",
             "corner_shape", "corner_radius",
             "show_header", "show_notes", "show_pre", "show_sound",
-            "show_subtasks", "show_list_tag", "only_alarms", "title", "tier"
+            "show_subtasks", "show_list_tag", "only_alarms", "title", "display_mode", "tier"
         ).forEach { editor.remove("$p$it") }
         editor.apply()
     }

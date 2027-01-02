@@ -473,12 +473,13 @@ internal fun TaskEditorRegularScheduleSection(state: TaskEditorState) {
             )
         }
 
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        if (!state.isReminder) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -545,6 +546,7 @@ internal fun TaskEditorRegularScheduleSection(state: TaskEditorState) {
                     )
                 }
             }
+        }
         }
     }
 }

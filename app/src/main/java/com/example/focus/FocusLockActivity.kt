@@ -21,6 +21,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,26 +39,32 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAlarm
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -608,7 +617,7 @@ private fun FocusLockScreen(
                     completedMinutes = forcedCompleteMinutes.coerceAtLeast(1),
                     focusMode = session.focusMode,
                     stats = stats,
-                    onPlusTenMinutes = { onRestartFocus(10) },
+                    onStartCustomMinutes = { mins -> onRestartFocus(mins) },
                     onRunAgain = { onRestartFocus(forcedCompleteMinutes.coerceAtLeast(1)) },
                     onBackToVigil = onCloseAfterComplete,
                 )
@@ -636,35 +645,36 @@ private fun FocusLockScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Start a new session from the Focus tab, or jump right back in with your last settings.",
+                    text = "Start a new session from the Focus tab, or pick a quick duration below.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
-                    onClick = { onRestartFocus(10) },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("focus_idle_plus_10_button"),
-                ) {
-                    Icon(Icons.Rounded.AddAlarm, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Start 10 Minutes")
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
                     onClick = onCloseAfterComplete,
                     shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VigilThemeTokens.colors.success,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(54.dp)
                         .testTag("focus_idle_back_button"),
                 ) {
-                    Text("Back to Vigil")
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Back to Vigil", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                 }
+                Spacer(modifier = Modifier.height(14.dp))
+                FocusExtendMinutesCard(
+                    heading = "Or start a quick session",
+                    completedMinutes = session.durationMinutes.coerceAtLeast(1),
+                    showRunAgain = false,
+                    onStartCustomMinutes = { mins -> onRestartFocus(mins) },
+                    onRunAgain = {},
+                )
             } else if (showChallenge) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -897,7 +907,7 @@ private fun FocusCompleteCelebrationView(
     completedMinutes: Int,
     focusMode: FocusMode,
     stats: FocusStats,
-    onPlusTenMinutes: () -> Unit,
+    onStartCustomMinutes: (Int) -> Unit,
     onRunAgain: () -> Unit,
     onBackToVigil: () -> Unit,
 ) {
@@ -1095,20 +1105,11 @@ private fun FocusCompleteCelebrationView(
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
-        Text(
-            text = "Need more time?",
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Primary quick extension action (keeps exact same settings)
+        // Primary safe exit: finish & return unlocked (never accidentally restarts Focus).
         Button(
-            onClick = onPlusTenMinutes,
+            onClick = onBackToVigil,
             shape = RoundedCornerShape(18.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = successColor,
@@ -1117,43 +1118,240 @@ private fun FocusCompleteCelebrationView(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
-                .testTag("focus_complete_plus_10_button"),
+                .testTag("focus_complete_done_button"),
         ) {
-            Icon(Icons.Rounded.AddAlarm, contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "+10 Minutes",
+                text = "Back to Vigil",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        // Calm, deliberate extension panel: pick a custom duration, then explicitly tap Start.
+        FocusExtendMinutesCard(
+            heading = "Need more time?",
+            completedMinutes = completedMinutes,
+            showRunAgain = true,
+            onStartCustomMinutes = onStartCustomMinutes,
+            onRunAgain = onRunAgain,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FocusExtendMinutesCard(
+    heading: String,
+    completedMinutes: Int,
+    showRunAgain: Boolean,
+    onStartCustomMinutes: (Int) -> Unit,
+    onRunAgain: () -> Unit,
+) {
+    var minutesDraft by remember { mutableStateOf("10") }
+    val parsedMinutes = minutesDraft.toIntOrNull()?.coerceIn(1, 480)
+    val quickChips = remember { listOf(5, 10, 15, 25, 30) }
+
+    fun adjustBy(delta: Int) {
+        val current = parsedMinutes ?: 10
+        val next = (current + delta).coerceIn(1, 480)
+        minutesDraft = next.toString()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedButton(
-                onClick = onRunAgain,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("focus_complete_run_again_button"),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Run Again", maxLines = 1)
+                Icon(
+                    imageVector = Icons.Rounded.AddAlarm,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Pick minutes below, then tap Start to lock in again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            FilledTonalButton(
-                onClick = onBackToVigil,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("focus_complete_done_button"),
+
+            // Stepper + editable numeric input (1..480 min)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Back to Vigil", maxLines = 1)
+                FilledTonalIconButton(
+                    onClick = { adjustBy(if ((parsedMinutes ?: 10) <= 10) -1 else -5) },
+                    enabled = (parsedMinutes ?: 10) > 1,
+                    modifier = Modifier.testTag("focus_extend_minus_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Remove,
+                        contentDescription = "Decrease minutes",
+                    )
+                }
+
+                OutlinedTextField(
+                    value = minutesDraft,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        if (digits.isEmpty()) {
+                            minutesDraft = ""
+                        } else {
+                            val clamped = digits.toIntOrNull()?.coerceAtMost(480) ?: 1
+                            minutesDraft = if (clamped == 0) "" else clamped.toString()
+                        }
+                    },
+                    singleLine = true,
+                    placeholder = { Text("10") },
+                    suffix = {
+                        Text(
+                            text = "min",
+                            style = MonoTimeStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    ),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("focus_extend_minutes_input"),
+                )
+
+                FilledTonalIconButton(
+                    onClick = { adjustBy(if ((parsedMinutes ?: 10) < 10) 1 else 5) },
+                    enabled = (parsedMinutes ?: 10) < 480,
+                    modifier = Modifier.testTag("focus_extend_plus_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Increase minutes",
+                    )
+                }
+            }
+
+            // Quick-fill chips only set the field; they never start the session by accident.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                quickChips.forEach { presetMin ->
+                    val selected = parsedMinutes == presetMin
+                    Surface(
+                        onClick = { minutesDraft = presetMin.toString() },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("focus_extend_chip_${presetMin}m"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        ) {
+                            Text(
+                                text = "${presetMin}m",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Deliberate confirmation controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { parsedMinutes?.let(onStartCustomMinutes) },
+                    enabled = parsedMinutes != null,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.secondary,
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (parsedMinutes != null) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("focus_complete_custom_start_button"),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (parsedMinutes != null) "Start ${parsedMinutes}m" else "Start",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+
+                if (showRunAgain) {
+                    TextButton(
+                        onClick = onRunAgain,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("focus_complete_run_again_button"),
+                    ) {
+                        Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Again (${completedMinutes}m)",
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }

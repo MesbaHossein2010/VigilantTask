@@ -132,6 +132,7 @@ class TaskRepository(
                 customNagScheduleJson = normalizedCustomJson,
                 nagNextIndex = if (windowOrCurveChanged) 0 else task.nagNextIndex,
                 nagMissed = nextMissed,
+                isReminder = false,
                 updatedAt = now,
             )
             val nextStep = if (nextMissed) null else NagCurveHelper.nextStepForTask(candidate, now, settings)
@@ -147,6 +148,7 @@ class TaskRepository(
                 customNagScheduleJson = "",
                 nagMissed = false,
                 nagNextIndex = 0,
+                isRenotifyOverdue = if (task.isReminder) false else task.isRenotifyOverdue,
                 updatedAt = now,
             )
         }
@@ -157,9 +159,9 @@ class TaskRepository(
             task.id
         }
 
-        // Replace subtasks atomically (nagging tasks cannot have subtasks)
+        // Replace subtasks atomically (nagging tasks & pure reminders cannot have subtasks)
         dao.deleteSubtasksForTask(taskId)
-        val effectiveSubtasks = if (normalized.isNagging) emptyList() else subtasks
+        val effectiveSubtasks = if (normalized.isNagging || normalized.isReminder) emptyList() else subtasks
         if (effectiveSubtasks.isNotEmpty()) {
             dao.insertSubtasks(
                 effectiveSubtasks.mapIndexed { index, sub ->
@@ -349,6 +351,53 @@ class TaskRepository(
             AlarmScheduler.scheduleTask(context, task.copy(isCompleted = false, completedAt = null))
         }
 
+        WidgetUpdater.updateAllWidgets(context)
+        return nextOccurrenceId
+    }
+
+    /**
+     * Acknowledges or rolls forward a pure Reminder without playing any completion chime
+     * or applying task overdue streaks. One-time reminders move into the shared Past flap.
+     */
+    suspend fun acknowledgeReminder(taskId: Long, cancelNotifications: Boolean = true): Long? {
+        val task = dao.getTaskById(taskId) ?: return null
+        if (!task.isReminder) return null
+        val now = System.currentTimeMillis()
+        val isRepeating = task.recurrence != RecurrenceType.NONE
+        AlarmScheduler.cancelTask(context, taskId, task.preReminderMinutes)
+        if (cancelNotifications) {
+            VigilNotificationHelper.cancelTaskNotifications(context, taskId, task.preReminderMinutes)
+        }
+
+        var nextOccurrenceId: Long? = null
+        if (isRepeating && task.dueTimeMillis != null) {
+            val nextDue = RecurrenceHelper.nextOccurrenceMillis(
+                currentDueMillis = task.dueTimeMillis,
+                recurrence = task.recurrence,
+                intervalDays = task.recurrenceIntervalDays,
+                nowMillis = now,
+            )
+            if (nextDue != null) {
+                val rolled = task.copy(
+                    dueTimeMillis = nextDue,
+                    snoozedUntilMillis = null,
+                    snoozeCount = 0,
+                    isCompleted = false,
+                    completedAt = null,
+                    updatedAt = now,
+                )
+                dao.updateTask(rolled)
+                AlarmScheduler.scheduleTask(context, rolled, currentSettings())
+                nextOccurrenceId = taskId
+            }
+        } else {
+            dao.setTaskCompleted(
+                taskId = taskId,
+                completed = true,
+                completedAt = now,
+                now = now,
+            )
+        }
         WidgetUpdater.updateAllWidgets(context)
         return nextOccurrenceId
     }

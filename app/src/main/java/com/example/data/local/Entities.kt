@@ -73,6 +73,11 @@ data class TaskEntity(
     val lastStreakDateKey: String = "",
     val isRenotifyOverdue: Boolean = false,
     val renotifyIntervalMinutes: Int = 30,
+    // Pure Reminder (time-based heads-up event: no checkbox, no subtasks, never overdue)
+    val isReminder: Boolean = false,
+    // Optional custom icon key from TaskIconCatalog and ARGB color hex
+    val iconKey: String = "",
+    val iconColorHex: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {

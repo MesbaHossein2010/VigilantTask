@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
         FocusPresetEntity::class,
         FocusSessionRecordEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class VigilDatabase : RoomDatabase() {
@@ -196,6 +196,14 @@ abstract class VigilDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN isReminder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN iconKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN iconColorHex INTEGER")
+            }
+        }
+
         fun getInstance(context: Context): VigilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -212,6 +220,7 @@ abstract class VigilDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
+                        MIGRATION_9_10,
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {

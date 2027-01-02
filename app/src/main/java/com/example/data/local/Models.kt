@@ -308,7 +308,7 @@ enum class SmartList(val label: String) {
     TODAY("Today"),
     OVERDUE("Overdue"),
     UPCOMING("Upcoming"),
-    COMPLETED("Completed");
+    COMPLETED("Past");
 }
 
 data class SoundOption(

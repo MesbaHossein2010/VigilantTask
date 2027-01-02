@@ -168,11 +168,17 @@ class AlarmActivity : ComponentActivity() {
                             lifecycleScope.launch {
                                 AlarmRingingService.stop(this@AlarmActivity)
                                 if (!state.isTest && state.taskId > 0L) {
-                                    app.repository.completeTask(state.taskId, completed = true)
+                                    if (state.isReminder) {
+                                        app.repository.acknowledgeReminder(state.taskId, cancelNotifications = true)
+                                    } else {
+                                        app.repository.completeTask(state.taskId, completed = true)
+                                    }
                                 }
-                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                                    kotlinx.coroutines.delay(140L)
-                                    AlarmAudioPlayer.playCompletionChimeIfEnabled(appCtx, app.settingsRepository)
+                                if (!state.isReminder) {
+                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                        kotlinx.coroutines.delay(140L)
+                                        AlarmAudioPlayer.playCompletionChimeIfEnabled(appCtx, app.settingsRepository)
+                                    }
                                 }
                                 finish()
                             }
@@ -181,9 +187,14 @@ class AlarmActivity : ComponentActivity() {
                             userHandledAlarm = true
                             com.example.guard.VigilGuardBridge.setAlarmRinging(this@AlarmActivity, active = false, strict = false)
                             releaseLockTaskSafely()
-                            AlarmRingingService.stop(this@AlarmActivity)
-                            // Never play the celebratory completion chime on Dismiss or Okay.
-                            finish()
+                            lifecycleScope.launch {
+                                AlarmRingingService.stop(this@AlarmActivity)
+                                if (state.isReminder && !state.isTest && state.taskId > 0L) {
+                                    app.repository.acknowledgeReminder(state.taskId, cancelNotifications = true)
+                                }
+                                // Never play the celebratory completion chime on Dismiss, Okay, or Reminders.
+                                finish()
+                            }
                         },
                     )
                 }
@@ -340,6 +351,7 @@ private fun FullScreenAlarmUI(
                             text = buildString {
                                 when {
                                     state.isTest -> append("TEST ALARM")
+                                    state.isReminder -> append("REMINDER")
                                     state.isNagging && state.nagProgressLabel.isNotBlank() -> append(state.nagProgressLabel)
                                     else -> append(state.listName.uppercase())
                                 }
@@ -555,6 +567,7 @@ private fun FullScreenAlarmUI(
                     Text(
                         text = when {
                             state.isTest -> "Finish Test Alarm"
+                            state.isReminder -> "Got it"
                             state.isNagging -> "Done"
                             else -> "Mark Task Complete"
                         },
@@ -563,13 +576,14 @@ private fun FullScreenAlarmUI(
                 }
 
                 // Regular alarms cannot be dismissed away — only completed or pushed forward (snoozed).
-                // Nagging stages keep "Okay" (next nag stays armed); Test Alarms keep a clean exit.
-                val isRegularAlarm = !state.isNagging && !state.isTest
+                // Reminders & Nagging stages allow calm acknowledgement; Test Alarms keep a clean exit.
+                val isRegularAlarm = !state.isNagging && !state.isReminder && !state.isTest
                 val secondaryAction = {
                     if (isRegularAlarm) onSnooze(state.defaultSnoozeMinutes) else onDismiss()
                 }
                 val secondaryLabel = when {
                     isRegularAlarm -> "Snooze ${state.defaultSnoozeMinutes}m (ring again)"
+                    state.isReminder && !state.isTest -> "Dismiss"
                     state.isNagging && !state.isTest -> "Okay"
                     else -> "Close Test Alarm"
                 }
@@ -579,6 +593,7 @@ private fun FullScreenAlarmUI(
                         accentColor = priorityColor,
                         label = when {
                             isRegularAlarm -> "Slide to ring again in ${state.defaultSnoozeMinutes}m"
+                            state.isReminder && !state.isTest -> "Slide to dismiss reminder"
                             state.isNagging && !state.isTest -> "Slide for Okay (next nag stays)"
                             else -> "Slide to close test alarm"
                         },
@@ -588,6 +603,7 @@ private fun FullScreenAlarmUI(
                         accentColor = priorityColor,
                         idleLabel = when {
                             isRegularAlarm -> "Hold 1.5s to ring again in ${state.defaultSnoozeMinutes}m"
+                            state.isReminder && !state.isTest -> "Hold 1.5s to dismiss"
                             state.isNagging && !state.isTest -> "Hold 1.5s for Okay"
                             else -> "Hold 1.5s to close test"
                         },

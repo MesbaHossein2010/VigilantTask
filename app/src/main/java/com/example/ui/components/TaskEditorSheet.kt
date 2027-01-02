@@ -79,6 +79,7 @@ fun TaskEditorContent(
     onTestAlarm: (Long) -> Unit,
     onClose: () -> Unit,
     onSwitchToNagging: (() -> Unit)? = null,
+    forceReminder: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val semantic = VigilThemeTokens.colors
@@ -87,6 +88,7 @@ fun TaskEditorContent(
         lists = lists,
         settings = settings,
         defaultPriority = defaultPriority,
+        forceReminder = forceReminder,
     )
     val initialTask = state.initialTask
     val isNew = state.isNew
@@ -129,8 +131,10 @@ fun TaskEditorContent(
                 }
                 Text(
                     text = when {
+                        isNew && state.isReminder -> "New Reminder"
                         isNew && state.isNagging -> "New Nagging Task"
                         isNew -> "New Task"
+                        state.isReminder -> "Edit Reminder"
                         state.isNagging -> "Edit Nagging Task"
                         else -> "Edit Task"
                     },
@@ -199,7 +203,16 @@ fun TaskEditorContent(
                 state = state,
                 lists = lists,
                 settings = settings,
-                onSwitchToNagging = if (isNew) onSwitchToNagging else null,
+                onSwitchToNagging = if (isNew && !state.isReminder) onSwitchToNagging else null,
+            )
+
+            TaskIconAndColorSection(
+                selectedIconKey = state.iconKey,
+                selectedColorHex = state.iconColorHex,
+                isReminder = state.isReminder,
+                fallbackColor = if (state.isReminder) MaterialTheme.colorScheme.tertiary else priorityColor(state.priority),
+                onIconSelected = { state.iconKey = it },
+                onColorSelected = { state.iconColorHex = it },
             )
 
             TaskEditorRegularScheduleSection(state = state)
@@ -212,7 +225,9 @@ fun TaskEditorContent(
                 )
             }
 
-            TaskEditorSubtasksSection(state = state)
+            if (!state.isReminder) {
+                TaskEditorSubtasksSection(state = state)
+            }
 
             Spacer(modifier = Modifier.height(6.dp))
 
@@ -290,7 +305,7 @@ private fun TaskEditorBasicsSection(
     OutlinedTextField(
         value = state.title,
         onValueChange = { state.title = it },
-        label = { Text("What needs to get done?") },
+        label = { Text(if (state.isReminder) "What should Vigil remind you of?" else "What needs to get done?") },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -309,6 +324,10 @@ private fun TaskEditorBasicsSection(
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = Modifier.fillMaxWidth(),
     )
+
+    if (!state.isReminder) {
+        // Pure Reminders are calm time-based events — no task checkbox or priority pressure needed.
+    }
 
     EditorSectionHeader("List")
     FlowRow(
@@ -332,61 +351,63 @@ private fun TaskEditorBasicsSection(
         }
     }
 
-    EditorSectionHeader("Priority")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        TaskPriority.entries.forEach { p ->
-            val selected = p == state.priority
-            val c = priorityColor(p)
-            Surface(
-                onClick = {
-                    state.priority = p
-                    if (!state.deliveryModeManuallyChosen) {
-                        val suggested = DeliveryMode.defaultForPriority(p)
-                        state.deliveryMode = suggested
-                        if (state.customSoundUri.isNullOrBlank() &&
-                            (state.soundKey == settings.defaultAlarmSoundKey || state.soundKey == settings.defaultNotifSoundKey)
-                        ) {
-                            state.soundKey = if (suggested == DeliveryMode.FULL_SCREEN_ALARM) {
-                                settings.defaultAlarmSoundKey
-                            } else {
-                                settings.defaultNotifSoundKey
+    if (!state.isReminder) {
+        EditorSectionHeader("Priority")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TaskPriority.entries.forEach { p ->
+                val selected = p == state.priority
+                val c = priorityColor(p)
+                Surface(
+                    onClick = {
+                        state.priority = p
+                        if (!state.deliveryModeManuallyChosen) {
+                            val suggested = DeliveryMode.defaultForPriority(p)
+                            state.deliveryMode = suggested
+                            if (state.customSoundUri.isNullOrBlank() &&
+                                (state.soundKey == settings.defaultAlarmSoundKey || state.soundKey == settings.defaultNotifSoundKey)
+                            ) {
+                                state.soundKey = if (suggested == DeliveryMode.FULL_SCREEN_ALARM) {
+                                    settings.defaultAlarmSoundKey
+                                } else {
+                                    settings.defaultNotifSoundKey
+                                }
                             }
                         }
-                    }
-                },
-                color = if (selected) c.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(
-                    if (selected) 1.5.dp else 1.dp,
-                    if (selected) c else MaterialTheme.colorScheme.outlineVariant,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("priority_chip_${p.name.lowercase()}"),
-            ) {
-                Box(
-                    modifier = Modifier.padding(vertical = 13.dp),
-                    contentAlignment = Alignment.Center,
+                    },
+                    color = if (selected) c.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        if (selected) 1.5.dp else 1.dp,
+                        if (selected) c else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("priority_chip_${p.name.lowercase()}"),
                 ) {
-                    Text(
-                        text = p.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Box(
+                        modifier = Modifier.padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = p.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (selected) c else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
+        Text(
+            text = "Priority sets style & a default alert — pick any alert type below to override (e.g., High priority with a simple notification).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
-    Text(
-        text = "Priority sets style & a default alert — pick any alert type below to override (e.g., High priority with a simple notification).",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 
     EditorSectionHeader("Alert Delivery Mode")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

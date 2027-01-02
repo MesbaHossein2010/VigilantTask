@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -146,6 +148,15 @@ private fun WidgetConfigureScreen(
     val context = LocalContext.current
     var config by remember { mutableStateOf(initialConfig) }
     val previewPalette = remember(config) { WidgetPaletteResolver.resolve(context, config) }
+    val previewTimelineBitmap = remember(config.displayMode, previewPalette) {
+        if (config.displayMode == WidgetDisplayMode.TASKS_ONLY) null
+        else DayTimelineBitmapRenderer.render(
+            context = context,
+            tasks = emptyList(),
+            palette = previewPalette,
+            sizeDp = 148,
+        ).asImageBitmap()
+    }
 
     val selectedListNames = if (config.selectedListIds.isEmpty()) {
         "All Lists"
@@ -264,53 +275,88 @@ private fun WidgetConfigureScreen(
                             }
                         }
 
-                        // Preview task card
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(previewPalette.cardBgWithAlpha))
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (config.showListTag) {
-                                    Text("WORK · HIGH", color = Color(previewPalette.accent), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                }
-                                Text(
-                                    "Sample Priority Task",
-                                    color = Color(previewPalette.textPrimary),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
+                        if (previewTimelineBitmap != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = previewTimelineBitmap,
+                                    contentDescription = "24-hour circular timeline preview",
+                                    modifier = Modifier.size(if (config.displayMode == WidgetDisplayMode.TIMELINE_ONLY) 168.dp else 132.dp),
                                 )
-                                if (config.showNotes) {
+                            }
+                        }
+
+                        if (config.displayMode != WidgetDisplayMode.TIMELINE_ONLY) {
+                            // Preview task card
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(previewPalette.cardBgWithAlpha))
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (config.showListTag) {
+                                        Text("WORK · HIGH", color = Color(previewPalette.accent), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    }
                                     Text(
-                                        "Shown automatically when widget is expanded larger.",
+                                        "Sample Priority Task",
+                                        color = Color(previewPalette.textPrimary),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    if (config.showNotes) {
+                                        Text(
+                                            "Shown automatically when widget is expanded larger.",
+                                            color = Color(previewPalette.textSecondary),
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        buildString {
+                                            append("Today · 8:00 AM")
+                                            if (config.showSubtaskCount) append(" · 1/3 steps")
+                                        },
                                         color = Color(previewPalette.textSecondary),
-                                        fontSize = 10.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 10.sp,
                                     )
-                                }
-                                Text(
-                                    buildString {
-                                        append("Today · 8:00 AM")
-                                        if (config.showSubtaskCount) append(" · 1/3 steps")
-                                    },
-                                    color = Color(previewPalette.textSecondary),
-                                    fontSize = 10.sp,
-                                )
-                                if (config.showPreReminders || config.showSoundBadge) {
-                                    Text(
-                                        listOfNotNull(
-                                            if (config.showPreReminders) "Pre: 30m, 15m" else null,
-                                            if (config.showSoundBadge) "Siren Pulse" else null,
-                                        ).joinToString(" · "),
-                                        color = Color(previewPalette.success),
-                                        fontSize = 9.5.sp,
-                                    )
+                                    if (config.showPreReminders || config.showSoundBadge) {
+                                        Text(
+                                            listOfNotNull(
+                                                if (config.showPreReminders) "Pre: 30m, 15m" else null,
+                                                if (config.showSoundBadge) "Siren Pulse" else null,
+                                            ).joinToString(" · "),
+                                            color = Color(previewPalette.success),
+                                            fontSize = 9.5.sp,
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Display Mode (Tasks / Timeline / Both)
+            ConfigSectionCard("Display Mode") {
+                Text(
+                    "Show your classic task list, a live 24-hour circular timeline clock, or both stacked together.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WidgetDisplayMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = config.displayMode == mode,
+                            onClick = { config = config.copy(displayMode = mode) },
+                            label = { Text(mode.label) },
+                        )
                     }
                 }
             }

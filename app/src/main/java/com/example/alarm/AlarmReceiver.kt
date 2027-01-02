@@ -119,6 +119,7 @@ class AlarmReceiver : BroadcastReceiver() {
                                 nagStepNumber = if (task.isNagging) task.nagNextIndex + 1 else 0,
                                 initialTitle = task.title,
                                 initialIsNagging = task.isNagging,
+                                initialIsReminder = task.isReminder,
                                 initialSnoozeMinutes = settings.defaultSnoozeMinutes,
                             )
                         }
@@ -152,7 +153,7 @@ class AlarmReceiver : BroadcastReceiver() {
                         )
                         app.dao.updateTask(updated)
                         AlarmScheduler.scheduleTask(context, updated, settings)
-                    } else if (task.isRenotifyOverdue) {
+                    } else if (!task.isReminder && task.isRenotifyOverdue) {
                         AlarmScheduler.scheduleTask(context, task, settings)
                     }
                     com.example.widget.WidgetUpdater.updateAllWidgets(context)

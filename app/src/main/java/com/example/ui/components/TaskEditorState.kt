@@ -36,13 +36,31 @@ internal class TaskEditorState(
     defaultPriority: TaskPriority,
     settings: AlarmSettings,
     forceNagging: Boolean = false,
+    forceReminder: Boolean = false,
 ) {
     var title by mutableStateOf(initialTask?.title ?: "")
     var notes by mutableStateOf(initialTask?.notes ?: "")
     var selectedListId by mutableStateOf(initialListId)
     var priority by mutableStateOf(initialTask?.priority ?: defaultPriority)
-    var isStarred by mutableStateOf(initialTask?.isStarred ?: (defaultPriority.level >= 2))
-    var dueTimeMillis by mutableStateOf(initialTask?.dueTimeMillis)
+    var isStarred by mutableStateOf(initialTask?.isStarred ?: (if (forceReminder) false else defaultPriority.level >= 2))
+    var isReminder by mutableStateOf(!forceNagging && (forceReminder || (initialTask?.isReminder ?: false)))
+    var iconKey by mutableStateOf(initialTask?.iconKey ?: "")
+    var iconColorHex by mutableStateOf(initialTask?.iconColorHex)
+    var dueTimeMillis by mutableStateOf(
+        when {
+            initialTask?.dueTimeMillis != null -> initialTask.dueTimeMillis
+            forceReminder -> {
+                val cal = java.util.Calendar.getInstance().apply {
+                    add(java.util.Calendar.HOUR_OF_DAY, 1)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                cal.timeInMillis
+            }
+            else -> null
+        }
+    )
     var hasExactTime by mutableStateOf(initialTask?.hasExactTime ?: true)
     var deliveryMode by mutableStateOf(
         initialTask?.deliveryMode ?: if (defaultPriority.level >= 2) {
@@ -281,8 +299,11 @@ internal class TaskEditorState(
             } else {
                 ""
             },
-            isRenotifyOverdue = if (!isNagging && dueTimeMillis != null) isRenotifyOverdue else false,
+            isRenotifyOverdue = if (!isNagging && !isReminder && dueTimeMillis != null) isRenotifyOverdue else false,
             renotifyIntervalMinutes = renotifyIntervalMinutes.coerceIn(1, 1440),
+            isReminder = !isNagging && isReminder,
+            iconKey = iconKey.trim(),
+            iconColorHex = iconColorHex,
             streakCount = initialTask?.streakCount ?: 0,
             lastStreakDateKey = initialTask?.lastStreakDateKey ?: "",
             snoozedUntilMillis = null,
@@ -299,13 +320,14 @@ internal fun rememberTaskEditorState(
     settings: AlarmSettings,
     defaultPriority: TaskPriority,
     forceNagging: Boolean = false,
+    forceReminder: Boolean = false,
 ): TaskEditorState {
     val initialTask = existing?.task
     val resolvedListId = initialTask?.listId
         ?: lists.firstOrNull { it.isDefault }?.id
         ?: lists.firstOrNull()?.id
         ?: 1L
-    return remember(initialTask?.id, lists, forceNagging) {
+    return remember(initialTask?.id, lists, forceNagging, forceReminder) {
         TaskEditorState(
             existing = existing,
             initialTask = initialTask,
@@ -314,6 +336,7 @@ internal fun rememberTaskEditorState(
             defaultPriority = defaultPriority,
             settings = settings,
             forceNagging = forceNagging,
+            forceReminder = forceReminder,
         )
     }
 }

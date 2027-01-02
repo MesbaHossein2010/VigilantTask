@@ -100,17 +100,18 @@ object AlarmScheduler {
             return
         }
 
-        // Regular tasks
+        // Regular tasks & Reminders
         val baseTrigger = task.effectiveTriggerMillis ?: return
+        val allowOverdueRenotify = !task.isReminder && task.isRenotifyOverdue
         val trigger = when {
-            task.isRenotifyOverdue && baseTrigger <= now -> {
+            allowOverdueRenotify && baseTrigger <= now -> {
                 val safeMinutes = task.renotifyIntervalMinutes.coerceIn(1, 1440)
                 now + (safeMinutes.toLong() * 60_000L)
             }
             else -> baseTrigger
         }
 
-        val isOverdueRenotify = task.isRenotifyOverdue && baseTrigger <= now
+        val isOverdueRenotify = allowOverdueRenotify && baseTrigger <= now
         if (!task.hasExactTime && task.snoozedUntilMillis == null && !isOverdueRenotify) return
 
         if (trigger > now) {

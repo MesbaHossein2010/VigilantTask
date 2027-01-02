@@ -33,6 +33,9 @@ sealed class AssistantAction {
         val expirationIso: String? = null,
         val isRenotifyOverdue: Boolean = false,
         val renotifyIntervalMinutes: Int = 30,
+        val isReminder: Boolean = false,
+        val iconKey: String = "",
+        val iconColorHex: Long? = null,
         override val summary: String,
     ) : AssistantAction()
 
@@ -59,6 +62,9 @@ sealed class AssistantAction {
         val expirationIso: String? = null,
         val isRenotifyOverdue: Boolean? = null,
         val renotifyIntervalMinutes: Int? = null,
+        val isReminder: Boolean? = null,
+        val iconKey: String? = null,
+        val iconColorHex: Long? = null,
         override val summary: String,
     ) : AssistantAction()
 

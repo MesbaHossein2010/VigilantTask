@@ -215,6 +215,15 @@ fun NaggingTaskEditorContent(
         ) {
             NaggingBasicsSection(state = state, lists = lists)
 
+            TaskIconAndColorSection(
+                selectedIconKey = state.iconKey,
+                selectedColorHex = state.iconColorHex,
+                isReminder = false,
+                fallbackColor = semantic.critical,
+                onIconSelected = { state.iconKey = it },
+                onColorSelected = { state.iconColorHex = it },
+            )
+
             TaskEditorNaggingSection(state = state, settings = settings)
 
             TaskEditorAlertOptionsSection(

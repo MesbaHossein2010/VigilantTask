@@ -34,6 +34,18 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         com.example.widget.WidgetUpdater.updateAllWidgets(context)
                         // Never play the celebratory completion chime on Dismiss / Okay.
                     }
+                    VigilNotificationHelper.ACTION_ACKNOWLEDGE_REMINDER -> {
+                        AlarmAudioPlayer.stopReminderSounds()
+                        AlarmRingingService.stop(context)
+                        if (notifId != 0) nm.cancel(notifId)
+                        if (!isTest && taskId > 0L) {
+                            app.repository.acknowledgeReminder(taskId, cancelNotifications = true)
+                        } else {
+                            VigilNotificationHelper.refreshActiveNotifications(context)
+                        }
+                        com.example.widget.WidgetUpdater.updateAllWidgets(context)
+                        // Never play the celebratory completion chime on Reminders.
+                    }
                     VigilNotificationHelper.ACTION_DONE -> {
                         AlarmAudioPlayer.stopReminderSounds()
                         AlarmRingingService.stop(context)

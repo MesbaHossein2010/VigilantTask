@@ -196,28 +196,63 @@ class TodayListWidgetProvider : AppWidgetProvider() {
                 if (tier == WidgetSizeTier.COMPACT) View.GONE else View.VISIBLE
             )
 
-            val serviceIntent = Intent(context, TodayWidgetRemoteViewsService::class.java).apply {
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                // Unique URI per tier + opacity + theme forces RemoteViewsFactory re-bind cleanly
-                data = Uri.parse(
-                    "vigil://widget/$widgetId/${tier.name}/${config.opacityPercent}/${config.cornerShape.name}/${config.cornerRadiusDp}/${palette.bgWithAlpha}/${config.selectedListIds.joinToString("-")}/${config.showNotes}/${config.showPreReminders}/${config.showSoundBadge}/${config.showOnlyAlarms}"
+            val showTimeline = config.displayMode == WidgetDisplayMode.TIMELINE_ONLY || config.displayMode == WidgetDisplayMode.BOTH
+            val showTasks = config.displayMode == WidgetDisplayMode.TASKS_ONLY || config.displayMode == WidgetDisplayMode.BOTH
+
+            if (showTimeline) {
+                val timelineSizeDp = if (config.displayMode == WidgetDisplayMode.TIMELINE_ONLY) {
+                    minOf(minW, minH).coerceIn(130, 280)
+                } else {
+                    minOf(minW - 28, 176).coerceIn(120, 176)
+                }
+                val timelineBmp = DayTimelineBitmapRenderer.render(
+                    context = context,
+                    tasks = tasks,
+                    palette = palette,
+                    sizeDp = timelineSizeDp,
                 )
+                views.setImageViewBitmap(R.id.widget_timeline_image, timelineBmp)
+                views.setViewVisibility(R.id.widget_timeline_image, View.VISIBLE)
+                val timelineHeightPx = (timelineSizeDp * density).toInt()
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    if (config.displayMode == WidgetDisplayMode.TIMELINE_ONLY) {
+                        views.setViewLayoutHeight(R.id.widget_timeline_image, 0f, android.util.TypedValue.COMPLEX_UNIT_PX)
+                        views.setViewLayoutMargin(R.id.widget_timeline_image, RemoteViews.MARGIN_BOTTOM, 0f, android.util.TypedValue.COMPLEX_UNIT_PX)
+                    } else {
+                        views.setViewLayoutHeight(R.id.widget_timeline_image, timelineHeightPx.toFloat(), android.util.TypedValue.COMPLEX_UNIT_PX)
+                    }
+                }
+            } else {
+                views.setViewVisibility(R.id.widget_timeline_image, View.GONE)
             }
-            @Suppress("DEPRECATION")
-            views.setRemoteAdapter(R.id.widget_task_list, serviceIntent)
-            views.setEmptyView(R.id.widget_task_list, R.id.widget_empty_view)
+
+            if (showTasks) {
+                views.setViewVisibility(R.id.widget_task_list, View.VISIBLE)
+                val serviceIntent = Intent(context, TodayWidgetRemoteViewsService::class.java).apply {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                    // Unique URI per tier + display mode + opacity + theme forces RemoteViewsFactory re-bind cleanly
+                    data = Uri.parse(
+                        "vigil://widget/$widgetId/${tier.name}/${config.displayMode.name}/${config.opacityPercent}/${config.cornerShape.name}/${config.cornerRadiusDp}/${palette.bgWithAlpha}/${config.selectedListIds.joinToString("-")}/${config.showNotes}/${config.showPreReminders}/${config.showSoundBadge}/${config.showOnlyAlarms}"
+                    )
+                }
+                @Suppress("DEPRECATION")
+                views.setRemoteAdapter(R.id.widget_task_list, serviceIntent)
+                views.setEmptyView(R.id.widget_task_list, R.id.widget_empty_view)
+            } else {
+                views.setViewVisibility(R.id.widget_task_list, View.GONE)
+                views.setViewVisibility(R.id.widget_empty_view, View.GONE)
+            }
 
             // Click intents
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            views.setOnClickPendingIntent(
-                R.id.widget_header,
-                PendingIntent.getActivity(
-                    context, widgetId * 10 + 1, openAppIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
+            val openPendingIntent = PendingIntent.getActivity(
+                context, widgetId * 10 + 1, openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            views.setOnClickPendingIntent(R.id.widget_header, openPendingIntent)
+            views.setOnClickPendingIntent(R.id.widget_timeline_image, openPendingIntent)
 
             val quickAddIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

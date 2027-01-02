@@ -266,23 +266,23 @@ private fun FocusPresetRow(
             .fillMaxWidth()
             .background(if (isSelected) accent.copy(alpha = 0.09f) else Color.Transparent)
             .clickable(onClick = onApply)
-            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
             .testTag("focus_preset_card_${preset.id}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (isSelected) {
             Icon(
                 imageVector = Icons.Rounded.CheckCircle,
                 contentDescription = "Selected preset",
                 tint = accent,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(18.dp),
             )
         } else {
             Box(
                 modifier = Modifier
                     .padding(horizontal = 3.dp)
-                    .size(10.dp)
+                    .size(12.dp)
                     .clip(CircleShape)
                     .background(accent),
             )
@@ -329,28 +329,33 @@ private fun FocusPresetRow(
                 imageVector = Icons.Rounded.Edit,
                 contentDescription = "Edit preset ${preset.name}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
 
-        IconButton(
+        Button(
             onClick = onStart,
-            modifier = Modifier.testTag("focus_preset_start_${preset.id}"),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = contrastingContentColor(preset.colorHex),
+            ),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+            modifier = Modifier
+                .height(48.dp)
+                .testTag("focus_preset_start_${preset.id}"),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Start ${preset.name}",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Start ${preset.name}",
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Start",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+            )
         }
     }
 }

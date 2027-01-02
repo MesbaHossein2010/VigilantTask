@@ -14,6 +14,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -45,10 +47,12 @@ object VigilNotificationHelper {
     const val EXTRA_NOTIF_ID = "extra_notif_id"
     const val EXTRA_DELIVERY_MODE = "extra_delivery_mode"
     const val EXTRA_DUE_TIME = "extra_due_time"
+    const val EXTRA_IS_REMINDER = "extra_is_reminder"
 
     const val ACTION_DONE = "com.example.alarm.ACTION_DONE"
     const val ACTION_SNOOZE = "com.example.alarm.ACTION_SNOOZE"
     const val ACTION_DISMISS = "com.example.alarm.ACTION_DISMISS"
+    const val ACTION_ACKNOWLEDGE_REMINDER = "com.example.alarm.ACTION_ACKNOWLEDGE_REMINDER"
     const val ACTION_REPOST_CHECK = "com.example.alarm.ACTION_REPOST_CHECK"
     const val ACTION_FIRE_MAIN = "com.example.alarm.ACTION_FIRE_MAIN"
     const val ACTION_FIRE_PRE = "com.example.alarm.ACTION_FIRE_PRE"
@@ -175,6 +179,7 @@ object VigilNotificationHelper {
         isTest: Boolean,
         defaultSnoozeMinutes: Int,
         isNagging: Boolean = false,
+        isReminder: Boolean = false,
     ): Notification {
         ensureBaseChannels(context)
         val fullScreenIntent = Intent(context, AlarmActivity::class.java).apply {
@@ -232,6 +237,19 @@ object VigilNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val ackReminderIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = if (isTest) ACTION_DISMISS else ACTION_ACKNOWLEDGE_REMINDER
+            putExtra(EXTRA_TASK_ID, taskId)
+            putExtra(EXTRA_IS_TEST, isTest)
+            putExtra(EXTRA_IS_REMINDER, true)
+        }
+        val ackReminderPending = PendingIntent.getBroadcast(
+            context,
+            (taskId.toInt() * 7 + 5),
+            ackReminderIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val reschedulePending = createReschedulePendingIntent(context, taskId, title, isTest)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ALARM_ID)
@@ -257,36 +275,42 @@ object VigilNotificationHelper {
             .setContentIntent(fullScreenPendingIntent)
             .setFullScreenIntent(fullScreenPendingIntent, true)
 
-        if (isNagging && !isTest) {
-            builder
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    context.getString(R.string.action_okay),
-                    okayPending,
-                )
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    context.getString(R.string.action_done),
-                    donePending,
-                )
-        } else {
-            builder
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
-                    donePending,
-                )
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    "Snooze ${defaultSnoozeMinutes}m",
-                    snoozePending,
-                )
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    context.getString(R.string.action_reschedule),
-                    reschedulePending,
-                )
+        val customViews = when {
+            isReminder && !isTest -> buildActionRemoteViews(
+                context = context,
+                title = title,
+                body = subtitle,
+                primaryLabel = context.getString(R.string.action_got_it),
+                primaryPending = ackReminderPending,
+                secondaryLabel = "Snooze ${defaultSnoozeMinutes}m",
+                secondaryPending = snoozePending,
+            )
+            isNagging && !isTest -> buildActionRemoteViews(
+                context = context,
+                title = title,
+                body = subtitle,
+                primaryLabel = context.getString(R.string.action_done),
+                primaryPending = donePending,
+                secondaryLabel = context.getString(R.string.action_okay),
+                secondaryPending = okayPending,
+            )
+            else -> buildActionRemoteViews(
+                context = context,
+                title = title,
+                body = subtitle,
+                primaryLabel = if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
+                primaryPending = donePending,
+                secondaryLabel = "Snooze ${defaultSnoozeMinutes}m",
+                secondaryPending = snoozePending,
+                tertiaryLabel = context.getString(R.string.action_reschedule),
+                tertiaryPending = reschedulePending,
+            )
         }
+
+        builder
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomBigContentView(customViews)
+            .setCustomHeadsUpContentView(customViews)
 
         return builder.build().apply {
             flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
@@ -326,13 +350,18 @@ object VigilNotificationHelper {
         val contentText = customSubtitle ?: when {
             task.isNagging ->
                 TimeFormatters.nagNotificationCopy(now, task.nagWindowStartMillis, task.expirationTimeMillis)
-            isPreReminder && task.dueTimeMillis != null ->
-                "Due in ${TimeFormatters.formatMinutesChip(preMinutes).replace(" before", "")} · ${TimeFormatters.formatClockTime(task.dueTimeMillis)}"
+            isPreReminder && task.dueTimeMillis != null -> {
+                val noun = if (task.isReminder) "Reminder" else "Due"
+                "$noun in ${TimeFormatters.formatMinutesChip(preMinutes).replace(" before", "")} · ${TimeFormatters.formatClockTime(task.dueTimeMillis)}"
+            }
             task.snoozedUntilMillis != null ->
                 "Snoozed · ${TimeFormatters.formatClockTime(task.snoozedUntilMillis)}"
+            task.isReminder && task.dueTimeMillis != null ->
+                "Reminder · ${TimeFormatters.formatClockTime(task.dueTimeMillis)}"
             task.dueTimeMillis != null ->
                 "Due now · ${TimeFormatters.formatClockTime(task.dueTimeMillis)}"
-            else -> "Tap to open task"
+            task.isReminder -> "Reminder"
+            else -> "Tap to view task"
         }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -397,25 +426,23 @@ object VigilNotificationHelper {
         val titlePrefix = when {
             isTest -> "[Test] "
             isPreReminder -> "Heads up · "
+            task.isReminder -> ""
             task.priorityLevel >= 2 -> "Priority · "
             else -> ""
         }
 
+        val titleText = "$titlePrefix${task.title}"
+        val expandedBody = buildString {
+            append(contentText)
+            if (task.notes.isNotBlank()) {
+                append("\n")
+                append(task.notes)
+            }
+        }
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_vigil)
-            .setContentTitle("$titlePrefix${task.title}")
+            .setContentTitle(titleText)
             .setContentText(contentText)
-            .setStyle(
-                NotificationCompat.BigTextStyle().bigText(
-                    buildString {
-                        append(contentText)
-                        if (task.notes.isNotBlank()) {
-                            append("\n")
-                            append(task.notes)
-                        }
-                    }
-                )
-            )
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(
                 if (isPersistent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT
@@ -428,16 +455,18 @@ object VigilNotificationHelper {
                     putLong(EXTRA_TASK_ID, task.id)
                     putBoolean(EXTRA_IS_PRE_REMINDER, isPreReminder)
                     putBoolean(EXTRA_IS_TEST, isTest)
+                    putBoolean(EXTRA_IS_REMINDER, task.isReminder)
                 }
             )
             .setContentIntent(openPending)
         val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-            action = ACTION_DISMISS
+            action = if (task.isReminder && !isPreReminder && !isTest) ACTION_ACKNOWLEDGE_REMINDER else ACTION_DISMISS
             putExtra(EXTRA_TASK_ID, task.id)
             putExtra(EXTRA_NOTIF_ID, notifId)
             putExtra(EXTRA_IS_TEST, isTest)
             putExtra(EXTRA_IS_PRE_REMINDER, isPreReminder)
-            putExtra("extra_silent_dismiss", task.isNagging || isPreReminder)
+            putExtra(EXTRA_IS_REMINDER, task.isReminder)
+            putExtra("extra_silent_dismiss", task.isNagging || isPreReminder || task.isReminder)
         }
         val dismissPending = PendingIntent.getBroadcast(
             context,
@@ -446,37 +475,62 @@ object VigilNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        if ((task.isNagging || isPreReminder) && !isTest) {
-            // Nagging notifications & pre-reminders: Okay (quietly dismiss this alert) + Done
-            builder
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    context.getString(R.string.action_okay),
-                    dismissPending,
+        val customViews = when {
+            // Pre-reminders (for BOTH Tasks and Reminders): Okay only — never show Done before it starts!
+            isPreReminder && !isTest -> buildActionRemoteViews(
+                context = context,
+                title = titleText,
+                body = expandedBody,
+                primaryLabel = context.getString(R.string.action_okay),
+                primaryPending = dismissPending,
+            )
+            // Pure Reminders: Pinned shows Got it + +Xm nudge; Simple shows Okay only
+            task.isReminder && !isTest -> if (isPersistent) {
+                buildActionRemoteViews(
+                    context = context,
+                    title = titleText,
+                    body = expandedBody,
+                    primaryLabel = context.getString(R.string.action_got_it),
+                    primaryPending = dismissPending,
+                    secondaryLabel = "+${settings.defaultSnoozeMinutes}m",
+                    secondaryPending = snoozePending,
                 )
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    context.getString(R.string.action_done),
-                    donePending,
+            } else {
+                buildActionRemoteViews(
+                    context = context,
+                    title = titleText,
+                    body = expandedBody,
+                    primaryLabel = context.getString(R.string.action_okay),
+                    primaryPending = dismissPending,
                 )
-        } else {
-            builder
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
-                    donePending,
-                )
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    "+${settings.defaultSnoozeMinutes}m",
-                    snoozePending,
-                )
-                .addAction(
-                    R.drawable.ic_stat_vigil,
-                    context.getString(R.string.action_reschedule),
-                    reschedulePending,
-                )
+            }
+            // Nagging notifications: Done + Okay
+            task.isNagging && !isTest -> buildActionRemoteViews(
+                context = context,
+                title = titleText,
+                body = expandedBody,
+                primaryLabel = context.getString(R.string.action_done),
+                primaryPending = donePending,
+                secondaryLabel = context.getString(R.string.action_okay),
+                secondaryPending = dismissPending,
+            )
+            else -> buildActionRemoteViews(
+                context = context,
+                title = titleText,
+                body = expandedBody,
+                primaryLabel = if (isTest) context.getString(R.string.action_dismiss) else context.getString(R.string.action_done),
+                primaryPending = donePending,
+                secondaryLabel = "+${settings.defaultSnoozeMinutes}m",
+                secondaryPending = snoozePending,
+                tertiaryLabel = context.getString(R.string.action_reschedule),
+                tertiaryPending = reschedulePending,
+            )
         }
+
+        builder
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomBigContentView(customViews)
+            .setCustomHeadsUpContentView(customViews)
 
         if (isPersistent && settings.repostOnSwipe && !isTest) {
             builder.setDeleteIntent(deletePending)
@@ -558,6 +612,45 @@ object VigilNotificationHelper {
             .setContentIntent(openPending)
             .build()
         nm.notify(notifId, notification)
+    }
+
+    internal fun buildActionRemoteViews(
+        context: Context,
+        title: String,
+        body: String,
+        primaryLabel: String,
+        primaryPending: PendingIntent,
+        secondaryLabel: String? = null,
+        secondaryPending: PendingIntent? = null,
+        tertiaryLabel: String? = null,
+        tertiaryPending: PendingIntent? = null,
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.notif_action_expanded).apply {
+        setTextViewText(R.id.notif_title, title)
+        if (body.isNotBlank()) {
+            setTextViewText(R.id.notif_body, body)
+            setViewVisibility(R.id.notif_body, View.VISIBLE)
+        } else {
+            setViewVisibility(R.id.notif_body, View.GONE)
+        }
+
+        setTextViewText(R.id.notif_btn_primary, primaryLabel)
+        setOnClickPendingIntent(R.id.notif_btn_primary, primaryPending)
+
+        if (!secondaryLabel.isNullOrBlank() && secondaryPending != null) {
+            setTextViewText(R.id.notif_btn_secondary, secondaryLabel)
+            setOnClickPendingIntent(R.id.notif_btn_secondary, secondaryPending)
+            setViewVisibility(R.id.notif_btn_secondary, View.VISIBLE)
+        } else {
+            setViewVisibility(R.id.notif_btn_secondary, View.GONE)
+        }
+
+        if (!tertiaryLabel.isNullOrBlank() && tertiaryPending != null) {
+            setTextViewText(R.id.notif_btn_tertiary, tertiaryLabel)
+            setOnClickPendingIntent(R.id.notif_btn_tertiary, tertiaryPending)
+            setViewVisibility(R.id.notif_btn_tertiary, View.VISIBLE)
+        } else {
+            setViewVisibility(R.id.notif_btn_tertiary, View.GONE)
+        }
     }
 
     private fun createReschedulePendingIntent(

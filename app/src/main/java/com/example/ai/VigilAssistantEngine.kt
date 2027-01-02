@@ -15,6 +15,7 @@ import com.example.data.local.FocusMode
 import com.example.data.local.FocusPresetEntity
 import com.example.data.local.FocusSessionRecordEntity
 import com.example.data.local.RecurrenceType
+import com.example.data.local.TaskIconCatalog
 import com.example.data.local.TaskListEntity
 import com.example.data.local.TaskPriority
 import com.example.data.local.TaskWithDetails
@@ -102,8 +103,11 @@ class VigilAssistantEngine(private val context: Context) {
           "expirationIso" (string: "yyyy-MM-dd'T'HH:mm" or "yyyy-MM-dd" deadline when nagging window expires, or "" if using windowDurationMinutes or open-ended),
           "isRenotifyOverdue" (boolean: true on regular tasks to re-notify automatically if overdue/ignored),
           "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
+          "isReminder" (boolean: true for pure time-based Reminders with no checkbox/task completion — birthdays, events, flights, check-ins, "just remind me at X"; false for regular or nagging tasks),
+          "iconKey" (string: optional curated icon key from ICON_KEYS, or "" for auto),
+          "iconColorHex" (string: optional "#RRGGBB" custom icon color, or "" for auto),
           "subtasks" (array of strings).
-        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), "listName", "deliveryMode" ("STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"), "preRemindersCsv", "alarmVolumePercent", "isNagging", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
+        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), "listName", "deliveryMode" ("STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"), "preRemindersCsv", "alarmVolumePercent", "isNagging", "isReminder", "iconKey", "iconColorHex", "windowStartIso", "windowDurationMinutes", "clearWindowStart", "expirationIso", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "isStarred", "completed", "snoozeMinutes", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
         - "clarification": object with "question" (string: "" when NOT asking for clarification), "fieldHint" (string: "list" | "time" | "task" | "alert" | "details" | ""), and "options" (array of 2..5 objects each with short "label" and natural "value" reply; empty array [] when NOT asking). ONLY fill this when a high-impact detail is genuinely ambiguous after trying to guess from context.
         - "searchQuery": string — leave "" for normal requests. Only fill with a concise web search query (including current year/city when helpful) when WEB_SEARCH is ON and you need a real-world date, time, holiday, festival, or event schedule to plan the user's task.
     """.trimIndent()
@@ -138,11 +142,14 @@ class VigilAssistantEngine(private val context: Context) {
                 put("windowStartIso", stringSchema("Optional window start date-time yyyy-MM-dd'T'HH:mm (e.g. next Tuesday at 13:00 for 'every Tuesday at 1pm'), or empty string to start right now."))
                 put("windowDurationMinutes", intSchema("Optional nagging window length in minutes (e.g. 720 for 12 hours, 1440 for 24 hours). Use 0 when specifying expirationIso directly or when open-ended."))
                 put("expirationIso", stringSchema("Expiration deadline for nagging tasks as yyyy-MM-dd'T'HH:mm (exact time, e.g. '2026-12-25T03:00' for 'expires at 3am') or yyyy-MM-dd, or empty string if using windowDurationMinutes or open-ended."))
-                put("isRenotifyOverdue", boolSchema("True on REGULAR tasks to automatically re-notify when overdue/ignored in notification shade. False if not requested or if isNagging=true."))
+                put("isRenotifyOverdue", boolSchema("True on REGULAR tasks to automatically re-notify when overdue/ignored in notification shade. False if not requested or if isNagging=true or isReminder=true."))
                 put("renotifyIntervalMinutes", intSchema("Minutes between overdue re-notifications (1..1440) when isRenotifyOverdue=true (e.g. 15, 30, 60). Use 0 for default (30)."))
+                put("isReminder", boolSchema("True for pure time-based Reminders (no checkbox, never Overdue, calm Got it/Okay; birthdays, flights, events, meds check-ins, 'just remind me at 5pm'). False for regular or nagging tasks."))
+                put("iconKey", stringSchema("Optional curated icon key (e.g. cake, flight, meds, bell, work, code, fitness, money) or empty string for auto."))
+                put("iconColorHex", stringSchema("Optional custom hex color like '#EC4899' for the icon badge, or empty string for auto."))
                 put("subtasks", JSONObject().apply {
                     put("type", "ARRAY")
-                    put("description", "Subtask titles for REGULAR tasks only (nagging tasks cannot have subtasks — always pass empty array when isNagging=true).")
+                    put("description", "Subtask titles for REGULAR tasks only (nagging tasks and reminders cannot have subtasks — always pass empty array when isNagging=true or isReminder=true).")
                     put("items", JSONObject().put("type", "STRING"))
                 })
             })
@@ -151,7 +158,7 @@ class VigilAssistantEngine(private val context: Context) {
                 "priority", "deliveryMode", "listName", "isStarred",
                 "recurrence", "recurrenceIntervalDays", "preRemindersCsv", "alarmVolumePercent",
                 "isNagging", "windowStartIso", "windowDurationMinutes", "expirationIso",
-                "isRenotifyOverdue", "renotifyIntervalMinutes", "subtasks",
+                "isRenotifyOverdue", "renotifyIntervalMinutes", "isReminder", "iconKey", "iconColorHex", "subtasks",
             )))
         }
 
@@ -179,6 +186,9 @@ class VigilAssistantEngine(private val context: Context) {
                 put("preRemindersCsv", stringSchema("Comma-separated minutes before due time."))
                 put("alarmVolumePercent", intSchema("Per-task Alert Volume 5..100 controlling alarms, nagging reminders, and notifications (soft=25, medium=55, loud=80, max=100)."))
                 put("isNagging", boolSchema("True to convert/set task as a nagging task (flexible time window; clears pre-reminders and due time); false for regular task."))
+                put("isReminder", boolSchema("True to convert to a pure Reminder (no checkbox/subtasks, never Overdue); false for regular task."))
+                put("iconKey", stringSchema("Optional curated icon key (empty string keeps/clears only when requested)."))
+                put("iconColorHex", stringSchema("Optional '#RRGGBB' custom icon color for the task/reminder badge."))
                 put("windowStartIso", stringSchema("Updated nagging window start time yyyy-MM-dd'T'HH:mm or yyyy-MM-dd."))
                 put("windowDurationMinutes", intSchema("Updated nagging window length in minutes (e.g. 720 for 12h)."))
                 put("clearWindowStart", boolSchema("True to reset nagging window start to right now."))
@@ -1266,7 +1276,9 @@ class VigilAssistantEngine(private val context: Context) {
                - Fixed clock time ("at 6pm", "tomorrow at 9:30"): `timingMode="EXACT_DATETIME"`, `dueInMinutes=0`, `dueIso="yyyy-MM-dd'T'HH:mm"`.
                - Date-only ("today", "tomorrow" with no clock time): `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE` (or `TOMORROW_DATE`).
                - Nagging task ("nagging", "nag me", "anytime before X", "window of X hours", "keep reminding me until done", "study every day expiring at 3am", "every Tuesday at 1pm for 12 hours"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `subtasks=[]` (nagging tasks CANNOT have subtasks). Set `windowStartIso` (`"yyyy-MM-dd'T'HH:mm"`) when the window starts in the future (or `""` to start now), set `windowDurationMinutes` when a duration like "12 hours" (`720`) or "24 hours" (`1440`) is stated, set `expirationIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) when a deadline clock time/date is given (e.g. "expires at 3am" -> `<tomorrow>T03:00`), and set `recurrence` (`"DAILY"`, `"WEEKDAYS"`, `"WEEKLY"`, `"BIWEEKLY"`, `"MONTHLY"`, `"CUSTOM_DAYS"`, or `"NONE"`) — repeating shifts the ENTIRE time window (start + duration -> expiration) forward together! Default nagging `deliveryMode` to `"PERSISTENT"` (or `"STANDARD"` for gentle check-ins) — never hijack with `FULL_SCREEN_ALARM` unless explicitly asked for an alarm. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
-               - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
+               - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, `isReminder=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
+               - Pure Reminders ("just remind me", "reminder only", "notify me at X without a task", "don't make it a task", birthdays, flights, events, shows): set `isReminder=true`, `isNagging=false`, `isRenotifyOverdue=false`, `subtasks=[]`, keep `timingMode` as `EXACT_DATETIME` / `RELATIVE_MINUTES` / `DATE_ONLY`, and support `recurrence`, `preRemindersCsv`, and any `deliveryMode` (`STANDARD` / `PERSISTENT` / `FULL_SCREEN_ALARM`).
+               - Custom Icons & Colors: optionally pick a fitting `iconKey` from [${TaskIconCatalog.validKeysCsv}] (e.g. `cake` for birthday, `flight` for travel, `meds` for pills, `work`/`code`/`study`/`fitness`/`shopping`/`money` for tasks) and `iconColorHex` (e.g. `"#EC4899"`) when it fits or when the user specifies an icon/color. Leave `""` for auto.
                - Delivery words: "pin" / "pinning" / "pinned" / "sticky" → `PERSISTENT`; "alarm" / "ring" / "wake me" / urgent deadline → `FULL_SCREEN_ALARM`; otherwise `STANDARD`.
                - Priority words (`priority` is SEPARATE from `deliveryMode` — ALWAYS set BOTH independently! Setting an alarm or notification type NEVER replaces setting `priority`):
                  • "critical" / "urgent" / "emergency" / "asap" / "crucial" / "highest" / "max priority" / "top priority" / "p1" / "p0" → `CRITICAL`
@@ -1356,16 +1368,22 @@ class VigilAssistantEngine(private val context: Context) {
             - defaultPreReminders: comma-separated minutes, e.g. "30,15,5"
 
             VIGIL HELP FACTS:
-            - Tasks screen has collapsible flaps (Overdue, Today, Tomorrow, Nagging Tasks, Upcoming, Completed), quick filters (All, High Priority, Starred), search, sort, customizable Lists (any list — including the starter/default list — can be renamed or deleted as long as at least 1 list remains; when deleting a non-empty list, users can move its tasks to another list or delete them), and a compact 48dp split Add dock (+ Task | Nag) next to the Vigil AI voice button.
+            - Home (Tasks) screen opens with a collapsible 24-hour Circular Day Timeline at the top (00 top, 06 right, 12 bottom, 18 left) showing elapsed gray time, vibrant upcoming daylight arc, glowing NOW needle, nagging window arc bands, and clean icon markers (circles for Tasks, rounded squares for Reminders, outer outline ring for Pinned items, glowing halo for Starred items, dimmed gray for past items). Tap any marker to preview its title, time, and type with an Edit button; use < Today > to browse other days.
+            - Below the timeline are collapsible flaps (Overdue, Today, Tomorrow, Upcoming, Nagging Tasks, and Past — shared for completed tasks and passed one-time reminders with no strike-through), quick filters (All, High Priority, Starred), search, sort, customizable Lists (any list — including the starter/default list — can be renamed or deleted as long as at least 1 list remains), and a compact 3-part Add dock (+ Task | Reminder | Nag) beside the Vigil AI voice button.
+            - Vigil has three first-class item types: Tasks (checkable, optional subtasks, priority colors, optional Overdue re-notify), Reminders (pure time-based notices with no checkbox/subtasks/Overdue pile-up; same Repeat, Pre-reminders, Alert Delivery Tiers, Sound, and Alert Volume; calm Okay/Got it with no completion chime; one-time reminders move to Past with a "Passed" badge), and Nagging Tasks (flexible time-window reminders with optional start/duration/expiration, repeating windows, escalation curve or Super Manual Mode, no subtasks).
+            - Both Tasks and Reminders (and Nagging tasks) support Custom Icons & Colors: 16 curated Task icons, 16 curated Reminder icons, 12 color swatches, and a full custom HSV color picker inside the editor. Icons also appear on Task/Reminder cards and on the circular Day Timeline.
+            - Home Screen Widgets (Widget Studio) support three Display Modes: Tasks (classic scrollable list), Timeline (live 24-hour circular day clock), and Both (timeline above your task list), synced automatically with widget opacity, corner shape, and theme colors.
+            - Tapping a task or reminder notification scrolls to and briefly pulses that card on the Tasks screen instead of auto-opening the Task Editor, preventing accidental edits.
             - Priority is communicated cleanly by color strips and checkbox rings on both the main screen and Home screen widgets (no noisy priority text labels).
-            - Anytime tasks were replaced by Nagging Tasks. Nagging tasks represent a flexible time window (optional start date+time, duration or expiration date+time, and optional Repeat) with a live visual progress bar and next-nag clock time + countdown on BOTH the main screen and Home screen widgets. Nagging tasks cannot have subtasks (converting a task to nagging clears its subtasks and pre-reminders). In automatic mode, reminders escalate along a curve from Simple -> Pinned -> Alarm. Advanced users can expand the subtle "Super Manual Mode" tucked at the very bottom of the nagging editor to bypass the curve completely and assign an exact date, time, and alert type (Simple, Pinned, or Alarm) to each individual reminder in ANY order with custom uneven gaps. Repeating shifts the entire window (and every custom reminder) together; finishing early rests silently until the next window opens, while missing posts a Missed notification and resets the streak. Regular tasks support optional Re-notify When Overdue with a custom minute interval, and task pre-reminders are simple swipeable notifications with OK (quietly dismiss just that pre-reminder) and Done (complete the task).
+            - Anytime tasks were replaced by Nagging Tasks. Nagging tasks represent a flexible time window (optional start date+time, duration or expiration date+time, and optional Repeat) with a live visual progress bar and next-nag clock time + countdown on BOTH the main screen and Home screen widgets. Nagging tasks cannot have subtasks (converting a task to nagging clears its subtasks and pre-reminders). In automatic mode, reminders escalate along a curve from Simple -> Pinned -> Alarm. Advanced users can expand the subtle "Super Manual Mode" tucked at the very bottom of the nagging editor to bypass the curve completely and assign an exact date, time, and alert type (Simple, Pinned, or Alarm) to each individual reminder in ANY order with custom uneven gaps. Repeating shifts the entire window (and every custom reminder) together; finishing early rests silently until the next window opens, while missing posts a Missed notification and resets the streak. Regular tasks support optional Re-notify When Overdue with a custom minute interval.
             - Every task (regular, nagging, or full-screen alarm) has a unified "Alert Volume" slider (5%–100%) that controls the exact loudness of both its full-screen alarms and all its notifications/nagging reminders/pre-reminders (notifications respect Silent/Vibrate mode).
-            - Vigil's 3 alert tiers are strictly separated: Simple Notifications can be swiped away freely; Pinned Notifications stay until you act; Full-Screen Alarms for regular tasks cannot be dismissed away — only Completed or pushed forward (Snooze presets, Custom Snooze, or Slide/Hold to ring again). Nagging task alarms keep "Okay" (so the next scheduled nag remains armed). The celebratory completion sound plays ONLY when completing a task or finishing Focus — never on dismiss, Okay, or snooze.
+            - Pre-reminders (for both Tasks and Reminders) are simple swipeable notifications showing Okay only (quietly dismisses that pre-reminder without marking anything done). Simple Reminders show Okay; Pinned Reminders show Got it (+ optional +Xm snooze); Full-Screen Reminder alarms show Got it and Snooze Xm (never "Mark Task Complete" or the celebratory chime).
+            - Vigil's 3 alert tiers are strictly separated: Simple Notifications can be swiped away freely; Pinned Notifications stay until you act; Full-Screen Alarms for regular tasks cannot be dismissed away — only Completed or pushed forward (Snooze presets, Custom Snooze, or Slide/Hold to ring again). Nagging task alarms keep "Okay" (so the next scheduled nag remains armed). The celebratory completion sound plays ONLY when completing a task or finishing Focus — never on dismiss, Okay, Got it, reminders, or snooze.
             - Full-screen alarms wake the display and appear directly over the lock screen without requiring unlock first (on Android 14+, make sure Full-Screen Alerts is enabled under Settings → Permissions & Setup). OEM-only rows ("Lock Screen & Pop-up" and "Background Auto-Start") appear only on phone brands that enforce those restrictions (e.g., Xiaomi/HyperOS, Vivo, Oppo, Realme, OnePlus, Huawei, Honor) and are hidden on unaffected phones. Because Android hides private OEM switches and some skins don't update the standard battery flag, those guides include a manual confirmation button so users can mark them Done with a green check (clearing the warning and home-screen banner) or reset anytime.
             - Every time picker in Vigil has a small toggle icon in the bottom-left corner to switch between the Clock dial and a classic alarm-style scrolling Wheel picker, and remembers your preferred format automatically.
             - Focus Lock has five tabs (Session, Apps, Unlock, Guard, Stats), two modes (Full Phone Lockdown and Block Selected Apps), and a grid app picker with a prominent "Select All" / "Clear" bar so users can block all apps at once and tap to exclude exceptions. Android Screen Pinning ("Pin Screen (System Lock)" under Guard and "Pin screen while ringing" under Alarms & Notifications) is OFF by default so entering Focus or ringing alarms won't show Android's "App is pinned / Got it" system popup while Accessibility Guard already protects them.
-            - Custom Focus Presets live in a compact vertical list on the Session tab (with a slim tappable Stats summary bar above it): tap any preset row to load it, tap Play to launch immediately, tap Edit to rename, pick from 12 color swatches or open the custom HSV color picker (spectrum pad, hue bar, and hex input), update settings, or delete, or tap the inline "Update" button that appears whenever a loaded preset has unsaved changes. You can also ask Vigil AI to start any preset by name. Every session run is saved automatically to the Stats tab showing Today, This Week, and This Month totals grouped by session name (case-insensitive, using matching preset colors) plus a session log.
-            - When a Focus session finishes, Vigil wakes the screen and pops up a celebratory Congratulations screen right over the lock screen (just like full-screen alarms) with a chime, summary card, and one-tap "+10 Minutes" and "Run Again" buttons that keep all previous settings and preset links.
+            - Custom Focus Presets live in a compact vertical list on the Session tab (with a slim tappable Stats summary bar above it): tap any preset row to load it, tap the large labeled "Start" button to launch immediately, tap Edit to rename, pick from 12 color swatches or open the custom HSV color picker (spectrum pad, hue bar, and hex input), update settings, or delete, or tap the inline "Update" button that appears whenever a loaded preset has unsaved changes. You can also ask Vigil AI to start any preset by name. Every session run is saved automatically to the Stats tab showing Today, This Week, and This Month totals grouped by session name (case-insensitive, using matching preset colors) plus a session log.
+            - When a Focus session finishes, Vigil wakes the screen and pops up a celebratory Congratulations screen right over the lock screen (just like full-screen alarms) with a chime, summary card, a safe primary green "Back to Vigil" button, and a separate "Need more time?" card underneath where users pick a custom duration (stepper, direct number input 1–480 min, or quick-fill chips that never auto-start) before tapping "Start Xm" or "Again (original duration)". Expanded and heads-up notifications across Vigil use large outlined pill action buttons (Done, Okay, Snooze/+Xm, Reschedule, Update/Later/Never Show) that automatically adapt to Light and Dark mode.
             - Completion chimes and 12 curated Light & Dark color themes (Classic, Ocean Slate, Forest Sage, Sunset Amber, Royal Plum, Mono Ink, Midnight Gold, Sakura Rose, Matcha Mint, Arctic Teal, Desert Sand, Electric Cobalt) plus Material You Dynamic Color live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
             - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. Chat history (last 40 messages) is saved locally across closes/restarts with one-tap Copy and Edit/Reuse on every message, a Retry button that keeps your message without duplicating it, and a confirmation before clearing chat. No account or Firebase is used. Under Behavior & Custom Instructions, users can set personal Custom Instructions, toggle "Ask clarifying questions" (when ON, Vigil AI guesses from context first and only rarely asks with quick tappable chips when a required detail truly can't be guessed; when OFF, it always decides or uses defaults right away), toggle "Live web search" (works with ALL providers), and customize the exact fallback priority order and on/off toggles for Tavily (optional free key, 1,000/mo), DuckDuckGo (free built-in browser search using Android's WebView engine, zero key; if a VPN/IP triggers a one-time human check, users can tap "Verify DuckDuckGo" right on the error card to clear it), and Gemini Google Search (requires billing). Tappable source links appear under replies.
             - Updates check GitHub (MesbaHossein2010/VigilantTask) defaulting to the Stable channel under Settings → Updates & Diagnostics (with an optional Unstable toggle for testing; only Stable sends update notifications). Diagnostic Logs can also be copied or shared there for bug reports.
@@ -1479,7 +1497,13 @@ class VigilAssistantEngine(private val context: Context) {
                     val subsCount = if (d.subtasks.isNotEmpty()) {
                         " subtasks=${d.subtasks.count { it.isCompleted }}/${d.subtasks.size}"
                     } else ""
-                    append("  [id=${t.id}] $status$star \"${t.title}\" | due=$dueStr | prio=${t.priority.name} | mode=${t.deliveryMode.name}")
+                    val kindTag = when {
+                        t.isReminder -> " [REMINDER]"
+                        t.isNagging -> " [NAG]"
+                        else -> ""
+                    }
+                    val iconTag = if (t.iconKey.isNotBlank()) " | icon=${t.iconKey}" else ""
+                    append("  [id=${t.id}] $status$star$kindTag \"${t.title}\" | due=$dueStr | prio=${t.priority.name} | mode=${t.deliveryMode.name}$iconTag")
                     if (t.deliveryMode == DeliveryMode.FULL_SCREEN_ALARM) append(" | vol=${t.alarmVolumePercent}%")
                     if (t.isNagging) {
                         append(" | NAGGING")
@@ -1657,10 +1681,14 @@ class VigilAssistantEngine(private val context: Context) {
             }
         } else emptyList()
 
+        val isReminder = !isNagging && obj.optBoolean("isReminder", false)
+        val iconKey = obj.optNonNullString("iconKey")?.lowercase(Locale.US)
+            ?.takeIf { TaskIconCatalog.byKey(it) != null }.orEmpty()
+        val iconColorHex = parseOptionalHexColor(obj.optNonNullString("iconColorHex"))
         val alarmVol = obj.optPositiveInt("alarmVolumePercent")?.coerceIn(5, 100)
         VigilDiagnostics.log(
             "Assistant",
-            "createTasks[] mode=$timingMode nag=$isNagging exp=${expirationIso ?: "none"} renotify=$isRenotifyOverdue/${renotifyIntervalMinutes}m dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} prio=${prio.name} delivery=${delivery?.name ?: "default"} vol=${alarmVol ?: "default"}",
+            "createTasks[] mode=$timingMode nag=$isNagging rem=$isReminder icon=$iconKey exp=${expirationIso ?: "none"} renotify=$isRenotifyOverdue/${renotifyIntervalMinutes}m dueInMin=$dueInMinutes dueIso=${dueIso ?: "none"} prio=${prio.name} delivery=${delivery?.name ?: "default"} vol=${alarmVol ?: "default"}",
         )
         return AssistantAction.CreateTask(
             title = title,
@@ -1675,16 +1703,28 @@ class VigilAssistantEngine(private val context: Context) {
             recurrence = recurrence,
             recurrenceIntervalDays = obj.optInt("recurrenceIntervalDays", 1).coerceAtLeast(1),
             isStarred = obj.optBoolean("isStarred", false),
-            subtasks = subs,
+            subtasks = if (isNagging || isReminder) emptyList() else subs,
             alarmVolumePercent = alarmVol,
             isNagging = isNagging,
             windowStartIso = if (isNagging) windowStartIso else null,
             windowDurationMinutes = if (isNagging) windowDurationMinutes else null,
             expirationIso = if (isNagging) expirationIso else null,
-            isRenotifyOverdue = isRenotifyOverdue,
+            isRenotifyOverdue = if (isReminder) false else isRenotifyOverdue,
             renotifyIntervalMinutes = renotifyIntervalMinutes,
-            summary = "Add \"$title\"",
+            isReminder = isReminder,
+            iconKey = iconKey,
+            iconColorHex = iconColorHex,
+            summary = if (isReminder) "Remind: \"$title\"" else "Add \"$title\"",
         )
+    }
+
+    private fun parseOptionalHexColor(raw: String?): Long? {
+        val hexStr = raw?.trim()?.removePrefix("#") ?: return null
+        return when (hexStr.length) {
+            6 -> runCatching { ("FF$hexStr").toLong(16) }.getOrNull()
+            8 -> runCatching { hexStr.toLong(16) }.getOrNull()
+            else -> null
+        }
     }
 
     private fun JSONObject.optNonNullString(key: String): String? {
@@ -1890,6 +1930,9 @@ class VigilAssistantEngine(private val context: Context) {
                     expirationIso = obj.optNonNullString("expirationIso"),
                     isRenotifyOverdue = if (obj.has("isRenotifyOverdue") && !obj.isNull("isRenotifyOverdue")) obj.optBoolean("isRenotifyOverdue") else null,
                     renotifyIntervalMinutes = obj.optPositiveInt("renotifyIntervalMinutes")?.coerceIn(1, 1440),
+                    isReminder = if (obj.has("isReminder") && !obj.isNull("isReminder")) obj.optBoolean("isReminder") else null,
+                    iconKey = obj.optNonNullString("iconKey")?.lowercase(Locale.US)?.takeIf { TaskIconCatalog.byKey(it) != null },
+                    iconColorHex = parseOptionalHexColor(obj.optNonNullString("iconColorHex")),
                     summary = summary,
                 )
             }
