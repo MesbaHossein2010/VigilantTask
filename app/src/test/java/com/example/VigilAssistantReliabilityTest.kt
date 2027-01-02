@@ -240,6 +240,156 @@ class VigilAssistantReliabilityTest {
     }
 
     @Test
+    fun parseTurnJson_parsesCalibratedCustomNagsAndGranularNagPatches() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = VigilAssistantEngine(context)
+
+        val json = """
+            {
+              "reply": "Calibrated your Study schedule and updated specific nags on Workout.",
+              "createTasks": [
+                {
+                  "title": "Study",
+                  "notes": "",
+                  "timingMode": "NAGGING",
+                  "dueInMinutes": 0,
+                  "dueIso": "",
+                  "priority": "HIGH",
+                  "deliveryMode": "PERSISTENT",
+                  "listName": "",
+                  "isStarred": false,
+                  "recurrence": "NONE",
+                  "recurrenceIntervalDays": 1,
+                  "preRemindersCsv": "",
+                  "soundKey": "",
+                  "alarmVolumePercent": 0,
+                  "customAlarmTimeoutSec": -1,
+                  "customDismissMode": "INHERIT",
+                  "isNagging": true,
+                  "naggingMode": "AUTO",
+                  "nagTotalCount": 0,
+                  "nagSimpleEnd": -1,
+                  "nagPinnedEnd": -1,
+                  "windowStartIso": "2027-01-03T14:00",
+                  "windowStartInMinutes": 0,
+                  "windowDurationMinutes": 0,
+                  "expirationIso": "2027-01-03T18:05",
+                  "customNagSteps": [
+                    {"timeIso": "2027-01-03T14:00", "inMinutes": 0, "deliveryMode": "STANDARD"},
+                    {"timeIso": "2027-01-03T15:00", "inMinutes": 0, "deliveryMode": "PERSISTENT"},
+                    {"timeIso": "2027-01-03T18:00", "inMinutes": 0, "deliveryMode": "FULL_SCREEN_ALARM"}
+                  ],
+                  "isRenotifyOverdue": false,
+                  "renotifyIntervalMinutes": 0,
+                  "isReminder": false,
+                  "iconKey": "study",
+                  "iconColorHex": "#8B5CF6",
+                  "subtasks": []
+                }
+              ],
+              "actions": [
+                {
+                  "type": "update_task",
+                  "taskId": 14,
+                  "summary": "Adjust individual nags on Workout",
+                  "updateCustomNagSteps": [
+                    {"index": 3, "matchTimeIso": "", "timeIso": "", "inMinutes": 0, "shiftMinutes": -15, "deliveryMode": "FULL_SCREEN_ALARM"},
+                    {"index": 4, "matchTimeIso": "", "timeIso": "2027-01-03T19:30", "inMinutes": 0, "shiftMinutes": 0, "deliveryMode": "KEEP"}
+                  ],
+                  "removeCustomNagIndices": [2],
+                  "addCustomNagSteps": [
+                    {"timeIso": "2027-01-03T20:15", "inMinutes": 0, "deliveryMode": "PERSISTENT"}
+                  ]
+                }
+              ],
+              "clarification": {"question": "", "fieldHint": "", "options": []},
+              "searchQuery": ""
+            }
+        """.trimIndent()
+
+        val result = engine.parseTurnJson(json)
+        assertTrue("Expected no parse warnings, got ${result.parseWarnings}", result.parseWarnings.isEmpty())
+        assertEquals(2, result.actions.size)
+
+        val created = result.actions[0] as AssistantAction.CreateTask
+        assertTrue(created.isNagging)
+        assertEquals(3, created.customNagSteps.size)
+        assertEquals(DeliveryMode.STANDARD, created.customNagSteps[0].deliveryMode)
+        assertEquals(DeliveryMode.PERSISTENT, created.customNagSteps[1].deliveryMode)
+        assertEquals(DeliveryMode.FULL_SCREEN_ALARM, created.customNagSteps[2].deliveryMode)
+
+        val updated = result.actions[1] as AssistantAction.UpdateTask
+        assertEquals(14L, updated.taskId)
+        assertEquals(2, updated.updateCustomNagSteps.size)
+        assertEquals(3, updated.updateCustomNagSteps[0].index)
+        assertEquals(-15, updated.updateCustomNagSteps[0].shiftMinutes)
+        assertEquals(DeliveryMode.FULL_SCREEN_ALARM, updated.updateCustomNagSteps[0].deliveryMode)
+        assertEquals("2027-01-03T19:30", updated.updateCustomNagSteps[1].timeIso)
+        assertEquals(null, updated.updateCustomNagSteps[1].deliveryMode)
+        assertEquals(listOf(2), updated.removeCustomNagIndices)
+        assertEquals(1, updated.addCustomNagSteps.size)
+        assertEquals(DeliveryMode.PERSISTENT, updated.addCustomNagSteps[0].deliveryMode)
+    }
+
+    @Test
+    fun buildContextSnapshot_showsNumberedIndividualNagsForBothAutoCurveAndSuperManual() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = VigilAssistantEngine(context)
+        val now = System.currentTimeMillis()
+        val list = com.example.data.local.TaskListEntity(id = 1L, name = "My Tasks", colorHex = 0xFF3B82F6L, isDefault = true)
+
+        val autoCurveTask = com.example.data.local.TaskWithDetails(
+            task = com.example.data.local.TaskEntity(
+                id = 10L,
+                listId = 1L,
+                title = "Auto Curve Hydration",
+                isNagging = true,
+                naggingMode = NaggingMode.STEADY.name,
+                nagWindowStartMillis = now - 30L * 60_000L,
+                expirationTimeMillis = now + 4L * 3_600_000L,
+                nagTotalCount = 4,
+                nagSimpleEnd = 2,
+                nagPinnedEnd = 3,
+            ),
+            subtasks = emptyList(),
+        )
+        val manualStepsJson = com.example.util.NagCurveHelper.serializeCustomSteps(
+            listOf(
+                (now + 15L * 60_000L) to DeliveryMode.FULL_SCREEN_ALARM,
+                (now + 90L * 60_000L) to DeliveryMode.STANDARD,
+            )
+        )
+        val manualTask = com.example.data.local.TaskWithDetails(
+            task = com.example.data.local.TaskEntity(
+                id = 11L,
+                listId = 1L,
+                title = "Manual Stretching",
+                isNagging = true,
+                nagWindowStartMillis = now,
+                expirationTimeMillis = now + 2L * 3_600_000L,
+                customNagScheduleJson = manualStepsJson,
+                nextNagAtMillis = now + 15L * 60_000L,
+            ),
+            subtasks = emptyList(),
+        )
+
+        val snapshot = engine.buildContextSnapshot(
+            tasks = listOf(autoCurveTask, manualTask),
+            lists = listOf(list),
+            settings = com.example.data.local.AlarmSettings(nagQuietHoursEnabled = false),
+            focusPresets = emptyList(),
+            focusHistory = emptyList(),
+            recentMessages = emptyList(),
+            provider = com.example.ai.AiProvider.GEMINI,
+        )
+
+        assertTrue(snapshot.contains("nagMode=AUTO_CURVE(STEADY,4:s2/p3) nags=["))
+        assertTrue(snapshot.contains("#4 "))
+        assertTrue(snapshot.contains("nagMode=SUPER_MANUAL(2) nags=[#1[NEXT] "))
+        assertTrue(snapshot.contains("#2 "))
+    }
+
+    @Test
     fun catalogLookupsAndTimeFormatters_resolveReliably() {
         assertEquals("horizon_bell", VigilSoundCatalog.resolveKeyFlexible("horizon_bell"))
         assertEquals("crystal_drop", VigilSoundCatalog.resolveKeyFlexible("Crystal Drop"))

@@ -886,17 +886,6 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         VigilDiagnostics.log(TAG, "CreateTask saved: hasDue=${dueMillis != null} exact=$resolvedExact")
                     }
                     val nowMillis = System.currentTimeMillis()
-                    val resolvedCustomSteps = if (action.isNagging && action.customNagSteps.isNotEmpty()) {
-                        resolveCustomNagSteps(action.customNagSteps, nowMillis)
-                            ?: return AppliedActionBadge(
-                                label = "Couldn't read Super Manual nag time for \"${action.title}\"",
-                                succeeded = false,
-                            )
-                    } else emptyList()
-                    val customJson = if (resolvedCustomSteps.isNotEmpty()) {
-                        NagCurveHelper.serializeCustomSteps(resolvedCustomSteps)
-                    } else ""
-
                     val parsedExp = if (action.isNagging && action.expirationIso != null) {
                         resolveSchedule(
                             dueInMinutes = null,
@@ -908,19 +897,33 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     } else null
 
-                    val provisionalExpForStart = parsedExp ?: dueMillis ?: resolvedCustomSteps.maxOfOrNull { it.first }?.let { it + 60_000L }
                     val hasStartInput = action.isNagging && (action.windowStartInMinutes != null || !action.windowStartIso.isNullOrBlank())
                     val parsedWindowStart = if (hasStartInput) {
                         resolveWindowStartMillis(
                             startInMinutes = action.windowStartInMinutes,
                             startIso = action.windowStartIso,
-                            expMillis = provisionalExpForStart,
+                            expMillis = parsedExp ?: dueMillis,
                             nowMillis = nowMillis,
                         ) ?: run {
                             VigilDiagnostics.warn(TAG, "CreateTask unparsed windowStartIso=${action.windowStartIso} startMin=${action.windowStartInMinutes}")
                             return AppliedActionBadge("Couldn't read start time for \"${action.title}\"", false)
                         }
                     } else null
+
+                    val resolvedCustomSteps = if (action.isNagging && action.customNagSteps.isNotEmpty()) {
+                        resolveCustomNagSteps(
+                            steps = action.customNagSteps,
+                            nowMillis = nowMillis,
+                            anchorStartMillis = parsedWindowStart,
+                            anchorExpMillis = parsedExp ?: dueMillis,
+                        ) ?: return AppliedActionBadge(
+                            label = "Couldn't read Super Manual nag time for \"${action.title}\"",
+                            succeeded = false,
+                        )
+                    } else emptyList()
+                    val customJson = if (resolvedCustomSteps.isNotEmpty()) {
+                        NagCurveHelper.serializeCustomSteps(resolvedCustomSteps)
+                    } else ""
 
                     val effectiveWindowStart = if (action.isNagging) {
                         val candidate = parsedWindowStart
@@ -1096,7 +1099,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         else -> old.dueTimeMillis to old.hasExactTime
                     }
                     val nowMillis = System.currentTimeMillis()
-                    val nextNagging = action.isNagging ?: old.isNagging
+                    val hasManualPatchOps = action.addCustomNagSteps.isNotEmpty() ||
+                        action.updateCustomNagSteps.isNotEmpty() ||
+                        action.removeCustomNagIndices.isNotEmpty()
+                    val hasCustomInput = !action.clearCustomNagSchedule && (action.customNagSteps != null || hasManualPatchOps)
+                    val nextNagging = action.isNagging ?: if (hasCustomInput) true else old.isNagging
                     val convertedToNagging = !old.isNagging && nextNagging
                     val nextReminder = if (nextNagging) false else (action.isReminder ?: old.isReminder)
                     val requestedSubtaskEdit = action.subtasks != null ||
@@ -1118,15 +1125,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         action.nagTotalCount != null ||
                         action.nagSimpleEnd != null ||
                         action.nagPinnedEnd != null
-                    val clearCustom = action.clearCustomNagSchedule || (hasExplicitCurveEdit && action.customNagSteps == null)
-
-                    val resolvedCustomSteps: List<Pair<Long, DeliveryMode>>? = if (nextNagging && !clearCustom && action.customNagSteps != null) {
-                        resolveCustomNagSteps(action.customNagSteps, nowMillis)
-                            ?: return AppliedActionBadge(
-                                label = "Couldn't read Super Manual nag time for \"${old.title}\"",
-                                succeeded = false,
-                            )
-                    } else null
+                    val clearCustom = action.clearCustomNagSchedule || (hasExplicitCurveEdit && action.customNagSteps == null && !hasManualPatchOps)
 
                     val parsedExp = if (nextNagging && action.expirationIso != null) {
                         resolveSchedule(
@@ -1146,10 +1145,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     } else null
 
                     val dueBasedTargetMillis = if (nextNagging && parsedDuePair != null) parsedDuePair.first else null
-                    val expHintForStart = parsedExp
-                        ?: dueBasedTargetMillis
-                        ?: resolvedCustomSteps?.maxOfOrNull { it.first }?.let { it + 60_000L }
-                        ?: oldExp
+                    val expHintForStart = parsedExp ?: dueBasedTargetMillis ?: oldExp
 
                     val hasStartInput = nextNagging && (action.windowStartInMinutes != null || !action.windowStartIso.isNullOrBlank())
                     val parsedWindowStart = if (hasStartInput) {
@@ -1164,18 +1160,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     } else null
 
-                    val nextWindowStart: Long?
-                    val nextExpMillis: Long?
+                    val nextWindowStartRaw: Long?
+                    val nextExpMillisRaw: Long?
                     val windowShiftDeltaMs: Long?
                     when {
                         !nextNagging -> {
-                            nextWindowStart = null
-                            nextExpMillis = null
+                            nextWindowStartRaw = null
+                            nextExpMillisRaw = null
                             windowShiftDeltaMs = null
                         }
                         action.clearWindowStart -> {
-                            nextWindowStart = nowMillis
-                            nextExpMillis = when {
+                            nextWindowStartRaw = nowMillis
+                            nextExpMillisRaw = when {
                                 action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
                                     nowMillis + action.windowDurationMinutes.toLong() * 60_000L
                                 parsedExp != null -> parsedExp
@@ -1184,18 +1180,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                             windowShiftDeltaMs = null
                         }
                         parsedWindowStart != null && parsedExp != null -> {
-                            nextWindowStart = parsedWindowStart
-                            nextExpMillis = parsedExp
+                            nextWindowStartRaw = parsedWindowStart
+                            nextExpMillisRaw = parsedExp
                             windowShiftDeltaMs = null
                         }
                         parsedWindowStart != null && dueBasedTargetMillis != null -> {
-                            nextWindowStart = parsedWindowStart
-                            nextExpMillis = dueBasedTargetMillis
+                            nextWindowStartRaw = parsedWindowStart
+                            nextExpMillisRaw = dueBasedTargetMillis
                             windowShiftDeltaMs = null
                         }
                         parsedWindowStart != null -> {
-                            nextWindowStart = parsedWindowStart
-                            nextExpMillis = when {
+                            nextWindowStartRaw = parsedWindowStart
+                            nextExpMillisRaw = when {
                                 action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
                                     parsedWindowStart + action.windowDurationMinutes.toLong() * 60_000L
                                 oldExp != null -> oldExp
@@ -1205,8 +1201,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         parsedExp != null -> {
                             val delta = if (oldExp != null) parsedExp - oldExp else null
-                            nextExpMillis = parsedExp
-                            nextWindowStart = when {
+                            nextExpMillisRaw = parsedExp
+                            nextWindowStartRaw = when {
                                 action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
                                     parsedExp - action.windowDurationMinutes.toLong() * 60_000L
                                 oldStart != null && oldStart < parsedExp -> oldStart
@@ -1214,7 +1210,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 oldStart != null -> oldStart
                                 else -> nowMillis
                             }
-                            windowShiftDeltaMs = if (nextWindowStart != oldStart && delta != null) delta else null
+                            windowShiftDeltaMs = if (nextWindowStartRaw != oldStart && delta != null) delta else null
                         }
                         dueBasedTargetMillis != null -> {
                             val delta = when {
@@ -1222,8 +1218,8 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                                 oldStart != null -> dueBasedTargetMillis - oldStart
                                 else -> null
                             }
-                            nextExpMillis = dueBasedTargetMillis
-                            nextWindowStart = when {
+                            nextExpMillisRaw = dueBasedTargetMillis
+                            nextWindowStartRaw = when {
                                 action.windowDurationMinutes != null && action.windowDurationMinutes > 0 ->
                                     dueBasedTargetMillis - action.windowDurationMinutes.toLong() * 60_000L
                                 oldStart != null && delta != null -> oldStart + delta
@@ -1234,24 +1230,94 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         action.windowDurationMinutes != null && action.windowDurationMinutes > 0 -> {
                             val baseStart = oldStart ?: nowMillis
-                            nextWindowStart = baseStart
-                            nextExpMillis = baseStart + action.windowDurationMinutes.toLong() * 60_000L
+                            nextWindowStartRaw = baseStart
+                            nextExpMillisRaw = baseStart + action.windowDurationMinutes.toLong() * 60_000L
                             windowShiftDeltaMs = null
                         }
                         else -> {
-                            val fallbackStart = when {
-                                old.isNagging && oldStart != null -> oldStart
-                                !resolvedCustomSteps.isNullOrEmpty() -> minOf(nowMillis, resolvedCustomSteps.minOf { it.first })
-                                else -> nowMillis
-                            }
-                            nextWindowStart = fallbackStart
-                            nextExpMillis = when {
-                                oldExp != null -> oldExp
-                                !resolvedCustomSteps.isNullOrEmpty() -> resolvedCustomSteps.maxOf { it.first } + 60_000L
-                                else -> null
-                            }
+                            nextWindowStartRaw = if (old.isNagging && oldStart != null) oldStart else nowMillis
+                            nextExpMillisRaw = oldExp
                             windowShiftDeltaMs = null
                         }
+                    }
+
+                    val anchorStartForSteps = nextWindowStartRaw ?: oldStart ?: nowMillis
+                    val anchorExpForSteps = nextExpMillisRaw ?: oldExp
+                    val resolvedCustomSteps: List<Pair<Long, DeliveryMode>>? = if (nextNagging && !clearCustom && (action.customNagSteps != null || hasManualPatchOps)) {
+                        val initialSteps: MutableList<Pair<Long, DeliveryMode>> = when {
+                            action.customNagSteps != null -> {
+                                resolveCustomNagSteps(
+                                    steps = action.customNagSteps,
+                                    nowMillis = nowMillis,
+                                    anchorStartMillis = parsedWindowStart ?: oldStart,
+                                    anchorExpMillis = parsedExp ?: oldExp,
+                                )?.toMutableList() ?: return AppliedActionBadge(
+                                    label = "Couldn't read Super Manual nag time for \"${old.title}\"",
+                                    succeeded = false,
+                                )
+                            }
+                            old.customNagScheduleJson.isNotBlank() -> {
+                                NagCurveHelper.parseCustomSteps(old.customNagScheduleJson)
+                                    .map { it.triggerAtMillis to it.deliveryMode }
+                                    .toMutableList()
+                            }
+                            old.isNagging -> {
+                                val expForCurve = oldExp ?: ((oldStart ?: old.createdAt) + 24L * 3_600_000L)
+                                val startForCurve = (oldStart ?: old.createdAt).coerceAtMost(expForCurve - 10_000L)
+                                NagCurveHelper.buildSchedule(
+                                    startMillis = startForCurve,
+                                    expirationMillis = expForCurve,
+                                    totalCount = old.nagTotalCount,
+                                    simpleEnd = old.nagSimpleEnd,
+                                    pinnedEnd = old.nagPinnedEnd,
+                                    mode = NaggingMode.fromName(old.naggingMode),
+                                    quietHoursEnabled = settings.nagQuietHoursEnabled,
+                                    quietStartHour = settings.nagQuietStartHour,
+                                    quietEndHour = settings.nagQuietEndHour,
+                                ).map { it.triggerAtMillis to it.deliveryMode }.toMutableList()
+                            }
+                            else -> mutableListOf()
+                        }
+
+                        if (windowShiftDeltaMs != null && windowShiftDeltaMs != 0L && action.customNagSteps == null && old.isNagging) {
+                            for (i in initialSteps.indices) {
+                                initialSteps[i] = (initialSteps[i].first + windowShiftDeltaMs) to initialSteps[i].second
+                            }
+                        }
+
+                        val patchResult = applyCustomNagPatches(
+                            baseSteps = initialSteps,
+                            updates = action.updateCustomNagSteps,
+                            removals = action.removeCustomNagIndices,
+                            additions = action.addCustomNagSteps,
+                            nowMillis = nowMillis,
+                            anchorStartMillis = anchorStartForSteps,
+                            anchorExpMillis = anchorExpForSteps,
+                            taskTitle = old.title,
+                        )
+                        when (patchResult) {
+                            is CustomNagMergeResult.Error -> return AppliedActionBadge(patchResult.message, succeeded = false)
+                            is CustomNagMergeResult.Success -> patchResult.steps
+                        }
+                    } else null
+
+                    val nextWindowStart = when {
+                        !nextNagging -> null
+                        !resolvedCustomSteps.isNullOrEmpty() -> {
+                            val firstStepTs = resolvedCustomSteps.first().first
+                            val base = nextWindowStartRaw ?: firstStepTs
+                            minOf(base, firstStepTs)
+                        }
+                        else -> nextWindowStartRaw
+                    }
+                    val nextExpMillis = when {
+                        !nextNagging -> null
+                        !resolvedCustomSteps.isNullOrEmpty() -> {
+                            val lastStepTs = resolvedCustomSteps.last().first
+                            val base = nextExpMillisRaw ?: (lastStepTs + 60_000L)
+                            if (lastStepTs >= base) lastStepTs + 60_000L else base
+                        }
+                        else -> nextExpMillisRaw
                     }
 
                     if (nextNagging && nextWindowStart != null && nextExpMillis != null && nextWindowStart >= nextExpMillis) {
@@ -2075,25 +2141,180 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     private fun resolveCustomNagSteps(
         steps: List<CustomNagStepInput>,
         nowMillis: Long,
+        anchorStartMillis: Long? = null,
+        anchorExpMillis: Long? = null,
     ): List<Pair<Long, DeliveryMode>>? {
         if (steps.isEmpty()) return emptyList()
         val resolved = mutableListOf<Pair<Long, DeliveryMode>>()
         for (step in steps) {
-            val ts = when {
-                step.inMinutes != null ->
-                    if (step.inMinutes <= 0) nowMillis + 60_000L else nowMillis + step.inMinutes.toLong() * 60_000L
-                !step.timeIso.isNullOrBlank() ->
-                    parseLocalIsoToMillis(
-                        iso = step.timeIso,
-                        hasExactTime = true,
-                        defaultToStartOfDay = false,
-                        rollPastTimeToTomorrow = true,
-                    ).first ?: return null
-                else -> return null
-            }
+            val ts = resolveStepTriggerMillis(
+                timeIso = step.timeIso,
+                inMinutes = step.inMinutes,
+                nowMillis = nowMillis,
+                anchorStartMillis = anchorStartMillis,
+                anchorExpMillis = anchorExpMillis,
+            ) ?: return null
             resolved.add(ts to step.deliveryMode)
         }
-        return resolved.sortedBy { it.first }.take(NagCurveHelper.MAX_TOTAL_COUNT)
+        return normalizeCustomStepSpacing(resolved)
+    }
+
+    private fun resolveStepTriggerMillis(
+        timeIso: String?,
+        inMinutes: Int?,
+        nowMillis: Long,
+        anchorStartMillis: Long?,
+        anchorExpMillis: Long?,
+    ): Long? {
+        if (inMinutes != null) {
+            return if (inMinutes <= 0) nowMillis + 60_000L else nowMillis + inMinutes.toLong() * 60_000L
+        }
+        val clean = timeIso?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: return null
+        // Check time-only strings first when a nagging window anchor is available so morning/past steps
+        // or tomorrow-anchored steps stay cleanly on the window's calendar date.
+        val anchorDay = anchorStartMillis ?: anchorExpMillis
+        if (anchorDay != null) {
+            val timeOnlyFormats = listOf("HH:mm:ss", "HH:mm", "h:mm a", "h:mma", "h a", "ha")
+            for (pattern in timeOnlyFormats) {
+                try {
+                    val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                    val parsed = fmt.parse(clean.uppercase(Locale.US)) ?: continue
+                    val tCal = Calendar.getInstance().apply { time = parsed }
+                    val cal = Calendar.getInstance().apply {
+                        timeInMillis = anchorDay
+                        set(Calendar.HOUR_OF_DAY, tCal.get(Calendar.HOUR_OF_DAY))
+                        set(Calendar.MINUTE, tCal.get(Calendar.MINUTE))
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    // Handle overnight nagging windows cleanly (e.g. 22:00 -> 03:00 next day)
+                    if (anchorStartMillis != null &&
+                        cal.timeInMillis < anchorStartMillis - 5L * 60_000L &&
+                        (anchorExpMillis == null || cal.timeInMillis + 24L * 3_600_000L <= anchorExpMillis + 5L * 60_000L)
+                    ) {
+                        cal.add(Calendar.DAY_OF_YEAR, 1)
+                    }
+                    return cal.timeInMillis
+                } catch (_: Exception) {
+                    // Not a time-only string
+                }
+            }
+        }
+        return parseLocalIsoToMillis(
+            iso = clean,
+            hasExactTime = true,
+            defaultToStartOfDay = false,
+            rollPastTimeToTomorrow = true,
+        ).first
+    }
+
+    private fun applyCustomNagPatches(
+        baseSteps: MutableList<Pair<Long, DeliveryMode>>,
+        updates: List<CustomNagStepPatch>,
+        removals: List<Int>,
+        additions: List<CustomNagStepInput>,
+        nowMillis: Long,
+        anchorStartMillis: Long?,
+        anchorExpMillis: Long?,
+        taskTitle: String,
+    ): CustomNagMergeResult {
+        if (updates.isNotEmpty() || removals.isNotEmpty()) {
+            if (baseSteps.isEmpty()) {
+                return CustomNagMergeResult.Error("No existing nag steps to update on \"$taskTitle\"")
+            }
+        }
+
+        // 1. Apply targeted updates first using pre-removal 1-based indices
+        for (patch in updates) {
+            val targetIdx = when {
+                patch.index != null -> patch.index - 1
+                !patch.matchTimeIso.isNullOrBlank() -> {
+                    val matchTs = resolveStepTriggerMillis(
+                        timeIso = patch.matchTimeIso,
+                        inMinutes = null,
+                        nowMillis = nowMillis,
+                        anchorStartMillis = anchorStartMillis,
+                        anchorExpMillis = anchorExpMillis,
+                    ) ?: return CustomNagMergeResult.Error("Couldn't match nag time \"${patch.matchTimeIso}\" on \"$taskTitle\"")
+                    baseSteps.indices.minByOrNull { kotlin.math.abs(baseSteps[it].first - matchTs) }
+                        ?.takeIf { kotlin.math.abs(baseSteps[it].first - matchTs) <= 5L * 60_000L }
+                        ?: -1
+                }
+                else -> -1
+            }
+            if (targetIdx !in baseSteps.indices) {
+                return CustomNagMergeResult.Error(
+                    "Couldn't find nag #${patch.index ?: "?"} on \"$taskTitle\" (has ${baseSteps.size} steps)"
+                )
+            }
+            val (oldTs, oldMode) = baseSteps[targetIdx]
+            val baseTs = when {
+                patch.inMinutes != null || !patch.timeIso.isNullOrBlank() ->
+                    resolveStepTriggerMillis(
+                        timeIso = patch.timeIso,
+                        inMinutes = patch.inMinutes,
+                        nowMillis = nowMillis,
+                        anchorStartMillis = anchorStartMillis,
+                        anchorExpMillis = anchorExpMillis,
+                    ) ?: return CustomNagMergeResult.Error("Couldn't read new time for nag #${targetIdx + 1} on \"$taskTitle\"")
+                else -> oldTs
+            }
+            val shiftedTs = baseTs + ((patch.shiftMinutes ?: 0).toLong() * 60_000L)
+            val newMode = patch.deliveryMode ?: oldMode
+            baseSteps[targetIdx] = shiftedTs to newMode
+        }
+
+        // 2. Apply targeted removals (using pre-removal 1-based indices)
+        if (removals.isNotEmpty()) {
+            val invalid = removals.filter { it !in 1..baseSteps.size }
+            if (invalid.isNotEmpty()) {
+                return CustomNagMergeResult.Error(
+                    "Couldn't remove nag #${invalid.first()} on \"$taskTitle\" (has ${baseSteps.size} steps)"
+                )
+            }
+            val removeZeroBased = removals.map { it - 1 }.toSet()
+            val remaining = baseSteps.filterIndexed { idx, _ -> idx !in removeZeroBased }
+            baseSteps.clear()
+            baseSteps.addAll(remaining)
+        }
+
+        // 3. Apply additions
+        for (add in additions) {
+            val addTs = resolveStepTriggerMillis(
+                timeIso = add.timeIso,
+                inMinutes = add.inMinutes,
+                nowMillis = nowMillis,
+                anchorStartMillis = anchorStartMillis,
+                anchorExpMillis = anchorExpMillis,
+            ) ?: return CustomNagMergeResult.Error("Couldn't read added nag time for \"$taskTitle\"")
+            baseSteps.add(addTs to add.deliveryMode)
+        }
+
+        if (baseSteps.isEmpty()) {
+            return CustomNagMergeResult.Error("\"$taskTitle\" must keep at least 1 nag (or clear Super Manual Mode)")
+        }
+        return CustomNagMergeResult.Success(normalizeCustomStepSpacing(baseSteps))
+    }
+
+    private sealed interface CustomNagMergeResult {
+        data class Success(val steps: List<Pair<Long, DeliveryMode>>) : CustomNagMergeResult
+        data class Error(val message: String) : CustomNagMergeResult
+    }
+
+    private fun normalizeCustomStepSpacing(
+        raw: List<Pair<Long, DeliveryMode>>,
+    ): List<Pair<Long, DeliveryMode>> {
+        val sorted = raw.sortedBy { it.first }.take(NagCurveHelper.MAX_TOTAL_COUNT)
+        if (sorted.size <= 1) return sorted
+        val out = ArrayList<Pair<Long, DeliveryMode>>(sorted.size)
+        var prevTs = Long.MIN_VALUE
+        for ((ts, mode) in sorted) {
+            // Ensure consecutive steps never share identical milliseconds so AlarmReceiver advances cleanly
+            val safeTs = if (ts <= prevTs + 1_000L) prevTs + 2_000L else ts
+            out.add(safeTs to mode)
+            prevTs = safeTs
+        }
+        return out
     }
 
     private fun parseLocalIsoToMillis(

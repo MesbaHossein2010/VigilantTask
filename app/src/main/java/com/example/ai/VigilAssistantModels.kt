@@ -18,6 +18,16 @@ data class CustomNagStepInput(
     val deliveryMode: DeliveryMode = DeliveryMode.STANDARD,
 )
 
+@Immutable
+data class CustomNagStepPatch(
+    val index: Int? = null,
+    val matchTimeIso: String? = null,
+    val timeIso: String? = null,
+    val inMinutes: Int? = null,
+    val shiftMinutes: Int? = null,
+    val deliveryMode: DeliveryMode? = null,
+)
+
 sealed class AssistantAction {
     abstract val summary: String
     open val isDestructive: Boolean get() = false
@@ -93,6 +103,9 @@ sealed class AssistantAction {
         val clearWindowStart: Boolean = false,
         val expirationIso: String? = null,
         val customNagSteps: List<CustomNagStepInput>? = null,
+        val addCustomNagSteps: List<CustomNagStepInput> = emptyList(),
+        val updateCustomNagSteps: List<CustomNagStepPatch> = emptyList(),
+        val removeCustomNagIndices: List<Int> = emptyList(),
         val clearCustomNagSchedule: Boolean = false,
         val isRenotifyOverdue: Boolean? = null,
         val renotifyIntervalMinutes: Int? = null,

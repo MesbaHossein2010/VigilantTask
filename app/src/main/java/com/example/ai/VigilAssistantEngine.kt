@@ -111,14 +111,14 @@ class VigilAssistantEngine(private val context: Context) {
           "windowStartInMinutes" (integer: minutes from NOW to open the nagging window, 0 if using windowStartIso or starting now),
           "windowDurationMinutes" (integer: window length in minutes e.g. 720 for 12h, or 0 if using expirationIso / open-ended),
           "expirationIso" (string: "yyyy-MM-dd'T'HH:mm" or "yyyy-MM-dd" deadline when nagging window expires, or "" if using windowDurationMinutes or open-ended),
-          "customNagSteps" (array of Super Manual Mode objects {"timeIso": "yyyy-MM-dd'T'HH:mm" or "", "inMinutes": 0, "deliveryMode": "STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"}, or [] for normal curve),
+          "customNagSteps" (array of Super Manual Mode objects {"timeIso": "yyyy-MM-dd'T'HH:mm" or "", "inMinutes": 0, "deliveryMode": "STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"}, or [] ONLY when using an auto curve/regular task/reminder; ALWAYS calibrate exact customNagSteps whenever custom intervals, uneven gaps, exact step times, or custom alert sequences are requested!),
           "isRenotifyOverdue" (boolean: true on regular tasks to re-notify automatically if overdue/ignored),
           "renotifyIntervalMinutes" (integer 1..1440 when isRenotifyOverdue=true, 0 otherwise -> default 30),
           "isReminder" (boolean: true for pure time-based Reminders with no checkbox/task completion — birthdays, events, flights, check-ins, "just remind me at X"; false for regular or nagging tasks),
           "iconKey" (string: optional curated icon key from ICON_CATALOG, e.g. "money", "cake", "fitness", "meds", or "" for auto),
           "iconColorHex" (string: optional "#RRGGBB" custom icon color, or "" for auto),
           "subtasks" (array of strings).
-        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "rename_list", "delete_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), "listName", "deliveryMode" ("STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"), "preRemindersCsv", "soundKey", "alarmVolumePercent", "customAlarmTimeoutSec", "customDismissMode", "isNagging", "naggingMode", "nagTotalCount", "nagSimpleEnd", "nagPinnedEnd", "isReminder", "iconKey", "iconColorHex", "windowStartIso", "windowStartInMinutes", "windowDurationMinutes", "clearWindowStart", "expirationIso", "customNagSteps", "clearCustomNagSchedule", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "recurrenceIntervalDays", "isStarred", "subtasks", "addSubtasks", "completeSubtasks", "reopenSubtasks", "completed", "snoozeMinutes", "oldName", "newName", "moveToListName", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
+        - "actions": array of non-create action objects, each with "type" (one of "update_task", "complete_task", "reschedule_task", "snooze_task", "delete_task", "clear_completed", "create_list", "rename_list", "delete_list", "update_setting", "start_focus"), "summary" (string), plus relevant fields ("taskId", "title", "notes", "dueIso", "dueInMinutes", "clearDueDate", "hasExactTime", "priority" ("LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), "listName", "deliveryMode" ("STANDARD" | "PERSISTENT" | "FULL_SCREEN_ALARM"), "preRemindersCsv", "soundKey", "alarmVolumePercent", "customAlarmTimeoutSec", "customDismissMode", "isNagging", "naggingMode", "nagTotalCount", "nagSimpleEnd", "nagPinnedEnd", "isReminder", "iconKey", "iconColorHex", "windowStartIso", "windowStartInMinutes", "windowDurationMinutes", "clearWindowStart", "expirationIso", "customNagSteps", "addCustomNagSteps", "updateCustomNagSteps" (array of {"index": 1-based # from TASKS or 0, "matchTimeIso": "", "timeIso": "", "inMinutes": 0, "shiftMinutes": 0, "deliveryMode": "KEEP"|"STANDARD"|"PERSISTENT"|"FULL_SCREEN_ALARM"}), "removeCustomNagIndices" (array of 1-based ints), "clearCustomNagSchedule", "isRenotifyOverdue", "renotifyIntervalMinutes", "recurrence", "recurrenceIntervalDays", "isStarred", "subtasks", "addSubtasks", "completeSubtasks", "reopenSubtasks", "completed", "snoozeMinutes", "oldName", "newName", "moveToListName", "colorHex", "settingKey", "settingValue", "presetId", "presetName", "durationMinutes", "focusMode", "label", "challengeType", "randomChallenge", "challengeDifficulty", "stepTarget", "mathProblemCount", "mathDifficulty", "photoCountTarget", "pledgeSentenceCount", "strictPledgeResetOnTypo").
         - "clarification": object with "question" (string: "" when NOT asking for clarification), "fieldHint" (string: "list" | "time" | "task" | "alert" | "details" | ""), and "options" (array of 2..5 objects each with short "label" and natural "value" reply; empty array [] when NOT asking). ONLY fill this when a high-impact detail is genuinely ambiguous after trying to guess from context.
         - "searchQuery": string — leave "" for normal requests. Only fill with a concise web search query (including current year/city when helpful) when WEB_SEARCH is ON and you need a real-world date, time, holiday, festival, or event schedule to plan the user's task.
     """.trimIndent()
@@ -143,6 +143,19 @@ class VigilAssistantEngine(private val context: Context) {
             put("required", JSONArray(listOf("timeIso", "inMinutes", "deliveryMode")))
         }
 
+        val customNagStepPatchSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().apply {
+                put("index", intSchema("1-based nag number (#1..#N from nags=[...] in TASKS) to modify, or 0 when matching by matchTimeIso."))
+                put("matchTimeIso", stringSchema("Optional yyyy-MM-dd'T'HH:mm of the existing nag to match if index is 0."))
+                put("timeIso", stringSchema("Optional new exact yyyy-MM-dd'T'HH:mm trigger time, or empty string to keep existing / use inMinutes / use shiftMinutes."))
+                put("inMinutes", intSchema("Optional new relative minutes from NOW, or 0 if unused."))
+                put("shiftMinutes", intSchema("Optional signed minutes delta to shift this nag forward/back (e.g. 30 or -15), or 0 if not shifting."))
+                put("deliveryMode", enumSchema(listOf("KEEP", "STANDARD", "PERSISTENT", "FULL_SCREEN_ALARM"), "New alert type for this nag, or KEEP to preserve its current alert type."))
+            })
+            put("required", JSONArray(listOf("index", "matchTimeIso", "timeIso", "inMinutes", "shiftMinutes", "deliveryMode")))
+        }
+
         val createTaskSchema = JSONObject().apply {
             put("type", "OBJECT")
             put("properties", JSONObject().apply {
@@ -163,17 +176,17 @@ class VigilAssistantEngine(private val context: Context) {
                 put("customAlarmTimeoutSec", intSchema("Optional per-task alarm timeout in seconds (0..600 where 0=infinite). Use -1 for global default."))
                 put("customDismissMode", enumSchema(listOf("INHERIT", "SLIDE", "HOLD", "TAP"), "Optional per-task dismiss method for alarms, or INHERIT for global default."))
                 put("isNagging", boolSchema("True when creating a nagging task / flexible time-window reminder (e.g. 'nag me', 'anytime before 3am', '12-hour window every Tuesday', 'keep reminding me until done'). False for regular tasks."))
-                put("naggingMode", enumSchema(listOf("AUTO", "ACCELERATING", "STEADY", "GENTLE"), "Nagging curve pacing when isNagging=true and customNagSteps is empty: ACCELERATING, STEADY, or GENTLE. Use AUTO when unspecified or not nagging."))
-                put("nagTotalCount", intSchema("Optional total number of reminders on automatic nagging curve (1..30). Use 0 for default (8)."))
-                put("nagSimpleEnd", intSchema("Optional index (0..30) ending Simple notifications on automatic nagging curve. Use -1 for default."))
-                put("nagPinnedEnd", intSchema("Optional index (0..30) ending Pinned notifications before Full-Screen Alarm on automatic nagging curve. Use -1 for default."))
+                put("naggingMode", enumSchema(listOf("AUTO", "ACCELERATING", "STEADY", "GENTLE"), "Nagging curve pacing ONLY when customNagSteps is []. Use AUTO when using customNagSteps or when unspecified."))
+                put("nagTotalCount", intSchema("Total reminders (1..30) for automatic nagging curve ONLY when customNagSteps is []. Pass 0 when using customNagSteps or default (8)."))
+                put("nagSimpleEnd", intSchema("Index (0..30) ending Simple notifications on automatic nagging curve ONLY when customNagSteps is []. Use -1 for default."))
+                put("nagPinnedEnd", intSchema("Index (0..30) ending Pinned notifications before Alarm on automatic nagging curve ONLY when customNagSteps is []. Use -1 for default."))
                 put("windowStartIso", stringSchema("Optional window start date-time yyyy-MM-dd'T'HH:mm (or yyyy-MM-dd), or empty string to start right now (unless windowStartInMinutes > 0)."))
                 put("windowStartInMinutes", intSchema("Optional minutes from NOW to open the nagging window (e.g. 60 to start in 1 hour). Use 0 when specifying windowStartIso or starting now."))
                 put("windowDurationMinutes", intSchema("Optional nagging window length in minutes (e.g. 720 for 12 hours, 1440 for 24 hours). Use 0 when specifying expirationIso directly or when open-ended."))
                 put("expirationIso", stringSchema("Expiration deadline for nagging tasks as yyyy-MM-dd'T'HH:mm (exact time, e.g. '2026-12-25T03:00' for 'expires at 3am') or yyyy-MM-dd, or empty string if using windowDurationMinutes or open-ended."))
                 put("customNagSteps", JSONObject().apply {
                     put("type", "ARRAY")
-                    put("description", "Super Manual Mode individual nag marks ONLY (exact timestamps & alert types, up to 30). Always pass empty array [] for normal automatic curve, regular tasks, or reminders.")
+                    put("description", "Super Manual Mode exact individual nag marks (up to 30 steps). REQUIRED instead of curve presets whenever the user specifies exact times, fixed/multi-phase intervals, custom spacing, mixed/non-monotonic alert types, or asks to calibrate/line up nags precisely. Pass [] ONLY when using an automatic curve preset, regular task, or reminder.")
                     put("items", customNagStepSchema)
                 })
                 put("isRenotifyOverdue", boolSchema("True on REGULAR tasks to automatically re-notify when overdue/ignored in notification shade. False if not requested or if isNagging=true or isReminder=true."))
@@ -240,8 +253,23 @@ class VigilAssistantEngine(private val context: Context) {
                 put("expirationIso", stringSchema("Updated expiration deadline yyyy-MM-dd'T'HH:mm or yyyy-MM-dd for nagging task."))
                 put("customNagSteps", JSONObject().apply {
                     put("type", "ARRAY")
-                    put("description", "Super Manual Mode: COMPLETE list of individual nag marks (timeIso/inMinutes + deliveryMode) replacing the task's nag schedule. When adding/editing steps on a task with manualNags in TASKS, include all kept steps too.")
+                    put("description", "Super Manual Mode FULL calibration: complete replacement list of individual nag marks (timeIso/inMinutes + deliveryMode, up to 30). Use when building or re-calibrating the entire schedule from scratch (including converting an auto curve into custom calibrated steps). For editing, adding, shifting, or deleting specific steps without touching others, prefer updateCustomNagSteps / addCustomNagSteps / removeCustomNagIndices.")
                     put("items", customNagStepSchema)
+                })
+                put("addCustomNagSteps", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("description", "Super Manual Mode granular ADD: append/insert these individual nag marks without erasing existing steps (automatically converts an auto-curve task's existing steps to Super Manual Mode first).")
+                    put("items", customNagStepSchema)
+                })
+                put("updateCustomNagSteps", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("description", "Super Manual Mode granular EDIT: modify individual nag steps by 1-based index (#1..#N from nags=[...] in TASKS) or matchTimeIso — re-time, shiftMinutes (+/-), or change deliveryMode without touching other steps (auto-converts curve tasks to Super Manual Mode first).")
+                    put("items", customNagStepPatchSchema)
+                })
+                put("removeCustomNagIndices", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("description", "Super Manual Mode granular DELETE: 1-based nag numbers (#1..#N from TASKS) to remove individually without disturbing other steps (auto-converts curve tasks to Super Manual Mode first).")
+                    put("items", JSONObject().put("type", "INTEGER"))
                 })
                 put("clearCustomNagSchedule", boolSchema("True to turn off Super Manual Mode on a nagging task and revert to the automatic curve."))
                 put("isRenotifyOverdue", boolSchema("True to enable overdue re-notification on a regular task; false to disable."))
@@ -1422,7 +1450,7 @@ class VigilAssistantEngine(private val context: Context) {
               1) Create, update, complete, reopen, reschedule, snooze, and delete regular Tasks, pure Reminders (`isReminder=true`), and Nagging tasks (`isNagging=true`).
               2) Convert any existing item cleanly between regular Task (`isNagging=false, isReminder=false`), pure Reminder (`isReminder=true, isNagging=false`), and Nagging task (`isNagging=true, isReminder=false`) via `update_task`!
               3) Manage subtasks on REGULAR tasks (`createTasks.subtasks`, or `update_task` with `subtasks` to replace, `addSubtasks` to append, `completeSubtasks` to check off, `reopenSubtasks` to uncheck).
-              4) Configure nagging curves (`naggingMode` = ACCELERATING/STEADY/GENTLE, `nagTotalCount` 1..30, `nagSimpleEnd`, `nagPinnedEnd`), nagging window bounds (`windowStartIso`, `windowStartInMinutes`, `windowDurationMinutes`, `expirationIso`, `clearWindowStart`), AND Super Manual Mode individual nag marks (`customNagSteps` / `clearCustomNagSchedule`).
+              4) Configure nagging curves (`naggingMode` = ACCELERATING/STEADY/GENTLE, `nagTotalCount` 1..30, `nagSimpleEnd`, `nagPinnedEnd`), nagging window bounds (`windowStartIso`, `windowStartInMinutes`, `windowDurationMinutes`, `expirationIso`, `clearWindowStart`), AND full Super Manual Mode calibration (`customNagSteps`) plus granular per-nag management (`updateCustomNagSteps`, `addCustomNagSteps`, `removeCustomNagIndices`, `clearCustomNagSchedule`).
               5) Configure per-task `soundKey` (from SOUND_CATALOG below), `alarmVolumePercent` (5..100), `customAlarmTimeoutSec` (0..600), `customDismissMode` (INHERIT/SLIDE/HOLD/TAP), `iconKey`, `iconColorHex`, `preRemindersCsv`, `isRenotifyOverdue` + `renotifyIntervalMinutes`, and `recurrence` + `recurrenceIntervalDays`.
               6) Create, rename (`rename_list`), and delete (`delete_list`, optionally moving tasks with `moveToListName`) custom lists (as long as 1+ list remains).
               7) Start Focus Lock sessions or saved Focus Presets (`start_focus`), report Focus stats (`FOCUS_STATS`), and update any setting listed under APP SETTINGS KEYS below (`update_setting`).
@@ -1440,8 +1468,20 @@ class VigilAssistantEngine(private val context: Context) {
                - "in N minutes / hours / N min from now": `timingMode="RELATIVE_MINUTES"`, `dueInMinutes=N` (convert hours to minutes: 1h=60, 2h=120), `dueIso=""`.
                - Fixed clock time ("at 6pm", "tomorrow at 9:30"): `timingMode="EXACT_DATETIME"`, `dueInMinutes=0`, `dueIso="yyyy-MM-dd'T'HH:mm"`.
                - Date-only ("today", "tomorrow" with no clock time): `timingMode="DATE_ONLY"`, `dueInMinutes=0`, `dueIso=TODAY_DATE` (or `TOMORROW_DATE`).
-               - Nagging task ("nagging", "nag me", "anytime before X", "window of X hours", "keep reminding me until done", "study every day expiring at 3am", "every Tuesday at 1pm for 12 hours"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `subtasks=[]` (nagging tasks CANNOT have subtasks). Set `windowStartIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) or `windowStartInMinutes` when the window opens at a specific time (or `""` / `0` to start now), set `windowDurationMinutes` when a duration like "12 hours" (`720`) or "24 hours" (`1440`) is stated, set `expirationIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) when a deadline clock time/date is given (e.g. "expires at 3am" -> `<tomorrow>T03:00`), set `naggingMode` (`"ACCELERATING"`, `"STEADY"`, or `"GENTLE"` — `"AUTO"` when unspecified), optional `nagTotalCount`/`nagSimpleEnd`/`nagPinnedEnd` (or `0`/`-1`/`-1` for defaults), and set `recurrence` (`"DAILY"`, `"WEEKDAYS"`, `"WEEKLY"`, `"BIWEEKLY"`, `"MONTHLY"`, `"CUSTOM_DAYS"`, or `"NONE"`) — repeating shifts the ENTIRE time window (start + duration -> expiration) forward together! Default nagging `deliveryMode` to `"PERSISTENT"` (or `"STANDARD"` for gentle check-ins) — never hijack with `FULL_SCREEN_ALARM` unless explicitly asked for an alarm. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
-               - Super Manual Mode (individual nag marks on a nagging task): Whenever the user wants exact custom timestamps or per-step alert types (e.g. "mark individual nags at 2pm simple, 5pm pinned, 8pm alarm", "use super manual mode", "add an alarm nag at 7pm"), set `isNagging=true` and emit `customNagSteps` array of `{"timeIso":"yyyy-MM-dd'T'HH:mm", "inMinutes":0, "deliveryMode":"STANDARD"|"PERSISTENT"|"FULL_SCREEN_ALARM"}` (up to 30 steps). On `update_task`, ALWAYS include the complete desired list in `customNagSteps` (copy any kept steps from `manualNags` shown in `TASKS`, plus your additions/changes, omitting deleted ones), OR pass `clearCustomNagSchedule=true` to switch back to the automatic curve!
+               - Nagging task ("nagging", "nag me", "anytime before X", "window of X hours", "keep reminding me until done", "study every day expiring at 3am", "every Tuesday at 1pm for 12 hours"): `timingMode="NAGGING"`, `isNagging=true`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `subtasks=[]` (nagging tasks CANNOT have subtasks). Set `windowStartIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) or `windowStartInMinutes` when the window opens at a specific time (or `""` / `0` to start now), set `windowDurationMinutes` when a duration like "12 hours" (`720`) or "24 hours" (`1440`) is stated, set `expirationIso` (`"yyyy-MM-dd'T'HH:mm"` or `"yyyy-MM-dd"`) when a deadline clock time/date is given (e.g. "expires at 3am" -> `<tomorrow>T03:00`), and set `recurrence` (`"DAILY"`, `"WEEKDAYS"`, `"WEEKLY"`, `"BIWEEKLY"`, `"MONTHLY"`, `"CUSTOM_DAYS"`, or `"NONE"`) — repeating shifts the ENTIRE time window (and every custom step) forward together! Default nagging `deliveryMode` to `"PERSISTENT"` (or `"STANDARD"` for gentle check-ins) — never hijack with `FULL_SCREEN_ALARM` unless explicitly asked for an alarm. Note: Anytime tasks are REMOVED and replaced by Nagging Tasks!
+               - AUTOMATIC CURVE VS SUPER MANUAL CALIBRATION (CRITICAL — NEVER USE CURVE PRESETS WHEN EXACT CALIBRATION IS COMMANDED!):
+                 • Use automatic curve fields (`naggingMode` = `"ACCELERATING"`/`"STEADY"`/`"GENTLE"`, `nagTotalCount`, `nagSimpleEnd`, `nagPinnedEnd`, with `customNagSteps=[]`) ONLY when the user gives a broad window or standard curve request without exact per-step rules (e.g. "nag me to study until 3am with 10 steady nags").
+                 • ALWAYS use **Super Manual Mode (`customNagSteps`)** and compute EVERY individual nag timestamp + `deliveryMode` explicitly (up to 30 steps max per task!) whenever the user:
+                   (a) gives exact clock times or relative offsets per nag ("2pm simple, 5pm pinned, 8pm alarm"),
+                   (b) specifies multi-phase rules or changing gaps ("every hour from 12pm to 4pm simple, then every 30m pinned until 6pm, then every 15m alarm until 7pm"),
+                   (c) specifies exact custom spacing or non-curve alert placement ("every 40m starting at 2pm, make #1 and the last one alarms and the middle ones simple", or "alarm first, then pinned, then simple"),
+                   (d) explicitly asks you to "calibrate all of it", "line all of them up", "manage each nag individually", "use super manual mode", or "don't use presets"!
+                 • Align `windowStartIso` <= step #1 (usually exact step #1 or requested start) and `expirationIso` >= last step + 1..5 min (or requested deadline). Keep all timestamps sorted earliest -> latest, max 30 steps (if user asks for more than 30 steps, fit up to 30 and clearly mention Vigil's 30-nag limit per task).
+                 • INSPECTING & EDITING INDIVIDUAL NAGS ON EXISTING TASKS (`update_task`):
+                   Every nagging task in `TASKS` shows ALL its steps numbered `#1..#N` in `nags=[...]` (with `[past]` or `[NEXT]` tags), whether it is `SUPER_MANUAL` or `AUTO_CURVE`.
+                   - For targeted changes (e.g. "make #3 an alarm", "move the 4pm nag to 4:45pm", "push nags #4 and #5 back by 30m", "remove #2 and #6", "add a pinned nag at 7:15pm"): prefer **`updateCustomNagSteps`**, **`addCustomNagSteps`**, and **`removeCustomNagIndices`**! They preserve `[past]` nags (vital for repeating tasks!) and automatically convert `AUTO_CURVE` tasks into `SUPER_MANUAL` without losing any untouched nags!
+                   - When re-calibrating/rebuilding the whole lineup from scratch on an existing task ("line them all up every 45m", "recalibrate all remaining nags"): pass the full calibrated **`customNagSteps`** array (keeping any earlier `[past]` steps only if it's a repeating daily task whose earlier steps should repeat tomorrow, unless the user wants to replace them).
+                   - Pass `clearCustomNagSchedule=true` to revert a Super Manual task back to automatic curve mode.
                - Regular task overdue re-notification ("re-notify", "renotify", "re-notify when overdue", "remind me again every X min if overdue/ignored", "repeat notification every X minutes"): keep `isNagging=false`, `isReminder=false`, set `isRenotifyOverdue=true`, `renotifyIntervalMinutes=X` (convert hours to minutes: 1h=60, 2h=120; default 30 if omitted).
                - Pure Reminders ("just remind me", "reminder only", "notify me at X without a task", "don't make it a task", birthdays, flights, events, shows): set `isReminder=true`, `isNagging=false`, `isRenotifyOverdue=false`, `subtasks=[]`, keep `timingMode` as `EXACT_DATETIME` / `RELATIVE_MINUTES` / `DATE_ONLY`, and support `recurrence`, `preRemindersCsv`, `soundKey`, `alarmVolumePercent`, and any `deliveryMode` (`STANDARD` / `PERSISTENT` / `FULL_SCREEN_ALARM`).
                - Custom Icons & Colors (CRITICAL — you CANNOT see icons visually; ALWAYS pick from the private ICON_CATALOG below using each icon's shape, meaning, and best context!):
@@ -1463,7 +1503,8 @@ class VigilAssistantEngine(private val context: Context) {
                - "Wake me up tomorrow at 7am with a soft 30% horizon bell alarm" → `title="Wake up"`, `timingMode="EXACT_DATETIME"`, `dueIso=TOMORROW_DATE+"T07:00"`, `priority="HIGH"`, `deliveryMode="FULL_SCREEN_ALARM"`, `soundKey="horizon_bell"`, `alarmVolumePercent=30`.
                - "Add a nagging task to study every day expiring at 3am with 10 steady nags" → `title="Study"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `naggingMode="STEADY"`, `nagTotalCount=10`, `nagSimpleEnd=-1`, `nagPinnedEnd=-1`, `windowStartIso=""`, `windowStartInMinutes=0`, `windowDurationMinutes=0`, `expirationIso=TOMORROW_DATE+"T03:00"`, `customNagSteps=[]`, `recurrence="DAILY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
                - "Every Tuesday at 1pm give me a 12-hour nagging window to clean my desk" → `title="Clean my desk"`, `timingMode="NAGGING"`, `dueInMinutes=0`, `dueIso=""`, `preRemindersCsv=""`, `isNagging=true`, `windowStartIso="<next Tuesday yyyy-MM-dd>T13:00"`, `windowStartInMinutes=0`, `windowDurationMinutes=720`, `expirationIso=""`, `customNagSteps=[]`, `recurrence="WEEKLY"`, `isRenotifyOverdue=false`, `renotifyIntervalMinutes=0`, `deliveryMode="PERSISTENT"`.
-               - "Nag me to stretch today: simple at 2pm, pinned at 5pm, and alarm at 9pm" → `title="Stretch"`, `timingMode="NAGGING"`, `isNagging=true`, `windowStartIso=TODAY_DATE+"T14:00"`, `expirationIso=TODAY_DATE+"T21:05"`, `customNagSteps=[{"timeIso":TODAY_DATE+"T14:00","inMinutes":0,"deliveryMode":"STANDARD"},{"timeIso":TODAY_DATE+"T17:00","inMinutes":0,"deliveryMode":"PERSISTENT"},{"timeIso":TODAY_DATE+"T21:00","inMinutes":0,"deliveryMode":"FULL_SCREEN_ALARM"}]`.
+               - "Calibrate my Study nag today from 2pm to 6pm: simple every hour until 4pm, then pinned every 30 min until 5:30pm, and alarm at 5:45pm and 6pm" → `title="Study"`, `timingMode="NAGGING"`, `isNagging=true`, `naggingMode="AUTO"`, `nagTotalCount=0`, `nagSimpleEnd=-1`, `nagPinnedEnd=-1`, `windowStartIso=TODAY_DATE+"T14:00"`, `expirationIso=TODAY_DATE+"T18:05"`, `customNagSteps=[{"timeIso":TODAY_DATE+"T14:00","inMinutes":0,"deliveryMode":"STANDARD"},{"timeIso":TODAY_DATE+"T15:00","inMinutes":0,"deliveryMode":"STANDARD"},{"timeIso":TODAY_DATE+"T16:00","inMinutes":0,"deliveryMode":"STANDARD"},{"timeIso":TODAY_DATE+"T16:30","inMinutes":0,"deliveryMode":"PERSISTENT"},{"timeIso":TODAY_DATE+"T17:00","inMinutes":0,"deliveryMode":"PERSISTENT"},{"timeIso":TODAY_DATE+"T17:30","inMinutes":0,"deliveryMode":"PERSISTENT"},{"timeIso":TODAY_DATE+"T17:45","inMinutes":0,"deliveryMode":"FULL_SCREEN_ALARM"},{"timeIso":TODAY_DATE+"T18:00","inMinutes":0,"deliveryMode":"FULL_SCREEN_ALARM"}]`.
+               - "On Study [id=9], make nag #3 an alarm, push #4 and #5 back 20 minutes, remove #2, and add a pinned nag at 7:15pm" → `actions`: `[{type:"update_task", taskId:9, updateCustomNagSteps:[{index:3, matchTimeIso:"", timeIso:"", inMinutes:0, shiftMinutes:0, deliveryMode:"FULL_SCREEN_ALARM"},{index:4, matchTimeIso:"", timeIso:"", inMinutes:0, shiftMinutes:20, deliveryMode:"KEEP"},{index:5, matchTimeIso:"", timeIso:"", inMinutes:0, shiftMinutes:20, deliveryMode:"KEEP"}], removeCustomNagIndices:[2], addCustomNagSteps:[{timeIso:TODAY_DATE+"T19:15", inMinutes:0, deliveryMode:"PERSISTENT"}], summary:"Update individual nags on Study"}]`.
                - "Pin a task to pay rent at 6pm and re-notify me every 20 minutes if overdue" → `title="Pay rent"`, `timingMode="EXACT_DATETIME"`, `dueIso=TODAY_DATE+"T18:00"`, `deliveryMode="PERSISTENT"`, `isNagging=false`, `windowStartIso=""`, `windowStartInMinutes=0`, `windowDurationMinutes=0`, `expirationIso=""`, `customNagSteps=[]`, `isRenotifyOverdue=true`, `renotifyIntervalMinutes=20`.
                - "Start a 10 min focus called Study with 200 steps challenge" → `actions`: `[{type:"start_focus", durationMinutes:10, label:"Study", challengeType:"WALK_STEPS", stepTarget:200, summary:"Start 10m focus · 200 steps"}]`.
                - "Start my Study Math preset" → `actions`: `[{type:"start_focus", presetId:3, presetName:"Study Math", summary:"Start preset Study Math"}]` (omit `durationMinutes`, `focusMode`, and challenge fields so the preset's saved settings are used verbatim unless the user explicitly overrides one!).
@@ -1473,8 +1514,8 @@ class VigilAssistantEngine(private val context: Context) {
             6. Moving / modifying existing tasks:
                - Moving a REGULAR task (e.g. "move it 2 days later"): emit `reschedule_task` (or `update_task`) with the exact `taskId` and compute `dueIso="yyyy-MM-dd'T'HH:mm"` keeping the original clock time if it had one (or `"yyyy-MM-dd"` if date-only).
                - Changing ONLY a NAGGING task's start time (e.g. "change start time to 2pm", "start nagging at 11am"): emit `update_task` with ONLY `windowStartIso` (or `windowStartInMinutes`) and OMIT `expirationIso` and `windowDurationMinutes` — Vigil updates the start time cleanly while keeping the existing deadline!
-               - Moving/shifting a NAGGING task's entire window (e.g. "move it 2 days later", "shift the whole window +3h"): emit `update_task` (or `reschedule_task`) with BOTH `windowStartIso` and `expirationIso` shifted together by the requested delta (keeping the window duration and clock times).
-               - On `update_task`, you can also adjust `soundKey`, `alarmVolumePercent` (5..100), `customAlarmTimeoutSec`, `customDismissMode`, convert between task/reminder/nagging (`isReminder`, `isNagging`), edit subtasks (`subtasks`, `addSubtasks`, `completeSubtasks`, `reopenSubtasks`), update curve settings (`naggingMode`, `nagTotalCount`, `nagSimpleEnd`, `nagPinnedEnd`), set or replace Super Manual Mode steps (`customNagSteps`, `clearCustomNagSchedule=true`), update `windowStartIso`, `windowStartInMinutes`, `windowDurationMinutes`, `clearWindowStart`, `expirationIso`, `recurrence`, `recurrenceIntervalDays`, or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
+               - Moving/shifting a NAGGING task's entire window (e.g. "move it 2 days later", "shift the whole window +3h"): emit `update_task` (or `reschedule_task`) with BOTH `windowStartIso` and `expirationIso` shifted together by the requested delta (keeping the window duration and clock times — all manual nags shift together automatically unless you override `customNagSteps`).
+               - On `update_task`, you can also adjust `soundKey`, `alarmVolumePercent` (5..100), `customAlarmTimeoutSec`, `customDismissMode`, convert between task/reminder/nagging (`isReminder`, `isNagging`), edit subtasks (`subtasks`, `addSubtasks`, `completeSubtasks`, `reopenSubtasks`), update curve settings (`naggingMode`, `nagTotalCount`, `nagSimpleEnd`, `nagPinnedEnd`), replace the entire Super Manual lineup (`customNagSteps`), edit/add/shift/delete individual nags (`updateCustomNagSteps`, `addCustomNagSteps`, `removeCustomNagIndices`), revert to curve (`clearCustomNagSchedule=true`), update `windowStartIso`, `windowStartInMinutes`, `windowDurationMinutes`, `clearWindowStart`, `expirationIso`, `recurrence`, `recurrenceIntervalDays`, or toggle `isRenotifyOverdue` and `renotifyIntervalMinutes` (1..1440).
                - CRITICAL TRUTHFULNESS: NEVER say "Done", "Updated", "Converted", "Moved", "Rescheduled", "Completed", "Renamed", or "Deleted" in `reply` unless you actually emitted the exact corresponding valid action object in `actions` (or `createTasks` for new tasks)! If a request falls under CANNOT DO or an item does not exist, clearly state that you cannot do it rather than pretending it worked.
             7. On `start_focus`, if the user names a saved preset from `FOCUS_PRESETS`, pass its `presetId` and `presetName` (only pass `durationMinutes`/`focusMode`/challenge fields if the user explicitly wants to override them). If the user asks for a random/surprise challenge set `randomChallenge=true` and `challengeDifficulty` (`EASY`, `MEDIUM`, or `HARD`).
             8. For destructive actions (`delete_task`, `clear_completed`, `delete_list`), emit them in `actions` — the app asks the user to confirm before running.
@@ -1566,7 +1607,7 @@ class VigilAssistantEngine(private val context: Context) {
             - Every time picker in Vigil has a small toggle icon in the bottom-left corner to switch between the Clock dial and a classic alarm-style scrolling Wheel picker, and remembers your preferred format automatically.
             - Focus Lock has five tabs (Session, Apps, Unlock, Guard, Stats), two modes (Full Phone Lockdown and Block Selected Apps), and a grid app picker with a prominent "Select All" / "Clear" bar so users can block all apps at once and tap to exclude exceptions. Android Screen Pinning ("Pin Screen (System Lock)" under Guard and "Pin screen while ringing" under Alarms & Notifications) is OFF by default so entering Focus or ringing alarms won't show Android's "App is pinned / Got it" system popup while Accessibility Guard already protects them.
             - Custom Focus Presets live in a compact vertical list on the Session tab (with a slim tappable Stats summary bar above it): tap any preset row to load it, tap the large labeled "Start" button to launch immediately, tap Edit to rename, pick from 12 color swatches or open the custom HSV color picker (spectrum pad, hue bar, and hex input), update settings, or delete, or tap the inline "Update" button that appears whenever a loaded preset has unsaved changes. You can also ask Vigil AI to start any preset by name. Every session run is saved automatically to the Stats tab showing Today, This Week, and This Month totals grouped by session name (case-insensitive, using matching preset colors) plus a session log.
-            - When a Focus session finishes, Vigil wakes the screen and pops up a celebratory Congratulations screen right over the lock screen (just like full-screen alarms) with a chime, summary card, a safe primary green "Back to Vigil" button, and a separate "Need more time?" card underneath where users pick a custom duration (stepper, direct number input 1–480 min, or quick-fill chips that never auto-start) before tapping "Start Xm" or "Again (original duration)". Notifications across Vigil use separate collapsed, compact heads-up, and spacious expanded layouts with crisp solid primary and hairline-bordered secondary pill buttons (smartly sized for 1, 2, or 3 actions so labels never clip or stretch) that automatically adapt to Light and Dark mode.
+            - When a Focus session finishes, Vigil wakes the screen and pops up a celebratory Congratulations screen right over the lock screen (just like full-screen alarms) with a chime, summary card, a safe primary green "Back to Vigil" button, and a separate "Need more time?" card underneath where users pick a custom duration (stepper, direct number input 1–480 min, or quick-fill chips that never auto-start) before tapping "Start Xm" or "Again (original duration)". Notifications across Vigil use separate collapsed, clean 2-line compact heads-up (so floating pop-ups never cram or clip), and spacious expanded layouts with crisp solid primary and hairline-bordered secondary pill buttons (smartly sized for 1, 2, or 3 actions; pull down on a pop-up or expand in the shade to access quick actions) that automatically adapt to Light and Dark mode.
             - Completion chimes and 12 curated Light & Dark color themes (Classic, Ocean Slate, Forest Sage, Sunset Amber, Royal Plum, Mono Ink, Midnight Gold, Sakura Rose, Matcha Mint, Arctic Teal, Desert Sand, Electric Cobalt) plus Material You Dynamic Color live under Settings → Appearance & Widgets; alarm/reminder sounds live under Settings → Alarms & Notifications.
             - Vigil AI connects directly using each user's own API key (Google Gemini or any OpenAI-compatible provider like OpenRouter, Groq, OpenAI, or Ollama), encrypted locally in Settings → Vigil AI & API Key. Chat history (last 40 messages) is saved locally across closes/restarts with one-tap Copy and Edit/Reuse on every message, a Retry button that keeps your message without duplicating it, a one-tap Undo button in both the AI chat header and Quick Voice overlay whenever Vigil AI makes changes you want to revert completely, and a confirmation before clearing chat. No account or Firebase is used. Under Behavior & Custom Instructions, users can set personal Custom Instructions, toggle "Ask clarifying questions" (when ON, Vigil AI guesses from context first and only rarely asks with quick tappable chips when a required detail truly can't be guessed; when OFF, it always decides or uses defaults right away), toggle "Live web search" (works with ALL providers), and customize the exact fallback priority order and on/off toggles for Tavily (optional free key, 1,000/mo), DuckDuckGo (free built-in browser search using Android's WebView engine, zero key; if a VPN/IP triggers a one-time human check, users can tap "Verify DuckDuckGo" right on the error card to clear it), and Gemini Google Search (requires billing). Tappable source links appear under replies.
             - Updates check GitHub (MesbaHossein2010/VigilantTask) defaulting to the Stable channel under Settings → Updates & Diagnostics (with an optional Unstable/Preview toggle tucked cleanly at the bottom of the Updates card; only Stable sends update notifications). Diagnostic Logs can also be copied or shared there for bug reports.
@@ -1581,7 +1622,7 @@ class VigilAssistantEngine(private val context: Context) {
         return "CURRENT_LOCAL_TIME: ${isoFmt.format(Date(nowMillis))} · TZ=$tz"
     }
 
-    private fun buildContextSnapshot(
+    internal fun buildContextSnapshot(
         tasks: List<TaskWithDetails>,
         lists: List<TaskListEntity>,
         settings: AlarmSettings,
@@ -1715,14 +1756,38 @@ class VigilAssistantEngine(private val context: Context) {
                             append(" nextNag=${taskDateFmt.format(Date(t.nextNagAtMillis))}")
                         }
                         val customSteps = if (t.customNagScheduleJson.isNotBlank()) NagCurveHelper.parseCustomSteps(t.customNagScheduleJson) else emptyList()
-                        if (customSteps.isNotEmpty()) {
-                            append(" superManual=true manualNags=[")
-                            append(customSteps.joinToString(", ") { s ->
-                                "#${s.index + 1} ${taskDateFmt.format(Date(s.triggerAtMillis))}:${s.deliveryMode.name}"
-                            })
-                            append("]")
+                        val displaySteps: List<NagCurveHelper.NagStep> = if (customSteps.isNotEmpty()) {
+                            append(" nagMode=SUPER_MANUAL(${customSteps.size})")
+                            customSteps
                         } else {
-                            append(" curve=${t.naggingMode}(${t.nagTotalCount}:s${t.nagSimpleEnd}/p${t.nagPinnedEnd})")
+                            append(" nagMode=AUTO_CURVE(${t.naggingMode},${t.nagTotalCount}:s${t.nagSimpleEnd}/p${t.nagPinnedEnd})")
+                            val exp = t.expirationTimeMillis
+                            if (exp != null) {
+                                val start = (t.nagWindowStartMillis ?: t.createdAt).coerceAtMost(exp - 10_000L)
+                                NagCurveHelper.buildSchedule(
+                                    startMillis = start,
+                                    expirationMillis = exp,
+                                    totalCount = t.nagTotalCount,
+                                    simpleEnd = t.nagSimpleEnd,
+                                    pinnedEnd = t.nagPinnedEnd,
+                                    mode = NaggingMode.fromName(t.naggingMode),
+                                    quietHoursEnabled = settings.nagQuietHoursEnabled,
+                                    quietStartHour = settings.nagQuietStartHour,
+                                    quietEndHour = settings.nagQuietEndHour,
+                                )
+                            } else emptyList()
+                        }
+                        if (displaySteps.isNotEmpty()) {
+                            append(" nags=[")
+                            append(displaySteps.mapIndexed { pos, s ->
+                                val statusTag = when {
+                                    t.nextNagAtMillis != null && kotlin.math.abs(s.triggerAtMillis - t.nextNagAtMillis) < 1_000L && !t.nagMissed -> "[NEXT]"
+                                    s.triggerAtMillis <= nowMillis + 500L -> "[past]"
+                                    else -> ""
+                                }
+                                "#${pos + 1}$statusTag ${taskDateFmt.format(Date(s.triggerAtMillis))}:${s.deliveryMode.name}"
+                            }.joinToString(", "))
+                            append("]")
                         }
                         if (t.recurrence != RecurrenceType.NONE && t.streakCount > 0) append(" streak=${t.streakCount}")
                     } else if (t.isRenotifyOverdue) {
@@ -2280,11 +2345,12 @@ class VigilAssistantEngine(private val context: Context) {
         }
     }
 
-    private fun JSONObject.optCustomNagSteps(): List<CustomNagStepInput>? {
-        val keys = listOf("customNagSteps", "custom_nag_steps", "manualNags", "manual_nags", "nagSteps", "customSteps")
+    private fun JSONObject.optCustomNagSteps(
+        candidateKeys: List<String> = listOf("customNagSteps", "custom_nag_steps", "manualNags", "manual_nags", "nagSteps", "customSteps"),
+    ): List<CustomNagStepInput>? {
         var arr: JSONArray? = null
         var keyFound = false
-        for (key in keys) {
+        for (key in candidateKeys) {
             if (has(key) && !isNull(key)) {
                 arr = optJSONArray(key)
                 if (arr != null) {
@@ -2312,6 +2378,68 @@ class VigilAssistantEngine(private val context: Context) {
             if (list.size >= NagCurveHelper.MAX_TOTAL_COUNT) break
         }
         return if (list.isEmpty()) null else list
+    }
+
+    private fun JSONObject.optCustomNagStepPatches(): List<CustomNagStepPatch> {
+        val candidateKeys = listOf("updateCustomNagSteps", "update_custom_nag_steps", "patchCustomNagSteps", "editCustomNagSteps", "editNags")
+        var arr: JSONArray? = null
+        for (key in candidateKeys) {
+            if (has(key) && !isNull(key)) {
+                arr = optJSONArray(key)
+                if (arr != null) break
+            }
+        }
+        if (arr == null || arr.length() == 0) return emptyList()
+        val patches = mutableListOf<CustomNagStepPatch>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val idx = (item.optPositiveInt("index")
+                ?: item.optPositiveInt("nagNumber")
+                ?: item.optPositiveInt("step"))
+                ?.coerceIn(1, NagCurveHelper.MAX_TOTAL_COUNT)
+            val matchTimeIso = item.optNonNullString("matchTimeIso")
+                ?: item.optNonNullString("matchTime")
+                ?: item.optNonNullString("oldTimeIso")
+            val timeIso = item.optNonNullString("timeIso")
+                ?: item.optNonNullString("newTimeIso")
+                ?: item.optNonNullString("time")
+            val inMinutes = (item.optPositiveInt("inMinutes") ?: item.optPositiveInt("minutes"))?.coerceAtMost(525_600)
+            val shiftMinutes = if (item.has("shiftMinutes") && !item.isNull("shiftMinutes")) {
+                item.optInt("shiftMinutes", 0).takeIf { it != 0 }?.coerceIn(-525_600, 525_600)
+            } else null
+            val rawMode = item.optNonNullString("deliveryMode")
+                ?: item.optNonNullString("mode")
+                ?: item.optNonNullString("type")
+            val parsedMode = if (rawMode != null && !rawMode.equals("KEEP", ignoreCase = true) && !rawMode.equals("UNCHANGED", ignoreCase = true)) {
+                parseDeliveryModeFlexible(rawMode)
+            } else null
+            if (idx == null && matchTimeIso == null) continue
+            if (timeIso == null && inMinutes == null && shiftMinutes == null && parsedMode == null) continue
+            patches.add(
+                CustomNagStepPatch(
+                    index = idx,
+                    matchTimeIso = matchTimeIso,
+                    timeIso = timeIso,
+                    inMinutes = inMinutes,
+                    shiftMinutes = shiftMinutes,
+                    deliveryMode = parsedMode,
+                )
+            )
+        }
+        return patches
+    }
+
+    private fun JSONObject.optPositiveIntList(candidateKeys: List<String>): List<Int> {
+        for (key in candidateKeys) {
+            if (has(key) && !isNull(key)) {
+                val arr = optJSONArray(key) ?: continue
+                return (0 until arr.length())
+                    .map { arr.optInt(it, -1) }
+                    .filter { it in 1..NagCurveHelper.MAX_TOTAL_COUNT }
+                    .distinct()
+            }
+        }
+        return emptyList()
     }
 
     /**
@@ -2459,6 +2587,13 @@ class VigilAssistantEngine(private val context: Context) {
                 val winStartInMinutes = obj.optWindowStartInMinutes()
                 val expIso = obj.optExpirationIso()
                 val customSteps = obj.optCustomNagSteps()
+                val addCustomSteps = obj.optCustomNagSteps(
+                    listOf("addCustomNagSteps", "add_custom_nag_steps", "addNags", "appendCustomNagSteps")
+                ).orEmpty()
+                val updateCustomSteps = obj.optCustomNagStepPatches()
+                val removeCustomIndices = obj.optPositiveIntList(
+                    listOf("removeCustomNagIndices", "remove_custom_nag_indices", "removeNags", "deleteCustomNagIndices")
+                )
                 val clearCustom = obj.optBoolean("clearCustomNagSchedule", false)
                 val parsedPriority = parseTaskPriority(obj)
                 val parsedIconKey = parseIconKey(obj)
@@ -2473,7 +2608,7 @@ class VigilAssistantEngine(private val context: Context) {
                 val rawKeys = obj.keys().asSequence().toList().joinToString(",")
                 VigilDiagnostics.log(
                     TAG,
-                    "Parsed update_task id=$id title=${fallbackTitle ?: "-"} icon=${parsedIconKey ?: "-"} prio=${parsedPriority?.name ?: "-"} start=${winStartIso ?: winStartInMinutes?.let { "+${it}m" } ?: "-"} exp=${expIso ?: "-"} manual=${customSteps?.size ?: "-"} keys=[$rawKeys]",
+                    "Parsed update_task id=$id title=${fallbackTitle ?: "-"} icon=${parsedIconKey ?: "-"} prio=${parsedPriority?.name ?: "-"} start=${winStartIso ?: winStartInMinutes?.let { "+${it}m" } ?: "-"} exp=${expIso ?: "-"} manual=${customSteps?.size ?: "-"} +${addCustomSteps.size}/~${updateCustomSteps.size}/-${removeCustomIndices.size} keys=[$rawKeys]",
                 )
                 AssistantAction.UpdateTask(
                     taskId = id,
@@ -2516,6 +2651,9 @@ class VigilAssistantEngine(private val context: Context) {
                     clearWindowStart = obj.optBoolean("clearWindowStart", false),
                     expirationIso = expIso,
                     customNagSteps = customSteps,
+                    addCustomNagSteps = addCustomSteps,
+                    updateCustomNagSteps = updateCustomSteps,
+                    removeCustomNagIndices = removeCustomIndices,
                     clearCustomNagSchedule = clearCustom,
                     isRenotifyOverdue = if (obj.has("isRenotifyOverdue") && !obj.isNull("isRenotifyOverdue")) obj.optBoolean("isRenotifyOverdue") else null,
                     renotifyIntervalMinutes = obj.optPositiveInt("renotifyIntervalMinutes")?.coerceIn(1, 1440),

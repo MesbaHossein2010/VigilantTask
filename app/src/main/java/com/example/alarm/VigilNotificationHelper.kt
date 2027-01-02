@@ -649,28 +649,18 @@ object VigilNotificationHelper {
         secondaryPending: PendingIntent? = null,
         tertiaryLabel: String? = null,
         tertiaryPending: PendingIntent? = null,
-        headsUpTertiaryLabel: String? = tertiaryLabel,
     ): ActionRemoteViewsSet {
-        val collapsed = RemoteViews(context.packageName, R.layout.notif_action_collapsed).apply {
-            setTextViewText(R.id.notif_title, title)
-            if (collapsedBody.isNotBlank()) {
-                setTextViewText(R.id.notif_body, collapsedBody)
-                setViewVisibility(R.id.notif_body, View.VISIBLE)
-            } else {
-                setViewVisibility(R.id.notif_body, View.GONE)
-            }
-        }
-        val headsUp = bindActionLayout(
+        val collapsed = bindCompactRemoteViews(
+            context = context,
+            layoutRes = R.layout.notif_action_collapsed,
+            title = title,
+            body = collapsedBody,
+        )
+        val headsUp = bindCompactRemoteViews(
             context = context,
             layoutRes = R.layout.notif_action_headsup,
             title = title,
             body = collapsedBody,
-            primaryLabel = primaryLabel,
-            primaryPending = primaryPending,
-            secondaryLabel = secondaryLabel,
-            secondaryPending = secondaryPending,
-            tertiaryLabel = headsUpTertiaryLabel,
-            tertiaryPending = tertiaryPending,
         )
         val expanded = bindActionLayout(
             context = context,
@@ -689,6 +679,21 @@ object VigilNotificationHelper {
             headsUp = headsUp,
             expanded = expanded,
         )
+    }
+
+    private fun bindCompactRemoteViews(
+        context: Context,
+        layoutRes: Int,
+        title: String,
+        body: String,
+    ): RemoteViews = RemoteViews(context.packageName, layoutRes).apply {
+        setTextViewText(R.id.notif_title, title)
+        if (body.isNotBlank()) {
+            setTextViewText(R.id.notif_body, body)
+            setViewVisibility(R.id.notif_body, View.VISIBLE)
+        } else {
+            setViewVisibility(R.id.notif_body, View.GONE)
+        }
     }
 
     private fun bindActionLayout(

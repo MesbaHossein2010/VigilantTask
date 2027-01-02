@@ -194,7 +194,6 @@ object UpdateNotifier {
             secondaryPending = laterPending,
             tertiaryLabel = "Never show",
             tertiaryPending = neverPending,
-            headsUpTertiaryLabel = "Never",
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES_ID)
             .setSmallIcon(R.drawable.ic_stat_vigil)
